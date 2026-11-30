@@ -172,3 +172,12 @@ export function sessionsOf(list: unknown): Map<number, string> {
   const items = (list as { items?: Array<{ taskId?: unknown; sessionId?: unknown }> } | null)?.items ?? []
   return new Map(items.flatMap((i) => (typeof i.taskId === 'number' && typeof i.sessionId === 'string' ? [[i.taskId, i.sessionId] as [number, string]] : [])))
 }
+
+/**
+ * С какой стороны раскрывается меню портала. У заказчика кнопка «Меню» в левом углу —
+ * список раскрывается вправо; у администратора она справа (styles.ts: right: 52px) —
+ * список раскрывается влево, иначе уходит за край экрана.
+ */
+export function menuAlign(role: string | undefined): 'start' | 'end' {
+  return role === 'admin' ? 'end' : 'start'
+}
