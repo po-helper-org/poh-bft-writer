@@ -5,27 +5,30 @@ import { expect, test } from '@playwright/test'
 const PORTAL = process.env.PORTAL_URL ?? 'http://127.0.0.1:3082'
 const SESSION = process.env.LIVE_SESSION ?? ''
 const LINK = process.env.CF_PINNED ?? ''
-const PASSWORD = process.env.ADMIN_PASSWORD ?? ''
+const ADMIN_COOKIE = process.env.ADMIN_COOKIE ?? ''
 
 test('рекомендуемая страница из настроек — первой в окне отправки', async ({ page, context }) => {
-  test.skip(!LINK || !PASSWORD, 'нужны CF_PINNED и ADMIN_PASSWORD')
-  // 1–2. Портал, вход администратором. Кука выдаётся на путь за nginx (/bft/) — на loopback
-  // переносим её на корень.
-  await page.goto(`${PORTAL}/api/customer-form.admin`)
-  await page.fill('#password', PASSWORD)
-  await page.click('button[type=submit]')
-  const cookies = await context.cookies()
-  await context.addCookies(cookies.map((c) => ({ ...c, path: '/' })))
+  test.skip(!LINK || !ADMIN_COOKIE, 'нужны CF_PINNED и ADMIN_COOKIE')
+  test.setTimeout(5 * 60_000)
+  page.setDefaultTimeout(30_000)
+  // 1–2. Портал, администратор. Снаружи вход — через Authentik; на loopback его нет, поэтому
+  // раннер выдаёт ту же куку администратора, что ставит вход (считает её на сервере из пароля).
+  const host = new URL(PORTAL).hostname
+  await context.addCookies([{ name: 'portal_admin', value: ADMIN_COOKIE, domain: host, path: '/', httpOnly: true, sameSite: 'Strict' }])
   expect((await (await page.request.get(`${PORTAL}/api/customer-form.adminStatus`)).json()).admin).toBe(true)
 
-  // 3. Настройки → раздел «Confluence».
+  // 3. Настройки → раздел «Confluence»: «Меню аккаунта» → «Настройки» (как в e2e/admin-settings).
   await page.goto(`${PORTAL}/`)
-  await page.waitForLoadState('networkidle').catch(() => {})
-  const settings = page.getByRole('button', { name: 'Настройки' }).first()
-  if (await settings.isVisible().catch(() => false)) await settings.click()
-  else await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Alt+Comma' : 'Control+Alt+Comma')
-  const dialog = page.getByRole('dialog')
-  await dialog.getByText('Confluence', { exact: true }).first().click()
+  try {
+    await expect(page.getByRole('textbox', { name: /Опишите инициативу/ })).toBeVisible({ timeout: 60_000 })
+    await page.waitForTimeout(1500)
+    await page.getByRole('button', { name: 'Меню аккаунта' }).click()
+    await page.getByText('Настройки', { exact: true }).first().click()
+    await page.getByRole('dialog').getByText('Confluence', { exact: true }).first().click()
+  } catch (e) {
+    await page.screenshot({ path: 'test-results/0-fail.png' })
+    throw e
+  }
   const section = page.locator('[data-confluence-pinned]')
   await expect(section).toBeVisible()
   await page.screenshot({ path: 'test-results/1-settings.png' })
