@@ -12,5 +12,5 @@ test('администратор — меню раскрывается от пр
 
 test('кнопка «Меню» берёт сторону раскрытия из роли портала', () => {
   const src = readFileSync(new URL('../src/client/BftPage.tsx', import.meta.url), 'utf8')
-  assert.match(src, /align=\{menuAlign\(document\.documentElement\.dataset\['portalRole'\]\)\}/)
+  assert.match(src, /setAlign\(menuAlign\(document\.documentElement\.dataset\['portalRole'\]\)\)/)
 })
