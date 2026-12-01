@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent, type MouseEvent, type ReactElement } from 'react'
 import { Button, Input, Menu, Modal, Pill, SegmentedControl, SegmentedTabs, Tag, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ACCESS_PATH, ageLabel, BFT_STATUSES, FINAL_STATUSES, openTarget, REQUEST_STATUSES, sessionsOf, slaTone, STATUS_NEEDS_ASSIGNEE,
+  ACCESS_PATH, ageLabel, BFT_STATUSES, FINAL_STATUSES, menuAlign, openTarget, REQUEST_STATUSES, sessionsOf, slaTone, STATUS_NEEDS_ASSIGNEE,
   type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person,
 } from '../model.js'
 import { IconBack, IconBoard, IconChat, IconDoc, IconExternal, IconLink, IconMenu, IconMore, IconRefresh, IconSearch, IconUser } from './icons.js'
@@ -65,6 +65,9 @@ export function BftManager({ call }: { call: Call }): ReactElement {
 
 function BftMenu({ onOpen }: { onOpen(): void }): ReactElement {
   const [open, setOpen] = useState(false)
+  // Администратору кнопка стоит у правого края (styles.ts): меню, выровненное по её левому краю,
+  // уходит за экран — ему выравниваем по правому. Роль портал ставит после загрузки, поэтому читаем при открытии.
+  const [align, setAlign] = useState<'start' | 'end'>('start')
   const items: MenuEntry[] = [
     { id: 'chat', label: 'Новая заявка', icon: <IconChat size={16} /> },
     { id: 'bft', label: 'Управление БФТ', icon: <IconBoard size={16} /> },
@@ -75,7 +78,7 @@ function BftMenu({ onOpen }: { onOpen(): void }): ReactElement {
       <Menu
         open={open}
         onClose={() => setOpen(false)}
-        align="start"
+        align={align}
         items={items}
         onSelect={(id) => {
           setOpen(false)
@@ -84,7 +87,10 @@ function BftMenu({ onOpen }: { onOpen(): void }): ReactElement {
           if (id === 'access') location.assign(new URL(ACCESS_PATH, document.baseURI).toString())
         }}
         anchor={<Button
-          variant="toolbar" size="sm" aria-label="Меню" title="Меню: новая заявка, управление БФТ, доступ для ИИ-агентов" onClick={() => setOpen((v) => !v)}
+          variant="toolbar" size="sm" aria-label="Меню" title="Меню: новая заявка, управление БФТ, доступ для ИИ-агентов" onClick={() => {
+            setAlign(menuAlign(document.documentElement.dataset['portalRole']))
+            setOpen((v) => !v)
+          }}
           // Заказчику «Меню» стоит на месте кнопки сайдбара — иконка панели; администратору оно справа,
           // рядом с кнопкой правой панели dsh, — там иконка доски, чтобы не двоилось (styles.ts).
           icon={<><span className="bm-ico bm-ico--panel"><IconMenu size={16} /></span><span className="bm-ico bm-ico--board"><IconBoard size={16} /></span></>}
