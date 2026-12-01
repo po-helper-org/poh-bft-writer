@@ -226,7 +226,7 @@ export interface ParentCandidate {
   via?: string
 }
 
-export interface ParentSuggestion { id: string; title: string; space?: string; url?: string; score: number; reasons: string[] }
+export interface ParentSuggestion { id: string; title: string; space?: string; url?: string; score: number; reasons: string[]; /** Из «Настройки → Confluence». */ pinned?: boolean }
 
 const WEIGHT: Record<CandidateSource, number> = { previous: 4, sibling: 3, sources: 2, search: 1 }
 

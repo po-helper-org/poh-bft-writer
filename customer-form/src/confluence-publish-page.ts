@@ -23,6 +23,7 @@ const STYLE = `<style id="cs-cf-style">
 .cs-cf-list{ list-style:none; margin:0; padding:0; }
 .cs-cf-item{ display:block; border:1px solid var(--line-soft, #ddd); border-radius:6px; padding:.45rem .6rem; margin:.35rem 0; cursor:pointer; }
 .cs-cf-item:hover{ border-color:var(--fg); }
+.cs-cf-item.pin b::before{ content:"★ "; color:#b8860b; }
 .cs-cf-item.sel{ border-color:#0b57d0; box-shadow:0 0 0 1px #0b57d0 inset; }
 .cs-cf-item b{ display:block; font-size:.9rem; }
 .cs-cf-item small{ display:block; color:var(--muted); font-size:.76rem; margin-top:.1rem; }
@@ -99,9 +100,9 @@ function renderPick(){
       if(q.value.trim()!==v) return; hint.textContent=r.message||""; r.results.forEach(function(p){ found.appendChild(item(p,[])); });
       if(r.results.length===1 && /^https?:|^\\d+$/.test(v)){ found.firstChild.click(); }
     }).catch(function(e){ hint.textContent=e.message; }); }, 400); });
-  body.appendChild(el("div","cs-cf-group","Куда лучше положить — ТОП-5"));
+  body.appendChild(el("div","cs-cf-group", data.suggestions.some(function(p){ return p.pinned; })?"Рекомендуемые и ТОП-5 по смыслу заявки":"Куда лучше положить — ТОП-5"));
   if(!data.suggestions.length) body.appendChild(el("p","cs-cf-note", data.searchable?"Подходящих страниц не нашлось — найдите свою поиском выше.":"Поиск по Confluence сейчас недоступен — вставьте ссылку на страницу."));
-  var list=el("ul","cs-cf-list"); list.id="csCfTop"; data.suggestions.forEach(function(p){ list.appendChild(item(p,p.reasons)); }); body.appendChild(list);
+  var list=el("ul","cs-cf-list"); list.id="csCfTop"; data.suggestions.forEach(function(p){ var li=item(p,p.reasons); if(p.pinned){ li.classList.add("pin"); li.setAttribute("data-pinned",""); } list.appendChild(li); }); body.appendChild(list);
   renderFoot();
 }
 var ICON={pending:"○", running:"◌", done:"✓", failed:"✕"};

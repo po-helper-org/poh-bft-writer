@@ -15,6 +15,7 @@ import type { ComponentType } from 'react'
 import { StreamingMic } from './mic.js'
 import { PortalSettings } from './settings.js'
 import { KeysSettings } from './keys.js'
+import { ConfluencePinnedSettings } from './confluence-pinned.js'
 import { RecentRequests, rememberSession, type MyRequests } from './recent.js'
 import {
   ACCEPTANCE_PREFIX, ACCEPTANCE_TAB, AcceptanceTab, AcceptanceTitle, BFT_PREFIX, BFT_TAB, BftTab, BftTitle, BftWatcher, bftWatch, bumpBft,
@@ -239,6 +240,11 @@ export function apply(ctx: ClientContext): void {
       sectionSlots.inject('settings.section', () => sectionSlots.register(
         { name: 'settings.section', id: 'customer-form-keys', order: 16, label: () => 'Ключи и доступы', inject: () => ({}) },
         KeysSettings as ComponentType<never>,
+      ))
+      // «Confluence»: рекомендуемые страницы-родители — первыми в окне отправки БФТ.
+      sectionSlots.inject('settings.section', () => sectionSlots.register(
+        { name: 'settings.section', id: 'customer-form-confluence', order: 17, label: () => 'Confluence', inject: () => ({}) },
+        ConfluencePinnedSettings as ComponentType<never>,
       ))
       openPortalSettingsFromLink()
     })

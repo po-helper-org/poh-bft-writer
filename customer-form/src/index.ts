@@ -49,6 +49,7 @@ import { registerPlanRoutes, withPlan } from './plan-routes.js'
 import type { PublishRequest } from './confluence-publish.js'
 import { PublishFlow, registerConfluencePublish } from './confluence-publish-routes.js'
 import { withConfluence } from './confluence-publish-page.js'
+import { PinnedStore, registerConfluencePinned } from './confluence-pinned.js'
 import { applyKeys, KeyStore } from './keys.js'
 import { checkGoogleKey, registerKeys } from './keys-routes.js'
 import { registeredEvent, sharedLifecycle } from './lifecycle.js'
@@ -1430,9 +1431,11 @@ export function apply(ctx: HarnessContext): void {
     const mode = authMode()
     // «Отправить в Confluence» (ADR-0028): выбор родительской страницы, старт и ход workflow.
     const publishFlow = new PublishFlow()
+    const pinnedStore = new PinnedStore()
     scoped.effect(() => {
       const offs = registerConfluencePublish(register, {
         root: FAST_ROOT,
+        pinned: () => pinnedStore.read().pages,
         confluence: () => materials.confluence,
         configured: () => !!(process.env.CONFLUENCE_PUBLISH_URL ?? '').trim(),
         flow: publishFlow,
@@ -1457,6 +1460,11 @@ export function apply(ctx: HarnessContext): void {
       })
       return () => offs.forEach((off) => off())
     }, 'customer-form: отправка в Confluence')
+    // «Настройки → Confluence»: рекомендуемые страницы-родители — первыми в окне отправки.
+    scoped.effect(() => {
+      const offs = registerConfluencePinned(register, { store: pinnedStore, isAdmin, who: (request) => whoIs(request, users, mode), confluence: () => materials.confluence })
+      return () => offs.forEach((off) => off())
+    }, 'customer-form: рекомендуемые страницы Confluence')
     // «Ключи и доступы» (ADR-0030): статус всех ключей, поле только на запись, проверка связи.
     scoped.effect(() => {
       const offs = registerKeys(register, {
