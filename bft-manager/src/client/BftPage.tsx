@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent, type MouseEvent, type ReactElement } from 'react'
 import { Button, Input, Menu, Modal, Pill, SegmentedControl, SegmentedTabs, Tag, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ACCESS_PATH, ageLabel, BFT_STATUSES, FINAL_STATUSES, openTarget, REQUEST_STATUSES, sessionsOf, slaTone, STATUS_NEEDS_ASSIGNEE,
+  ACCESS_PATH, ageLabel, BFT_STATUSES, FINAL_STATUSES, menuAlign, openTarget, REQUEST_STATUSES, sessionsOf, slaTone, STATUS_NEEDS_ASSIGNEE,
   type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person,
 } from '../model.js'
 import { IconBack, IconBoard, IconChat, IconDoc, IconExternal, IconLink, IconMenu, IconMore, IconRefresh, IconSearch, IconUser } from './icons.js'
@@ -88,7 +88,7 @@ function BftMenu({ onOpen }: { onOpen(): void }): ReactElement {
         }}
         anchor={<Button
           variant="toolbar" size="sm" aria-label="Меню" title="Меню: новая заявка, управление БФТ, доступ для ИИ-агентов" onClick={() => {
-            setAlign(document.documentElement.dataset.portalRole === 'admin' ? 'end' : 'start')
+            setAlign(menuAlign(document.documentElement.dataset['portalRole']))
             setOpen((v) => !v)
           }}
           // Заказчику «Меню» стоит на месте кнопки сайдбара — иконка панели; администратору оно справа,
