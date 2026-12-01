@@ -1,50 +1,43 @@
 /**
  * «Управление БФТ» — страница PO (ADR-0009).
  *
- *  - BftMenu — кнопка в левом верхнем углу главной: «Новая заявка» /
- *    «Управление БФТ» / «Доступ для ИИ-агентов» (личные токены MCP, ADR-0023). Страница адресуема: #bft (запросы), #bft/board (доска).
- *  - Вкладка «Входящие запросы» — беклог корневых задач: название, статус,
- *    сколько висит в статусе (SLA), ответственный, прикреплённые БФТ.
- *  - Вкладка «Доска БФТ» — канбан задач «Проработка БФТ»: дни в статусе,
- *    ответственный, запросы, .html-шаблон. Перенос карточки — смена статуса.
- *  - Клик по задаче — чат заявки в портале (история, артефакты, продолжить с того же места, ADR-0020);
- *    задача без чата — карточка в Vikunja (новая вкладка), если трекер открывается снаружи.
+ *  - BftMenu — кнопка-меню главной: «Новая заявка» / «Управление БФТ» / «Доступ для ИИ-агентов»
+ *    (личные токены MCP, ADR-0023).
+ *  - Обе воронки — канбан (Kanban.tsx): колонки = статусы, пустые и финальные свёрнуты;
+ *    перенос карточки перетаскиванием или меню «⋯».
+ *  - Клик по карточке — детальная страница задачи (Detail.tsx) со своим адресом.
+ *  - Адреса: #bft, #bft/board — разделы; #bft/requests/12, #bft/board/40 — карточка (parseRoute).
  *
- * Компоненты — примитивы DSH UI; данные — узел bft-manager поверх REST Vikunja.
+ * Компоненты — примитивы DSH UI; данные — узел bft-manager поверх REST Vikunja
+ * и маршруты портала customer-form (заявки, хроника, входящие).
  */
-import { useCallback, useEffect, useMemo, useState, type DragEvent, type MouseEvent, type ReactElement } from 'react'
-import { Button, Input, Menu, Modal, Pill, SegmentedControl, SegmentedTabs, Tag, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { Button, Input, Menu, Modal, SegmentedControl, SegmentedTabs, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ACCESS_PATH, ageLabel, BFT_STATUSES, FINAL_STATUSES, menuAlign, openTarget, REQUEST_STATUSES, sessionsOf, slaTone, STATUS_NEEDS_ASSIGNEE,
-  type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person,
+  ACCESS_PATH, boardStats, findCard, menuAlign, openTarget, parseRoute, portalItemOf, portalItemsOf, routeHash, STATUS_NEEDS_ASSIGNEE,
+  type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person, type PortalItem, type Route, type Tab,
 } from '../model.js'
-import { IconBack, IconBoard, IconChat, IconDoc, IconExternal, IconLink, IconMenu, IconMore, IconRefresh, IconSearch, IconUser } from './icons.js'
+import { Detail } from './Detail.js'
+import { IconBack, IconBoard, IconChat, IconExternal, IconLink, IconMenu, IconRefresh, IconSearch, IconUser } from './icons.js'
+import { Kanban } from './Kanban.js'
+import { Avatar, PersonPicker } from './parts.js'
 
 export type Call = <T>(endpoint: string, payload?: unknown) => Promise<{ ok: true; value: T } | { ok: false; message: string }>
 
-type Tab = 'requests' | 'board'
-
-/** #bft → запросы, #bft/board → доска; иначе страница закрыта. */
-function tabOfHash(hash: string): Tab | null {
-  if (hash === '#bft' || hash === '#bft/requests') return 'requests'
-  if (hash === '#bft/board') return 'board'
-  return null
-}
-
-function useRoute(): [Tab | null, (tab: Tab | null) => void] {
-  const [tab, setTab] = useState<Tab | null>(() => tabOfHash(location.hash))
+function useRoute(): [Route | null, (route: Route | null) => void] {
+  const [route, setRoute] = useState<Route | null>(() => parseRoute(location.hash))
   useEffect(() => {
-    const onHash = () => setTab(tabOfHash(location.hash))
+    const onHash = () => setRoute(parseRoute(location.hash))
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
-  const go = useCallback((next: Tab | null) => {
-    const hash = next === 'board' ? '#bft/board' : next === 'requests' ? '#bft' : ''
-    if (hash) location.hash = hash
+  const go = useCallback((next: Route | null) => {
+    const hash = routeHash(next)
+    if (hash) { if (location.hash !== hash) location.hash = hash } // запись в историю: «Назад» браузера работает
     else history.replaceState(null, '', location.pathname + location.search) // без «#» в адресе
-    setTab(next)
+    setRoute(next)
   }, [])
-  return [tab, go]
+  return [route, go]
 }
 
 /** Фильтр «Ответственный» помнит браузер: PO открывает страницу сразу со своими задачами. */
@@ -54,11 +47,11 @@ function storedOwner(): string {
 }
 
 export function BftManager({ call }: { call: Call }): ReactElement {
-  const [tab, go] = useRoute()
+  const [route, go] = useRoute()
   return (
     <>
-      {tab === null ? <BftMenu onOpen={() => go('requests')} /> : null}
-      {tab !== null ? <BftPage call={call} tab={tab} onTab={go} onClose={() => go(null)} /> : null}
+      {route === null ? <BftMenu onOpen={() => go({ tab: 'requests' })} /> : null}
+      {route !== null ? <BftPage call={call} route={route} go={go} /> : null}
     </>
   )
 }
@@ -104,7 +97,8 @@ type Load = { phase: 'loading' } | { phase: 'ready'; data: Overview } | { phase:
 
 interface Pending { card: Card; status: string }
 
-function BftPage({ call, tab, onTab, onClose }: { call: Call; tab: Tab; onTab(tab: Tab): void; onClose(): void }): ReactElement {
+function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Route | null): void }): ReactElement {
+  const tab = route.tab
   const [load, setLoad] = useState<Load>({ phase: 'loading' })
   const [banner, setBanner] = useState('')
   const [query, setQuery] = useState('')
@@ -116,15 +110,16 @@ function BftPage({ call, tab, onTab, onClose }: { call: Call; tab: Tab; onTab(ta
     try { localStorage.setItem(OWNER_KEY, value) } catch { /* приватное окно — фильтр просто не запомнится */ }
   }
 
-  // Заявки портала (taskId → сессия): клик по задаче открывает её чат (ADR-0020).
-  const [sessions, setSessions] = useState<Map<number, string>>(() => new Map())
-  const loadSessions = useCallback(async () => {
+  // Заявки портала (taskId → заявка): чат, стадия документа, артефакты (ADR-0020).
+  const [portal, setPortal] = useState<Map<number, PortalItem>>(() => new Map())
+  const sessions = useMemo(() => new Map([...portal].map(([id, item]) => [id, item.sessionId] as const)), [portal])
+  const loadPortal = useCallback(async () => {
     try {
       const res = await fetch(new URL('api/customer-form.bftList', document.baseURI), { cache: 'no-store' })
-      if (res.ok) setSessions(sessionsOf(await res.json()))
+      if (res.ok) setPortal(portalItemsOf(await res.json()))
     } catch { /* портал не ответил — клик откроет Vikunja, как раньше */ }
   }, [])
-  const open = useCallback((card: Pick<Card, 'id' | 'url' | 'links'>) => {
+  const openChat = useCallback((card: Pick<Card, 'id' | 'url' | 'links'>) => {
     const target = openTarget(card, sessions)
     if (target.kind === 'chat') location.assign(new URL(target.href, document.baseURI).toString())
     else if (target.kind === 'tracker') window.open(target.url, '_blank', 'noopener')
@@ -132,11 +127,11 @@ function BftPage({ call, tab, onTab, onClose }: { call: Call; tab: Tab; onTab(ta
   }, [sessions])
 
   const refresh = useCallback(async () => {
-    void loadSessions()
+    void loadPortal()
     const res = await call<Overview>('bft-manager.overview')
     if (res.ok) { setLoad({ phase: 'ready', data: res.value }); setBanner('') }
     else setLoad((prev) => prev.phase === 'ready' ? (setBanner(res.message), prev) : { phase: 'error', message: res.message })
-  }, [call, loadSessions])
+  }, [call, loadPortal])
 
   useEffect(() => {
     void refresh()
@@ -162,36 +157,89 @@ function BftPage({ call, tab, onTab, onClose }: { call: Call; tab: Tab; onTab(ta
   const data = load.phase === 'ready' ? load.data : undefined
   const match = useMemo(() => cardFilter(query, owner), [query, owner])
   const ownerLabel = owner === 'all' ? 'Все' : owner === 'none' ? 'Без ответственного' : data?.people.find((p) => String(p.id) === owner)?.name ?? '…'
+  const kind: BoardKind = tab === 'board' ? 'bft' : 'requests'
+  const found = data && route.taskId !== undefined ? findCard(data, tab, route.taskId) : undefined
+  // Карточку открыли с доски этой страницы — «Назад» шагает по истории браузера (доска с прокруткой как была);
+  // пришли по прямой ссылке — ведёт на доску раздела, а не прочь из портала.
+  const fromBoard = useRef(false)
+  const openCard = (k: BoardKind, id: number) => { fromBoard.current = true; go({ tab: k === 'bft' ? 'board' : 'requests', taskId: id }) }
+  const back = () => {
+    if (fromBoard.current) { fromBoard.current = false; history.back() }
+    else go({ tab })
+  }
 
   const tabs = [
     { value: 'requests' as const, label: `Входящие запросы${data ? ` · ${countOf(data.requests)}` : ''}`, id: 'bm-tab-requests', panelId: 'bm-panel-requests' },
     { value: 'board' as const, label: `Доска БФТ${data ? ` · ${countOf(data.bft)}` : ''}`, id: 'bm-tab-board', panelId: 'bm-panel-board' },
   ] as const
+  const stats = data ? boardStats(data[kind]) : undefined
+  const viewUrl = data?.[kind].viewUrl
 
   return (
-    <div className="bm-page" data-bft-page={tab}>
+    <div className="bm-page" data-bft-page={tab} data-bft-view={route.taskId !== undefined ? 'detail' : 'board'}>
       <header className="bm-header">
-        <Button variant="ghost" size="sm" icon={<IconBack size={14} />} onClick={onClose}>Новая заявка</Button>
+        <Button variant="ghost" size="sm" icon={<IconBack size={14} />} onClick={() => go(null)}>Новая заявка</Button>
         <h1 className="bm-title">Управление БФТ</h1>
-        <SegmentedTabs items={tabs} value={tab} onChange={onTab} label="Раздел" />
+        <SegmentedTabs items={tabs} value={tab} onChange={(t: Tab) => go({ tab: t })} label="Раздел" />
         <span className="bm-spacer" />
-        <div className="bm-tools">
-          <Input className="bm-search" icon={<IconSearch size={14} />} placeholder="Название или #номер" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Поиск" />
-          <OwnerFilter people={data?.people ?? []} value={owner} label={ownerLabel} onChange={setOwner} />
-          <Button variant="outline" size="sm" icon={<IconRefresh size={14} />} onClick={() => { void refresh() }} title="Обновить из Vikunja">Обновить</Button>
-          {data && (tab === 'board' ? data.bft.viewUrl : data.requests.viewUrl) ? (
-            <Button variant="ghost" size="sm" icon={<IconExternal size={14} />} onClick={() => window.open(tab === 'board' ? data.bft.viewUrl : data.requests.viewUrl, '_blank', 'noopener')}>
-              Vikunja
-            </Button>
-          ) : null}
-        </div>
+        {route.taskId === undefined ? (
+          <div className="bm-tools">
+            <Input className="bm-search" icon={<IconSearch size={14} />} placeholder="Название или #номер" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Поиск" />
+            <OwnerFilter people={data?.people ?? []} value={owner} label={ownerLabel} onChange={setOwner} />
+            <Button variant="outline" size="sm" icon={<IconRefresh size={14} />} onClick={() => { void refresh() }} title="Обновить из Vikunja">Обновить</Button>
+            {viewUrl ? <Button variant="ghost" size="sm" icon={<IconExternal size={14} />} onClick={() => window.open(viewUrl, '_blank', 'noopener')}>Vikunja</Button> : null}
+          </div>
+        ) : (
+          <div className="bm-tools">
+            <Button variant="outline" size="sm" icon={<IconRefresh size={14} />} onClick={() => { void refresh() }} title="Обновить из Vikunja">Обновить</Button>
+          </div>
+        )}
       </header>
-      {banner ? <div className="bm-banner" role="alert">{banner}</div> : null}
+      {banner ? <div className="bm-banner" role="alert">{banner}<button type="button" className="bm-banner-x" onClick={() => setBanner('')} aria-label="Скрыть">×</button></div> : null}
       <div className="bm-body" id={tab === 'board' ? 'bm-panel-board' : 'bm-panel-requests'} role="tabpanel">
-        {load.phase === 'loading' ? <div className="bm-empty">Загружаю беклог из Vikunja…</div> : null}
-        {load.phase === 'error' ? <div className="bm-empty">Не удалось загрузить доски: {load.message}</div> : null}
-        {data && tab === 'requests' ? <RequestsList board={data.requests} match={match} onOpen={open} onMove={(card, status) => requestMove('requests', card, status)} /> : null}
-        {data && tab === 'board' ? <BftBoard board={data.bft} match={match} onOpen={open} onMove={(card, status) => requestMove('bft', card, status)} /> : null}
+        {load.phase === 'loading' ? <BoardSkeleton /> : null}
+        {load.phase === 'error' ? <div className="bm-empty"><b>Не удалось загрузить доски</b><span>{load.message}</span><Button variant="outline" size="sm" onClick={() => { void refresh() }}>Повторить</Button></div> : null}
+        {data && route.taskId !== undefined && !found ? (
+          <div className="bm-empty"><b>Задача #{route.taskId} не найдена</b><span>Её могли перенести в другой проект или удалить.</span><Button variant="outline" size="sm" onClick={() => go({ tab })}>К доске</Button></div>
+        ) : null}
+        {data && found ? (
+          <Detail
+            key={found.card.id}
+            kind={found.kind}
+            card={found.card}
+            data={data}
+            portal={portalItemOf(found.card, portal)}
+            sessions={sessions}
+            onBack={back}
+            onOpenTask={openCard}
+            onMove={(status) => requestMove(found.kind, found.card, status)}
+            onAssign={(personId) => { void move({ kind: found.kind, taskId: found.card.id, status: found.card.status, assigneeId: personId }) }}
+          />
+        ) : null}
+        {data && route.taskId === undefined ? (
+          <div className="bm-boardwrap">
+            {stats ? (
+              <div className="bm-stats" aria-label="Сводка">
+                <span><b>{stats.active}</b> в работе</span>
+                {stats.overdue ? <span className="bm-stat" data-tone="danger"><b>{stats.overdue}</b> просрочено</span> : null}
+                {stats.warning ? <span className="bm-stat" data-tone="warning"><b>{stats.warning}</b> требуют внимания</span> : null}
+                {stats.unassigned ? <span className="bm-stat"><b>{stats.unassigned}</b> без ответственного</span> : null}
+                <span className="bm-spacer" />
+                <span className="bm-muted">Перетащите карточку, чтобы сменить статус</span>
+              </div>
+            ) : null}
+            <Kanban
+              key={kind}
+              kind={kind}
+              board={data[kind]}
+              match={match}
+              portal={portal}
+              onOpen={(card) => openCard(kind, card.id)}
+              onChat={openChat}
+              onMove={(card, status) => requestMove(kind, card, status)}
+            />
+          </div>
+        ) : null}
       </div>
       {pending && data ? (
         <AwaitPoDialog
@@ -206,6 +254,19 @@ function BftPage({ call, tab, onTab, onClose }: { call: Call; tab: Tab; onTab(ta
           }}
         />
       ) : null}
+    </div>
+  )
+}
+
+function BoardSkeleton(): ReactElement {
+  return (
+    <div className="bm-board" aria-busy="true" aria-label="Загружаю доску из Vikunja">
+      {[3, 2, 4, 1].map((n, i) => (
+        <section key={i} className="bm-lane bm-lane--skel">
+          <header className="bm-lane-head"><span className="bm-skel" style={{ width: '50%' }} /></header>
+          <div className="bm-lane-body">{Array.from({ length: n }, (_, j) => <div key={j} className="bm-card bm-card--skel"><span className="bm-skel" style={{ width: '30%' }} /><span className="bm-skel" /><span className="bm-skel" style={{ width: '70%' }} /></div>)}</div>
+        </section>
+      ))}
     </div>
   )
 }
@@ -245,162 +306,6 @@ function OwnerFilter({ people, value, label, onChange }: { people: Person[]; val
   )
 }
 
-function initials(name: string): string {
-  return name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('')
-}
-
-function Avatar({ person }: { person: Person }): ReactElement {
-  return <span className="bm-avatar" aria-hidden>{initials(person.name)}</span>
-}
-
-function PersonLabel({ person }: { person: Person | null }): ReactElement {
-  return person
-    ? <span className="bm-person" title={person.name}><Avatar person={person} /><span>{person.name}</span></span>
-    : <span className="bm-person bm-none"><span>Без ответственного</span></span>
-}
-
-/** Сколько висит в статусе: тон по SLA, «≥» — если точного момента нет. */
-function SlaTag({ card }: { card: Card }): ReactElement {
-  const tone = slaTone(card.status, card.since)
-  const age = `${card.sinceExact ? '' : '≥ '}${ageLabel(card.since)}`
-  return (
-    <span title={`В статусе «${card.status}» с ${new Date(card.since).toLocaleString('ru-RU')}${card.sinceExact ? '' : ' (не позже)'}`}>
-      <Tag tone={tone === 'neutral' ? 'quiet' : tone}>{age}</Tag>
-    </span>
-  )
-}
-
-function statusTone(status: string): 'neutral' | 'info' | 'success' | 'danger' | 'warning' {
-  if (status.startsWith('Отмен')) return 'danger'
-  if (status.startsWith('В работу') || status === 'Утвержден заказчиком') return 'success'
-  if (status === 'Создан' || status === 'Backlog') return 'neutral'
-  if (status === STATUS_NEEDS_ASSIGNEE || status === 'Ожидает согласования') return 'warning'
-  return 'info'
-}
-
-function StatusMenu({ statuses, current, onSelect }: { statuses: readonly string[]; current: string; onSelect(status: string): void }): ReactElement {
-  const [open, setOpen] = useState(false)
-  return (
-    <span onClick={(e: MouseEvent) => e.stopPropagation()}>
-      <Menu
-        open={open}
-        onClose={() => setOpen(false)}
-        align="end"
-        items={[{ type: 'label', id: 'h', text: 'Перевести в статус' }, ...statuses.map((s) => ({ id: s, label: s, disabled: s === current }))]}
-        selectedId={current}
-        selection="check"
-        onSelect={(status) => { setOpen(false); onSelect(status) }}
-        anchor={<Button variant="ghost" size="sm" icon={<IconMore size={16} />} aria-label="Сменить статус" title="Сменить статус" onClick={() => setOpen((v) => !v)} />}
-      />
-    </span>
-  )
-}
-
-// Без публичного трекера (TRACKER_PUBLIC_URL='') url пуст — открывать нечего.
-function RequestsList({ board, match, onOpen, onMove }: { board: Board; match(card: Card): boolean; onOpen(card: Pick<Card, 'id' | 'url' | 'links'>): void; onMove(card: Card, status: string): void }): ReactElement {
-  const [status, setStatus] = useState<string>('active')
-  const all = board.columns.flatMap((c) => c.cards)
-  const active = all.filter((c) => !FINAL_STATUSES.includes(c.status))
-  const shown = (status === 'active' ? active : status === 'all' ? all : all.filter((c) => c.status === status))
-    .filter(match)
-    .sort((a, b) => Date.parse(a.since) - Date.parse(b.since))
-  const statuses = board.columns.map((c) => c.title)
-  return (
-    <>
-      <div className="bm-pills" role="toolbar" aria-label="Статус запроса">
-        <Pill active={status === 'active'} onClick={() => setStatus('active')}>В работе у PO · {active.length}</Pill>
-        {board.columns.map((column) => (
-          <Pill key={column.bucketId} active={status === column.title} onClick={() => setStatus(column.title)}>{column.title} · {column.count}</Pill>
-        ))}
-        <Pill active={status === 'all'} onClick={() => setStatus('all')}>Все · {all.length}</Pill>
-      </div>
-      <div className="bm-list" data-bft-requests>
-        <div className="bm-row bm-row-head">
-          <span>Запрос</span><span>Статус</span><span>В статусе</span><span>Ответственный</span><span>БФТ</span><span />
-        </div>
-        {shown.length === 0 ? <div className="bm-empty">Запросов с такими условиями нет.</div> : null}
-        {shown.map((card) => (
-          <div key={card.id} className="bm-row" data-request={card.id} onClick={() => onOpen(card)} title="Открыть чат заявки">
-            <div className="bm-name"><b>{card.title}</b><span className="bm-muted">#{card.id} · создан {new Date(card.created).toLocaleDateString('ru-RU')}</span></div>
-            <div className="bm-cell-wide"><Tag tone={statusTone(card.status)}>{card.status}</Tag></div>
-            <div className="bm-cell-wide"><SlaTag card={card} /></div>
-            <div className="bm-cell-wide"><PersonLabel person={card.assignee} /></div>
-            <div className="bm-links bm-cell-wide">
-              {card.links.length ? card.links.map((l) => (
-                <span key={l.id} title={`${l.title}${l.status ? ` — ${l.status}` : ''}`} onClick={(e) => { e.stopPropagation(); onOpen({ id: l.id, links: [], url: card.url ? card.url.replace(/\/tasks\/\d+$/, `/tasks/${l.id}`) : '' }) }}>
-                  <Tag tone="outline">#{l.id}{l.status ? ` · ${l.status}` : ''}</Tag>
-                </span>
-              )) : <span className="bm-muted">—</span>}
-            </div>
-            <StatusMenu statuses={statuses.length ? statuses : REQUEST_STATUSES} current={card.status} onSelect={(s) => onMove(card, s)} />
-          </div>
-        ))}
-      </div>
-    </>
-  )
-}
-
-function BftBoard({ board, match, onOpen, onMove }: { board: Board; match(card: Card): boolean; onOpen(card: Pick<Card, 'id' | 'url' | 'links'>): void; onMove(card: Card, status: string): void }): ReactElement {
-  const [over, setOver] = useState<number | null>(null)
-  const cards = new Map(board.columns.flatMap((c) => c.cards.map((card) => [card.id, card] as const)))
-  const statuses = board.columns.map((c) => c.title)
-  const drop = (column: string) => (e: DragEvent) => {
-    e.preventDefault()
-    setOver(null)
-    const card = cards.get(Number(e.dataTransfer.getData('text/bft-card')))
-    if (card) onMove(card, column)
-  }
-  return (
-    <div className="bm-board" data-bft-board>
-      {board.columns.map((column) => {
-        const shown = column.cards.filter(match)
-        return (
-          <section
-            key={column.bucketId}
-            className={`bm-col${over === column.bucketId ? ' bm-drop' : ''}`}
-            data-column={column.title}
-            onDragOver={(e) => { e.preventDefault(); setOver(column.bucketId) }}
-            onDragLeave={() => setOver((v) => (v === column.bucketId ? null : v))}
-            onDrop={drop(column.title)}
-          >
-            <header className="bm-col-head">
-              <Tag tone={statusTone(column.title)}>{column.title}</Tag>
-              <span className="bm-muted">{shown.length === column.count ? column.count : `${shown.length} из ${column.count}`}</span>
-            </header>
-            <div className="bm-col-body">
-              {shown.map((card) => (
-                <article
-                  key={card.id}
-                  className="bm-card"
-                  data-card={card.id}
-                  data-tone={slaTone(card.status, card.since)}
-                  draggable
-                  onDragStart={(e) => { e.dataTransfer.setData('text/bft-card', String(card.id)); e.dataTransfer.effectAllowed = 'move' }}
-                  onClick={() => onOpen(card)}
-                  title="Открыть чат заявки"
-                >
-                  <div className="bm-card-title">{card.title.replace(/^Проработка БФТ:\s*/, '')}</div>
-                  <div className="bm-card-meta">
-                    <span className="bm-muted">#{card.id}</span>
-                    <SlaTag card={card} />
-                    {card.links.length ? <span title={card.links.map((l) => `#${l.id} ${l.title}`).join('\n')}><Tag tone="outline">Запросов: {card.links.length}</Tag></span> : null}
-                    {card.hasHtml ? <span title="Приложен .html-шаблон БФТ"><Tag tone="success"><IconDoc size={12} /> .html</Tag></span> : null}
-                  </div>
-                  <div className="bm-card-foot">
-                    <PersonLabel person={card.assignee} />
-                    <StatusMenu statuses={statuses.length ? statuses : BFT_STATUSES} current={card.status} onSelect={(s) => onMove(card, s)} />
-                  </div>
-                </article>
-              ))}
-              {shown.length === 0 ? <div className="bm-muted" style={{ padding: '6px 4px' }}>Пусто</div> : null}
-            </div>
-          </section>
-        )
-      })}
-    </div>
-  )
-}
-
 /**
  * Переход запроса в «Ожидает PO»: ответственный обязателен; к запросу
  * прикрепляется проработка БФТ — новая или уже существующая (несколько
@@ -419,9 +324,7 @@ function AwaitPoDialog({ card, people, bft, onClose, onConfirm }: {
   const candidates = bft.columns.filter((c) => !c.title.startsWith('Отмен')).flatMap((c) => c.cards)
   const [target, setTarget] = useState<number | undefined>(linked?.id)
   const [busy, setBusy] = useState(false)
-  const [openPeople, setOpenPeople] = useState(false)
   const [openBft, setOpenBft] = useState(false)
-  const person = people.find((p) => p.id === assignee)
   const chosen = candidates.find((c) => c.id === target)
   const ready = !!assignee && (mode === 'new' || !!target) && !busy
 
@@ -452,16 +355,7 @@ function AwaitPoDialog({ card, people, bft, onClose, onConfirm }: {
     >
       <label className="bm-field">
         <span>Ответственный исполнитель *</span>
-        <Menu
-          open={openPeople}
-          onClose={() => setOpenPeople(false)}
-          align="start"
-          items={people.map((p) => ({ id: String(p.id), label: p.name, icon: <Avatar person={p} /> }))}
-          selectedId={assignee ? String(assignee) : undefined}
-          selection="check"
-          onSelect={(id) => { setOpenPeople(false); setAssignee(Number(id)) }}
-          anchor={<Button variant="outline" className="bm-select" icon={<IconUser size={14} />} onClick={() => setOpenPeople((v) => !v)}>{person?.name ?? 'Выберите ответственного'}</Button>}
-        />
+        <PersonPicker people={people} value={assignee} onChange={setAssignee} className="bm-select" />
       </label>
       <div className="bm-field">
         <span>Проработка БФТ</span>
