@@ -109,8 +109,31 @@ export function BftTitle(): ReactElement {
   return <>Документ БФТ</>
 }
 
-/** Задаёт клиент при старте: чем читать состояние сессии и как открыть документ. */
-export const bftWatch: { loadInfo?: (sessionId: string) => Promise<SessionInfo | undefined>; openBft?: (sessionId: string) => void } = {}
+/** Задаёт клиент при старте: чем читать состояние сессии и как открыть документ и сценарий. */
+export const bftWatch: {
+  loadInfo?: (sessionId: string) => Promise<SessionInfo | undefined>
+  openBft?: (sessionId: string) => void
+  openAcceptance?: (sessionId: string) => void
+} = {}
+
+/**
+ * Сессия чата на экране. Тело вкладки правой панели получает от dsh только
+ * useTabInfo (свой inject у слота sidebar.right.pane.tab не доходит), поэтому
+ * «Информация» в панели берёт сессию отсюда: её ставит наблюдатель чата.
+ */
+let screenSession: string | undefined
+const screenListeners = new Set<() => void>()
+export function setScreenSession(sessionId: string | undefined): void {
+  if (screenSession === sessionId) return
+  screenSession = sessionId
+  for (const listener of screenListeners) listener()
+}
+export function useScreenSession(): string | undefined {
+  return useSyncExternalStore(
+    (listener) => { screenListeners.add(listener); return () => { screenListeners.delete(listener) } },
+    () => screenSession,
+  )
+}
 
 /**
  * Невидимый наблюдатель чата: началась сборка документа (заказчик нажал
@@ -121,6 +144,7 @@ export const bftWatch: { loadInfo?: (sessionId: string) => Promise<SessionInfo |
 export function BftWatcher({ sessionId }: { sessionId?: string }): null {
   useEffect(() => {
     if (!sessionId) return
+    setScreenSession(sessionId)
     let alive = true
     let seen: string | null | undefined
     const tick = () => {
@@ -246,4 +270,14 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft }: InfoP
       </div>
     </div>
   )
+}
+
+/** «Информация» вкладкой правой панели: сессия — чата на экране, загрузчик — от клиента. */
+export function InfoTab(): ReactElement {
+  const sessionId = useScreenSession()
+  const { loadInfo, openAcceptance, openBft } = bftWatch
+  if (!sessionId || !loadInfo || !openAcceptance || !openBft) {
+    return <div style={{ padding: '20px 24px', opacity: 0.7 }} data-customer-info="">Откройте чат заявки — здесь появятся заявка, сценарий приёмки и документы БФТ.</div>
+  }
+  return <InfoView sessionId={sessionId} loadInfo={loadInfo} openAcceptance={openAcceptance} openBft={openBft} />
 }

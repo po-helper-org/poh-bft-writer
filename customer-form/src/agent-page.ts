@@ -4,7 +4,10 @@
  * очередь «одно замечание — одна правка», ход виден живьём, по каждому — итог
  * (внесено / уже так / вопрос / не внесено). Готовая правка меняет на странице
  * только свои разделы — без перезагрузки и прыжка прокрутки, с подсветкой.
- * Светящаяся точка у «Комментариев» — полное ревью согласованности.
+ * Светящаяся точка у кнопки «ИИ-агент» — полное ревью согласованности.
+ * Накопленные «Комментарии» страницы живут в самой колонке (раздел сверху),
+ * пилюля «Комментарии» в углу не нужна. Колонка сама не открывается: новое
+ * замечание уходит агенту, ход виден по точке на кнопке.
  * Чат портала не нужен: работает и на отдельной ссылке документа.
  */
 
@@ -34,6 +37,28 @@ const STYLE = `<style id="bft-agent-style">
 #bftAgentBtn svg{width:15px;height:15px}
 #bftAgentBtn .dot{width:6px;height:6px;border-radius:50%;background:var(--ag-ok);display:none}
 #bftAgentBtn.busy .dot{display:block;animation:bftPulse 1s infinite}
+#bftAgentBtn.fail .dot{display:block;background:var(--ag-err);animation:none}
+#bftAgentBtn .ag-count{min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:9px;background:var(--ag-soft);color:var(--ag-mute);font-size:11px;line-height:18px;text-align:center}
+#bftAgentBtn .ag-count:empty{display:none}
+/* «Комментарии» страницы переехали в колонку агента: пилюля и карточка в углу не нужны. */
+.promptbox > #panelToggle,.promptbox > #panel{display:none!important}
+#bftAgent .ag-comments{padding:10px 0;border-bottom:1px solid var(--ag-line)}
+#bftAgent .ag-comments[hidden]{display:none}
+#bftAgent .ag-ch{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600}
+#bftAgent .ag-ch small{color:var(--ag-mute);font-weight:400}
+#bftAgent #itemsList{max-height:40vh;overflow:auto}
+#bftAgent #itemsList .item{padding:8px 0;border-bottom:1px solid var(--ag-line)}
+#bftAgent #itemsList .item:last-child{border-bottom:0}
+#bftAgent #itemsList .where{color:var(--ag-mute);font-size:12px}
+#bftAgent #itemsList button{border:0;background:none;padding:0;color:var(--ag-mute);font:inherit;font-size:12px;text-decoration:underline;cursor:pointer}
+#bftAgent #itemsList .empty{display:none}
+#bftAgent .ag-rev{position:relative;cursor:pointer}
+/* Компактно по умолчанию: замечание — до двух строк, итог агента, модель и «Откатить» — по клику. */
+#bftAgent .ag-txt{overflow-wrap:anywhere}
+#bftAgent .ag-rev:not(.open) .ag-main{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#bftAgent .ag-rev:not(.open) .ag-txt small,#bftAgent .ag-rev:not(.open) .ag-model,#bftAgent .ag-rev:not(.open) .ag-link{display:none}
+#bftAgent .ag-rev.open .ag-txt small{-webkit-line-clamp:unset}
+#bftAgent .ag-warn{position:absolute;left:-11px;top:17px;width:7px;height:7px;border-radius:50%;background:#f59e0b;cursor:help}
 @keyframes bftPulse{50%{opacity:.25}}
 #bftAgent{position:fixed;top:0;right:0;bottom:0;z-index:61;width:min(360px,100vw);background:var(--ag-bg);border-left:1px solid var(--ag-line);
   display:flex;flex-direction:column;transform:translateX(102%);transition:transform .18s ease}
@@ -62,7 +87,6 @@ const STYLE = `<style id="bft-agent-style">
 @keyframes bftSpin{to{transform:rotate(360deg)}}
 #bftAgent .ag-link{border:0;background:none;padding:0;margin-top:6px;color:var(--ag-mute);font:inherit;font-size:12px;text-decoration:underline;cursor:pointer}
 #bftAgent .ag-err{color:var(--ag-err);font-size:12px;white-space:pre-wrap;margin-top:6px}
-#bftAgent .ag-note{color:var(--ag-q);font-size:12px;margin-top:6px}
 #bftAgent footer{border-top:1px solid var(--ag-line);padding:10px 14px 12px}
 #bftAgent .ag-pend{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;padding:6px 6px 6px 10px;border-radius:8px;background:var(--ag-soft)}
 #bftAgent .ag-pend[hidden]{display:none}
@@ -86,7 +110,7 @@ const STYLE = `<style id="bft-agent-style">
 #bftAgent .ag-state.wait{color:var(--ag-mute)}
 .ag-flash{animation:bftFlash 2.2s ease-out}
 @keyframes bftFlash{0%,35%{background:rgba(250,204,21,.28)}100%{background:transparent}}
-#agReviewDot{position:relative;display:inline-block;width:9px;height:9px;margin:0 2px 0 8px;padding:0;border:0;border-radius:50%;background:#f59e0b;vertical-align:middle;cursor:pointer;
+#agReviewDot{position:relative;display:inline-block;flex:none;width:9px;height:9px;margin:0 2px 0 0;padding:0;border:0;border-radius:50%;background:#f59e0b;vertical-align:middle;cursor:pointer;
   box-shadow:0 0 0 0 rgba(245,158,11,.6);animation:bftGlow 1.8s infinite}
 #agReviewDot[hidden]{display:none}
 #bftAgent .ag-review{display:flex;align-items:center;gap:8px;margin-bottom:8px;padding:6px 6px 6px 10px;border-radius:8px;background:var(--ag-soft)}
@@ -104,10 +128,10 @@ const STYLE = `<style id="bft-agent-style">
 @media print{#bftAgentBtn,#bftAgent,#bftAgentFresh,#agReviewDot,#agReviewTip{display:none!important}}
 </style>`
 
-const MARKUP = `<button type="button" id="bftAgentBtn" aria-controls="bftAgent" aria-expanded="false"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1l1.6 4.4L14 7l-4.4 1.6L8 13l-1.6-4.4L2 7l4.4-1.6z"/></svg>ИИ-агент<span class="dot"></span></button>
+const MARKUP = `<button type="button" id="bftAgentBtn" aria-controls="bftAgent" aria-expanded="false"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1l1.6 4.4L14 7l-4.4 1.6L8 13l-1.6-4.4L2 7l4.4-1.6z"/></svg>ИИ-агент<span class="ag-count" id="agCount" title="Комментарии к доработке"></span><span class="dot"></span></button>
 <aside id="bftAgent" aria-label="ИИ-агент правок документа" aria-hidden="true">
   <header><span>ИИ-агент</span><span class="ag-head"><a id="agSettings" href="#" target="_blank" rel="noopener" hidden>Настройки</a><button type="button" id="agClose" aria-label="Закрыть">×</button></span></header>
-  <div class="ag-body"><div id="agList"></div></div>
+  <div class="ag-body"><section class="ag-comments" id="agComments" hidden><div class="ag-ch"><span>Комментарии <small id="agCTotal"></small></span><button type="button" class="ag-btn" id="agSendPanel">Отправить ИИ-агенту</button></div><div id="agCBox"></div></section><div id="agList"></div></div>
   <footer>
     <div class="ag-review" id="agReviewRow" hidden><span class="ag-rdot"></span><span>Проведите полное ревью требований для согласованности</span><button type="button" class="ag-btn" id="agReviewSend">Отправить</button></div>
     <div class="ag-compose"><textarea id="agText" rows="1" placeholder="Что поправить в документе…"></textarea><button type="button" class="ag-send" id="agSendText" aria-label="Отправить"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></button></div>
@@ -163,12 +187,14 @@ function script(cfg: AgentLayer): string {
   function message(text){ var m = $("agMsg"); m.textContent = text || ""; m.hidden = !text; }
   function renderPending(){}
 
+  // Колонку не открываем: замечание уходит агенту, ход — точкой на кнопке «ИИ-агент»,
+  // ошибка — красной точкой и строкой в колонке (владелец: «не нужно каждый раз открывать панель»).
   function send(remarks, onSent, onFail){
-    message("");
+    message(""); btn.classList.remove("fail");
     fetch(CFG.reviseUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: CFG.sessionId, remarks: remarks, author: who() }) })
       .then(function(r){ return r.json().then(function(v){ if(!r.ok) throw new Error(v.error || ("HTTP " + r.status)); return v; }); })
-      .then(function(){ onSent && onSent(); setOpen(true); poll(true); })
-      .catch(function(e){ onFail && onFail(); setOpen(true); message("Не отправилось: " + e.message); });
+      .then(function(){ onSent && onSent(); btn.classList.add("busy"); poll(true); })
+      .catch(function(e){ onFail && onFail(); btn.classList.add("fail"); message("Не отправилось: " + e.message); });
   }
   // Замечания со страницы — агенту. Отмечаем отправленными до ответа (опрос не
   // отправит их второй раз), не ушли — снимаем отметку.
@@ -178,13 +204,13 @@ function script(cfg: AgentLayer): string {
     var ts = list.map(function(c){ return c.ts; });
     put(SENT_KEY, JSON.stringify(sentSet().concat(ts).slice(-500)));
     send(list.map(function(c){ return { section: c.section, quote: c.quote || "", text: c.text, ref: String(c.ts) }; }), null, function(){
-      // Не ушли — не повторять по кругу: дальше только кнопкой в «Комментариях».
+      // Не ушли — не повторять по кругу: дальше только кнопкой «Отправить ИИ-агенту» в колонке.
       if(baseline) baseline = baseline.concat(ts);
       put(SENT_KEY, JSON.stringify(sentSet().filter(function(t){ return ts.indexOf(t) < 0; })));
     });
   }
   // Новое замечание (выделение, точка у [УТОЧНИТЬ]) уходит агенту сразу.
-  // Те, что лежали до открытия страницы, — кнопкой «Отправить ИИ-агенту» в «Комментариях».
+  // Те, что лежали до открытия страницы, — кнопкой «Отправить ИИ-агенту» в разделе «Комментарии» колонки.
   var baseline = null;
   function autoSend(){
     if(baseline === null) return;
@@ -202,26 +228,32 @@ function script(cfg: AgentLayer): string {
   $("agText").addEventListener("keydown", function(e){ if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); sendText(); } });
   $("agText").addEventListener("input", function(){ this.style.height = "auto"; this.style.height = Math.min(this.scrollHeight, 140) + "px"; });
 
-  // «Комментарии» страницы ревью: «Отправить ИИ-агенту» и «Скопировать промт» (для своего ИИ).
-  function hijackCopy(){
-    var copy = $("copyBtn"); if(!copy || $("agSendPanel")) return;
-    var b = copy.cloneNode(false); b.id = "agSendPanel"; b.type = "button";
-    b.textContent = "Отправить ИИ-агенту";
-    copy.parentNode.insertBefore(b, copy);
-    b.style.marginBottom = "6px";
-    b.addEventListener("click", function(){ if(pending().length) sendComments(); else { setOpen(true); message("Все замечания уже у ИИ-агента."); } });
-    var out = $("promptOut"); if(out){ out.style.display = "none"; var h = out.previousElementSibling; if(h && h.tagName === "H4") h.style.display = "none"; }
+  // «Комментарии» страницы ревью — в колонку агента: список #itemsList переносим целиком
+  // (страница сама его рисует и удаляет записи), число — на кнопку «ИИ-агент».
+  function moveComments(){
+    var list = $("itemsList"), count = $("cCount");
+    if(!list) return;
+    $("agCBox").appendChild(list);
+    function sync(){
+      var n = parseInt(count ? count.textContent : "0", 10) || 0;
+      $("agComments").hidden = !n;
+      $("agCTotal").textContent = n ? String(n) : "";
+      $("agCount").textContent = n ? String(n) : "";
+      $("agSendPanel").disabled = !pending().length;
+    }
+    if(count) new MutationObserver(sync).observe(count, { childList: true, characterData: true, subtree: true });
+    new MutationObserver(sync).observe(list, { childList: true });
+    sync();
   }
+  $("agSendPanel").addEventListener("click", function(){ if(pending().length) sendComments(); else message("Все замечания уже у ИИ-агента."); });
 
   // Светящаяся точка у «Комментариев»: после локальных правок — полное ревью согласованности.
   var dot = document.createElement("button");
   dot.type = "button"; dot.id = "agReviewDot"; dot.hidden = true;
   dot.setAttribute("aria-label", "Полное ревью требований");
   var tip = $("agReviewTip");
-  function placeDot(){
-    var host = $("panelToggle");
-    if(host && host.parentNode) host.parentNode.insertBefore(dot, host.nextSibling); else btn.appendChild(dot);
-  }
+  // Слева от кнопки «ИИ-агент» (пилюли «Комментарии» больше нет).
+  function placeDot(){ btn.insertBefore(dot, btn.firstChild); }
   dot.addEventListener("click", function(e){
     e.stopPropagation();
     var r = dot.getBoundingClientRect();
@@ -235,8 +267,8 @@ function script(cfg: AgentLayer): string {
     tip.hidden = true; $("agReviewRow").hidden = true;
     fetch(CFG.reviewUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: CFG.sessionId, author: who() }) })
       .then(function(r){ return r.json().then(function(v){ if(!r.ok) throw new Error(v.error || ("HTTP " + r.status)); return v; }); })
-      .then(function(){ dot.hidden = true; setOpen(true); poll(true); })
-      .catch(function(e){ setOpen(true); message("Ревью не запустилось: " + e.message); });
+      .then(function(){ dot.hidden = true; btn.classList.add("busy"); poll(true); })
+      .catch(function(e){ btn.classList.add("fail"); message("Ревью не запустилось: " + e.message); });
   }
   $("agReviewGo").addEventListener("click", startReview);
   $("agReviewSend").addEventListener("click", startReview);
@@ -259,12 +291,15 @@ function script(cfg: AgentLayer): string {
   function resultItem(res, text, section){
     var ico = res ? ICON[res.status] : "·", cls = res ? res.status : "";
     var note = res ? LABEL[res.status] + (res.note ? " — " + res.note : "") : "";
-    return '<div class="ag-item"><span class="ag-ico ' + cls + '">' + ico + '</span><span class="ag-txt">' + (section && section !== "Документ" ? '<span class="ag-sec">' + esc(section) + " · </span>" : "") + esc(text) + (note ? "<small>" + esc(note) + "</small>" : "") + "</span></div>";
+    return '<div class="ag-item"><span class="ag-ico ' + cls + '">' + ico + '</span><span class="ag-txt">' + (section && section !== "Документ" ? '<span class="ag-sec">' + esc(section) + " · </span>" : "") + '<span class="ag-main">' + esc(text) + "</span>" + (note ? "<small>" + esc(note) + "</small>" : "") + "</span></div>";
   }
+  // Раскрытые записи — по id: опрос перерисовывает список, раскрытое не схлопывается.
+  var openRevs = {};
   function renderList(data){
     $("agList").innerHTML = data.items.length ? data.items.map(function(r){
       var top = '<div class="ag-top"><span>' + esc(when(r.at)) + (r.author ? " · " + esc(r.author) : "") + "</span>" + state(r) + "</div>";
-      if(r.kind === "undo") return '<div class="ag-rev">' + top + '<div class="ag-item"><span class="ag-ico">↺</span><span class="ag-txt">Правка отменена</span></div></div>';
+      var head = '<div class="ag-rev' + (openRevs[r.id] ? " open" : "") + '" data-rev="' + esc(r.id) + '" title="Подробнее">';
+      if(r.kind === "undo") return head + top + '<div class="ag-item"><span class="ag-ico">↺</span><span class="ag-txt">Правка отменена</span></div></div>';
       var items;
       if(r.kind === "review"){
         items = '<div class="ag-item"><span class="ag-ico">◎</span><span class="ag-txt"><span class="ag-kind">Полное ревью согласованности</span></span></div>'
@@ -272,14 +307,20 @@ function script(cfg: AgentLayer): string {
       } else {
         items = (r.remarks || []).map(function(m, i){ return resultItem((r.results || []).filter(function(x){ return x.n === i + 1; })[0], m.text, m.section); }).join("");
       }
-      return '<div class="ag-rev">' + top + items + live(r) + (r.error ? '<div class="ag-err">' + esc(r.error) + "</div>" : "")
-        + (r.notice && !r.error ? '<div class="ag-note">' + esc(r.notice) + "</div>" : "")
-        + (r.model && !active(r) ? '<div class="ag-model">' + esc(r.model) + "</div>" : "")
+      // Запасная модель — жёлтой точкой слева от замечания, текст — подсказкой (не строкой под ним).
+      var warn = r.notice && !r.error ? '<span class="ag-warn" title="' + esc(r.notice) + '" aria-label="' + esc(r.notice) + '"></span>' : "";
+      return head + warn + top + items + live(r) + (r.error ? '<div class="ag-err">' + esc(r.error) + "</div>" : "")
+        + (r.model && !active(r) ? '<div class="ag-model">' + esc(r.model) + (warn ? " · запасная" : "") + "</div>" : "")
         + (r.undoable ? '<button type="button" class="ag-link" data-undo="' + esc(r.id) + '">Откатить</button>' : "") + "</div>";
     }).join("") : "";
   }
   $("agList").addEventListener("click", function(e){
-    var b = e.target.closest("[data-undo]"); if(!b) return;
+    var b = e.target.closest("[data-undo]");
+    if(!b){
+      var rev = e.target.closest("[data-rev]");
+      if(rev && !(window.getSelection && String(window.getSelection()))){ var id = rev.getAttribute("data-rev"); openRevs[id] = !openRevs[id]; rev.classList.toggle("open", !!openRevs[id]); }
+      return;
+    }
     if(!confirm("Отменить эту правку агента?")) return;
     b.disabled = true;
     fetch(CFG.undoUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: CFG.sessionId, id: b.getAttribute("data-undo"), author: who() }) })
@@ -287,7 +328,8 @@ function script(cfg: AgentLayer): string {
       .then(function(){ poll(true); }).catch(function(err){ b.disabled = false; message("Откат не вышел: " + err.message); });
   });
 
-  function reload(){ try{ sessionStorage.setItem(OPEN_KEY, "1"); sessionStorage.setItem("bft-agent-scroll", String(window.scrollY)); }catch(e){} location.reload(); }
+  // Перезагрузка сохраняет положение колонки: была закрыта — останется закрытой.
+  function reload(){ try{ sessionStorage.setItem("bft-agent-scroll", String(window.scrollY)); }catch(e){} location.reload(); }
   $("agReload").addEventListener("click", reload);
 
   // — точечная перерисовка: разделы страницы от <h2 id> (или свёрнутого <details class="fold">) до следующего —
@@ -348,6 +390,7 @@ function script(cfg: AgentLayer): string {
           if(!data || !data.items) return;
           running = !!data.running;
           btn.classList.toggle("busy", running);
+          if(running) btn.classList.remove("fail");
           renderList(data); renderPending();
           var busyReview = data.items.some(function(r){ return r.kind === "review" && active(r); });
           dot.hidden = !data.reviewDue || busyReview;
@@ -381,7 +424,7 @@ function script(cfg: AgentLayer): string {
   function start(){
     reopenUnsent();
     baseline = pending().map(function(c){ return c.ts; });
-    hijackCopy();
+    moveComments();
     placeDot();
     renderPending();
     try{

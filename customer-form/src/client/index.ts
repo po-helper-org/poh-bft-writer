@@ -19,7 +19,7 @@ import { ConfluencePinnedSettings } from './confluence-pinned.js'
 import { RecentRequests, rememberSession, type MyRequests } from './recent.js'
 import {
   ACCEPTANCE_PREFIX, ACCEPTANCE_TAB, AcceptanceTab, AcceptanceTitle, BFT_PREFIX, BFT_TAB, BftTab, BftTitle, BftWatcher, bftWatch, bumpBft,
-  bridges, InfoView, InputBridge, lastSessionId, sessionOfAddress, sessionOfBftAddress,
+  bridges, InfoTab, InfoView, InputBridge, lastSessionId, sessionOfAddress, sessionOfBftAddress,
   type SessionInfo,
 } from './panels.js'
 import { portalHref } from './url.js'
@@ -337,6 +337,7 @@ export function apply(ctx: ClientContext): void {
   }
   bftWatch.loadInfo = loadInfo
   bftWatch.openBft = openBft
+  bftWatch.openAcceptance = openAcceptance
   slots.inject('conversation.view', () => slots.register({
     name: 'conversation.view',
     id: 'information',
@@ -345,11 +346,12 @@ export function apply(ctx: ClientContext): void {
     inject: (sessionId: string) => ({ sessionId, loadInfo, openAcceptance, openBft }),
   }, InfoView as ComponentType<never>))
   // Та же «Информация» — страницей правой панели (карточка «Старта»).
+  // Своего inject у вкладки панели нет (dsh передаёт телу только useTabInfo):
+  // сессию и загрузчик InfoTab берёт сам — иначе вкладка вечно «Загружаю…».
   slots.inject('sidebar.right.pane.tab', () => slots.register({
     name: 'sidebar.right.pane.tab',
     key: INFO_TAB,
-    inject: (sessionId: string) => ({ sessionId, loadInfo, openAcceptance, openBft }),
-  }, InfoView as ComponentType<never>))
+  }, InfoTab as ComponentType<never>))
   slots.inject('sidebar.right.pane.tab.title', () => slots.register({ name: 'sidebar.right.pane.tab.title', key: INFO_TAB }, InfoTitle as ComponentType<never>))
   // «Смотреть все заявки»: карточка-ссылка на доску (как под формой) и тело вкладки на случай открытия в панели.
   slots.inject('sidebar.right.tab.guide.entry', () => slots.register({ name: 'sidebar.right.tab.guide.entry', key: REQUESTS_TAB }, RequestsGuideEntry as ComponentType<never>))
