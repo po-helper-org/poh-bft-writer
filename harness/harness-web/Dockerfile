@@ -7,7 +7,8 @@
 # Три стадии: сборка плагина (pnpm) → профиль (npm, пин версии dsh) → рантайм.
 FROM node:22-bookworm-slim AS plugins
 WORKDIR /src
-RUN corepack enable && corepack prepare pnpm@11.7.0 --activate
+# npm 11: npm 10 из node:22 без lock-файла падает на разборе peer-набора свежих зависимостей («edgesOut» в arborist)
+RUN npm install -g npm@11.20.0 --no-audit --no-fund && corepack enable && corepack prepare pnpm@11.7.0 --activate
 COPY plugin/package.json plugin/pnpm-lock.yaml plugin/tsconfig*.json plugin/tsdown.config.ts ./plugin/
 COPY plugin/src ./plugin/src
 COPY plugin/cordis.patch.yml ./plugin/
@@ -25,8 +26,7 @@ RUN cd customer-form/board && npm install --no-audit --no-fund && npm run build 
 COPY bft-manager/package.json bft-manager/tsconfig*.json bft-manager/tsdown.config.ts bft-manager/cordis.patch.yml ./bft-manager/
 COPY bft-manager/src ./bft-manager/src
 COPY bft-manager/test ./bft-manager/test
-# --legacy-peer-deps: npm 10 из node:22 падает на разборе peer-набора без lock-файла («edgesOut» в arborist)
-RUN cd bft-manager && npm install --no-audit --no-fund --legacy-peer-deps && npm run build && npm test
+RUN cd bft-manager && npm install --no-audit --no-fund && npm run build && npm test
 # data-sources: Jira/Confluence через шлюз источников по токену (только чтение, ADR-0015)
 COPY data-sources/package.json data-sources/tsconfig*.json data-sources/tsdown.config.ts data-sources/cordis.patch.yml ./data-sources/
 COPY data-sources/src ./data-sources/src
