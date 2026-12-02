@@ -24,6 +24,7 @@ interface VkRelated { id: number; title: string; labels?: VkLabel[] | null }
 interface VkTask {
   id: number
   title: string
+  description?: string
   created: string
   updated: string
   done: boolean
@@ -90,6 +91,11 @@ export class BftBoards {
     const from = buckets.find((b) => b.id === known?.bucketId)?.title ?? '—'
 
     if (req.assigneeId && req.assigneeId !== task.assignees?.[0]?.id) task = await this.assign(task, req.assigneeId)
+    // Тот же статус — только смена ответственного (детальная страница): ни переноса, ни отметки, SLA не сбрасывается.
+    if (known && known.bucketId === target.id) {
+      if (!req.assigneeId) throw new BadRequest(`задача #${task.id} уже в статусе «${target.title}»`)
+      return { card: this.card(task, target, known) }
+    }
     let bft: MoveResult['bft']
     let extra = ''
     if (req.kind === 'requests' && req.status === STATUS_NEEDS_ASSIGNEE) {
@@ -283,6 +289,7 @@ export class BftBoards {
       assignee: owner ? personOf(owner) : null,
       links: [],
       hasHtml: !!task.attachments?.some((a) => /\.html?$/i.test(a.file.name)),
+      ...(task.description ? { description: task.description } : {}),
       url: this.tracker.cfg.publicUrl ? this.taskUrl(task.id) : '',
     }
   }

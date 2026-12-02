@@ -62,6 +62,8 @@ export interface Card {
   links: LinkRef[]
   /** Есть .html-шаблон БФТ во вложениях. */
   hasHtml: boolean
+  /** Описание задачи (HTML редактора Vikunja) — для детальной страницы. */
+  description?: string
   url: string
 }
 
@@ -180,4 +182,144 @@ export function sessionsOf(list: unknown): Map<number, string> {
  */
 export function menuAlign(role: string | undefined): 'start' | 'end' {
   return role === 'admin' ? 'end' : 'start'
+}
+
+// ── Канбан и детальная страница ─────────────────────────────────────────────
+
+/** Колонка канбана: статус воронки и видимые (после поиска и фильтра) карточки. */
+export interface Lane {
+  bucketId: number
+  title: string
+  /** Всего задач в статусе, без учёта фильтров. */
+  total: number
+  cards: Card[]
+  /** Финальный статус: в конце доски, по умолчанию свёрнут. */
+  final: boolean
+}
+
+/**
+ * Колонки канбана: рабочие статусы в порядке воронки, финальные — в конце.
+ * Карточки внутри — дольше всех висящие сверху.
+ */
+export function lanesOf(board: Pick<Board, 'columns'>, match: (card: Card) => boolean = () => true): Lane[] {
+  const lanes = board.columns.map((column): Lane => ({
+    bucketId: column.bucketId,
+    title: column.title,
+    total: column.count,
+    cards: column.cards.filter(match).sort((a, b) => Date.parse(a.since) - Date.parse(b.since)),
+    final: FINAL_STATUSES.includes(column.title),
+  }))
+  return [...lanes.filter((l) => !l.final), ...lanes.filter((l) => l.final)]
+}
+
+/** Свёрнута ли колонка: решение PO (по статусу) важнее умолчания — пустые и финальные свёрнуты. */
+export function laneCollapsed(lane: Pick<Lane, 'title' | 'total' | 'final'>, choice: Readonly<Record<string, boolean>> = {}): boolean {
+  return choice[lane.title] ?? (lane.final || lane.total === 0)
+}
+
+/** Сводка над доской: сколько в работе, просрочено, без ответственного. */
+export function boardStats(board: Pick<Board, 'columns'>, now: number = Date.now()): { active: number; overdue: number; warning: number; unassigned: number } {
+  const cards = board.columns.flatMap((c) => c.cards).filter((c) => !FINAL_STATUSES.includes(c.status))
+  const tones = cards.map((c) => slaTone(c.status, c.since, now))
+  return {
+    active: cards.length,
+    overdue: tones.filter((t) => t === 'danger').length,
+    warning: tones.filter((t) => t === 'warning').length,
+    unassigned: cards.filter((c) => !c.assignee).length,
+  }
+}
+
+export type Tab = 'requests' | 'board'
+
+/** Адрес страницы: раздел и, если открыта карточка, номер задачи. */
+export interface Route { tab: Tab; taskId?: number }
+
+/**
+ * #bft, #bft/requests → входящие; #bft/board → доска БФТ;
+ * #bft/requests/12, #bft/board/40 → детальная страница задачи. Иначе страница закрыта.
+ */
+export function parseRoute(hash: string): Route | null {
+  const m = /^#bft(?:\/(requests|board)(?:\/(\d+))?)?\/?$/.exec(hash)
+  if (!m) return null
+  const tab: Tab = m[1] === 'board' ? 'board' : 'requests'
+  return m[2] ? { tab, taskId: Number(m[2]) } : { tab }
+}
+
+export function routeHash(route: Route | null): string {
+  if (!route) return ''
+  const base = route.tab === 'board' ? '#bft/board' : '#bft'
+  if (route.taskId === undefined) return base
+  return `${route.tab === 'board' ? '#bft/board' : '#bft/requests'}/${route.taskId}`
+}
+
+/** Задача по номеру: сначала на доске раздела, затем на соседней (ссылка могла устареть). */
+export function findCard(data: Pick<Overview, 'requests' | 'bft'>, tab: Tab, id: number): { kind: BoardKind; card: Card } | undefined {
+  const order: BoardKind[] = tab === 'board' ? ['bft', 'requests'] : ['requests', 'bft']
+  for (const kind of order) {
+    const card = data[kind].columns.flatMap((c) => c.cards).find((c) => c.id === id)
+    if (card) return { kind, card }
+  }
+  return undefined
+}
+
+/** Описание задачи Vikunja (HTML редактора) → обычный текст с абзацами. */
+export function plainText(html: string | undefined): string {
+  if (!html) return ''
+  return html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/** Заявка портала (customer-form.bftList): стадия документа, артефакты, вопросы формы. */
+export interface PortalArtifact { kind: string; label: string; url: string; note?: string; downloads?: { format: string; url: string }[] }
+export interface PortalItem {
+  taskId: number
+  sessionId: string
+  stageLabel: string
+  chatUrl?: string
+  questions?: { total: number; answered: number }
+  lifecycle?: { stage: string; waitingFor: string[]; round: number }
+  artifacts: PortalArtifact[]
+}
+
+/** Ответ customer-form.bftList → taskId → заявка портала; мусор мимо. */
+export function portalItemsOf(list: unknown): Map<number, PortalItem> {
+  const items = (list as { items?: unknown[] } | null)?.items ?? []
+  const out = new Map<number, PortalItem>()
+  for (const raw of items) {
+    const i = raw as Record<string, unknown>
+    if (typeof i?.taskId !== 'number' || typeof i.sessionId !== 'string') continue
+    const artifacts = Array.isArray(i.artifacts)
+      ? (i.artifacts as Record<string, unknown>[]).filter((a) => typeof a?.url === 'string' && typeof a.label === 'string').map((a): PortalArtifact => ({
+          kind: String(a.kind ?? ''),
+          label: a.label as string,
+          url: a.url as string,
+          ...(typeof a.note === 'string' ? { note: a.note } : {}),
+          ...(Array.isArray(a.downloads) ? { downloads: (a.downloads as { format: string; url: string }[]).filter((d) => typeof d?.url === 'string') } : {}),
+        }))
+      : []
+    const q = i.questions as PortalItem['questions'] | undefined
+    const lc = i.lifecycle as PortalItem['lifecycle'] | undefined
+    out.set(i.taskId, {
+      taskId: i.taskId,
+      sessionId: i.sessionId,
+      stageLabel: typeof i.stageLabel === 'string' ? i.stageLabel : '',
+      ...(typeof i.chatUrl === 'string' ? { chatUrl: i.chatUrl } : {}),
+      ...(q && typeof q.total === 'number' ? { questions: { total: q.total, answered: Number(q.answered) || 0 } } : {}),
+      ...(lc && typeof lc.stage === 'string' ? { lifecycle: { stage: lc.stage, waitingFor: Array.isArray(lc.waitingFor) ? lc.waitingFor : [], round: Number(lc.round) || 0 } } : {}),
+      artifacts,
+    })
+  }
+  return out
+}
+
+/** Заявка портала задачи: её собственная или первого связанного запроса (у задачи «Проработка БФТ»). */
+export function portalItemOf(card: Pick<Card, 'id' | 'links'>, items: ReadonlyMap<number, PortalItem>): PortalItem | undefined {
+  return items.get(card.id) ?? card.links.map((l) => items.get(l.id)).find((i): i is PortalItem => !!i)
 }
