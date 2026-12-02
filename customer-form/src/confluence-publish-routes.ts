@@ -18,8 +18,9 @@ import type { ConfluenceHit, ConfluencePage, ConfluenceSource } from './confluen
 import { readCustomerPages } from './confluence.js'
 import {
   parentQueries, parsePageRef, publishWorkflowId, rankParents, readPublishState, sourcePages, updatePublishState,
-  type AncestorInfo, type ParentCandidate, type ParentRef, type PublishRequest, type PublishState,
+  type AncestorInfo, type ParentCandidate, type ParentRef, type ParentSuggestion, type PublishRequest, type PublishState,
 } from './confluence-publish.js'
+import { withPinned } from './confluence-pinned.js'
 
 type Register = (route: { path: string; methods: string[]; requestBody: 'buffered'; fetch(request: Request): Promise<Response> }) => () => void
 
@@ -112,6 +113,8 @@ export interface PublishRouteDeps {
   who?(request: Request): string | undefined
   /** Отправка началась — запись в хронику цикла заявки. */
   started?(req: PublishRequest): Promise<void>
+  /** Рекомендуемые страницы из «Настройки → Confluence» — первыми в списке. */
+  pinned?(): ParentRef[]
 }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
@@ -137,7 +140,7 @@ const withTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
   Promise.race([p.catch(() => fallback), new Promise<T>((r) => setTimeout(() => r(fallback), ms))])
 
 export function registerConfluencePublish(register: Register, deps: PublishRouteDeps): Array<() => void> {
-  const cache = new Map<string, { at: number; body: unknown }>()
+  const cache = new Map<string, { at: number; body: { suggestions: ParentSuggestion[]; exclude: string[] } }>()
 
   const suggestions = async (sessionId: string) => {
     const req = await deps.request(sessionId)
@@ -205,11 +208,17 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
       path: '/api/customer-form.confluenceParents', methods: ['GET'], requestBody: 'buffered',
       fetch: async (request) => {
         const sessionId = new URL(request.url).searchParams.get('session') ?? ''
+        // Рекомендуемые из настроек подставляются при каждом ответе — кэш их не держит.
+        const pin = (body: { suggestions: ParentSuggestion[]; exclude: string[] }) => {
+          const { exclude, ...rest } = body
+          return json({ ...rest, suggestions: withPinned(deps.pinned?.() ?? [], body.suggestions, exclude) })
+        }
         const hit = cache.get(sessionId)
-        if (hit && Date.now() - hit.at < 10 * 60_000) return json(hit.body)
+        if (hit && Date.now() - hit.at < 10 * 60_000) return pin(hit.body)
         const got = await suggestions(sessionId)
         if (!got) return json({ error: 'Заявка не найдена' }, 404)
         const body = {
+          exclude: got.state.pageId ? [got.state.pageId] : [],
           configured: deps.configured() && deps.flow.enabled,
           searchable: got.searchable,
           title: got.req.title,
@@ -218,7 +227,7 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
           suggestions: got.top,
         }
         if (got.searchable) cache.set(sessionId, { at: Date.now(), body })
-        return json(body)
+        return pin(body)
       },
     }),
     register({
