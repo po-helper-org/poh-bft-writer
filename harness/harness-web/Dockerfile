@@ -41,6 +41,7 @@ RUN cd speech-ru && npm install --no-audit --no-fund && npm test
 FROM node:22-bookworm-slim AS profile
 ARG DSH_VERSION=0.2.2-rc.1
 WORKDIR /seed
+RUN npm install -g npm@11.20.0 --no-audit --no-fund
 COPY harness/profile/package.json.in ./package.json.in
 COPY --from=plugins /src/plugin ./plugin
 COPY --from=plugins /src/customer-form ./customer-form
