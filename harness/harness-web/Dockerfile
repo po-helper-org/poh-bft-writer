@@ -7,7 +7,8 @@
 # Три стадии: сборка плагина (pnpm) → профиль (npm, пин версии dsh) → рантайм.
 FROM node:22-bookworm-slim AS plugins
 WORKDIR /src
-RUN corepack enable && corepack prepare pnpm@11.7.0 --activate
+# npm 11: npm 10 из node:22 без lock-файла падает на разборе peer-набора свежих зависимостей («edgesOut» в arborist)
+RUN npm install -g npm@11.20.0 --no-audit --no-fund && corepack enable && corepack prepare pnpm@11.7.0 --activate
 COPY plugin/package.json plugin/pnpm-lock.yaml plugin/tsconfig*.json plugin/tsdown.config.ts ./plugin/
 COPY plugin/src ./plugin/src
 COPY plugin/cordis.patch.yml ./plugin/
@@ -40,6 +41,7 @@ RUN cd speech-ru && npm install --no-audit --no-fund && npm test
 FROM node:22-bookworm-slim AS profile
 ARG DSH_VERSION=0.2.2-rc.1
 WORKDIR /seed
+RUN npm install -g npm@11.20.0 --no-audit --no-fund
 COPY harness/profile/package.json.in ./package.json.in
 COPY --from=plugins /src/plugin ./plugin
 COPY --from=plugins /src/customer-form ./customer-form
