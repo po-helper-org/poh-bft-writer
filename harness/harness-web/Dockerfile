@@ -25,7 +25,8 @@ RUN cd customer-form/board && npm install --no-audit --no-fund && npm run build 
 COPY bft-manager/package.json bft-manager/tsconfig*.json bft-manager/tsdown.config.ts bft-manager/cordis.patch.yml ./bft-manager/
 COPY bft-manager/src ./bft-manager/src
 COPY bft-manager/test ./bft-manager/test
-RUN cd bft-manager && npm install --no-audit --no-fund && npm run build && npm test
+# --legacy-peer-deps: npm 10 из node:22 падает на разборе peer-набора без lock-файла («edgesOut» в arborist)
+RUN cd bft-manager && npm install --no-audit --no-fund --legacy-peer-deps && npm run build && npm test
 # data-sources: Jira/Confluence через шлюз источников по токену (только чтение, ADR-0015)
 COPY data-sources/package.json data-sources/tsconfig*.json data-sources/tsdown.config.ts data-sources/cordis.patch.yml ./data-sources/
 COPY data-sources/src ./data-sources/src
