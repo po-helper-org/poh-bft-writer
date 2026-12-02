@@ -13,7 +13,7 @@
  */
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Client, Connection } from '@temporalio/client'
+import { Client, Connection, WorkflowExecutionAlreadyStartedError } from '@temporalio/client'
 import type { ConfluenceHit, ConfluencePage, ConfluenceSource } from './confluence.js'
 import { readCustomerPages } from './confluence.js'
 import {
@@ -58,10 +58,15 @@ export class PublishFlow {
     return this.client.catch((e: Error) => { this.client = undefined; throw new Error(`Temporal недоступен: ${e.message}`) })
   }
 
+  /** Старт прогона; workflow с этим номером уже есть (повтор после потерянного ответа) — тот же id, второй не стартует. */
   async start(req: PublishRequest): Promise<string> {
     const client = await this.connect()
     const workflowId = publishWorkflowId(req.taskId, req.run)
-    await client.workflow.start(PUBLISH_WORKFLOW_TYPE, { workflowId, taskQueue: PUBLISH_TASK_QUEUE, args: [req], workflowIdReusePolicy: 'REJECT_DUPLICATE' })
+    try {
+      await client.workflow.start(PUBLISH_WORKFLOW_TYPE, { workflowId, taskQueue: PUBLISH_TASK_QUEUE, args: [req], workflowIdReusePolicy: 'REJECT_DUPLICATE' })
+    } catch (e) {
+      if (!(e instanceof WorkflowExecutionAlreadyStartedError)) throw e
+    }
     return workflowId
   }
 
@@ -241,7 +246,7 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
     register({
       path: '/api/customer-form.confluencePublish', methods: ['POST'], requestBody: 'buffered',
       fetch: async (request) => {
-        const body = (await request.json().catch(() => ({}))) as { session?: unknown; parent?: { id?: unknown; title?: unknown; space?: unknown; url?: unknown } }
+        const body = (await request.json().catch(() => ({}))) as { session?: unknown; attempt?: unknown; parent?: { id?: unknown; title?: unknown; space?: unknown; url?: unknown } }
         const sessionId = typeof body.session === 'string' ? body.session : ''
         const req = await deps.request(sessionId)
         if (!req) return json({ error: 'Заявка не найдена' }, 404)
@@ -251,6 +256,10 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
         if (!deps.configured()) return json({ error: 'Публикация в Confluence не настроена: администратору — задать адрес CONFLUENCE_PUBLISH_URL и ключ CONFLUENCE_PUBLISH_TOKEN.' }, 409)
         if (!deps.flow.enabled) return json({ error: 'Отправка идёт через Temporal, а он не настроен (TEMPORAL_ADDRESS).' }, 409)
         const state = await readPublishState(req.dir)
+        // Повтор того же нажатия «Отправить» (ответ на первый POST не дошёл: 502 при выкладке, обрыв) —
+        // отправка уже начата этим ключом, вторую не запускаем.
+        const attempt = typeof body.attempt === 'string' && /^[\w-]{6,64}$/.test(body.attempt) ? body.attempt : undefined
+        if (attempt && state.attempt === attempt && state.workflowId) return json({ workflowId: state.workflowId, already: true })
         const current = await progressOf(state)
         if (current && current.status === 'running') return json({ workflowId: state.workflowId, already: true })
         const str = (v: unknown) => (typeof v === 'string' ? v.slice(0, 300) : undefined)
@@ -260,7 +269,7 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
         const publish: PublishRequest = { taskId: req.taskId, slug: req.slug, sessionId, parent, run, ...(by ? { by } : {}) }
         try {
           const workflowId = await deps.flow.start(publish)
-          await updatePublishState(req.dir, { runs: run, workflowId })
+          await updatePublishState(req.dir, { runs: run, workflowId, ...(attempt ? { attempt } : {}) })
           cache.delete(sessionId)
           await deps.started?.(publish).catch(() => undefined)
           return json({ workflowId })

@@ -302,6 +302,8 @@ export interface PublishState {
   /** Номер последнего прогона — workflowId `bft-<taskId>-confluence-<runs>`. */
   runs: number
   workflowId?: string
+  /** Ключ нажатия «Отправить», начавшего workflowId: повтор с ним же не публикует второй раз. */
+  attempt?: string
   parent?: ParentRef
   pageId?: string
   url?: string
