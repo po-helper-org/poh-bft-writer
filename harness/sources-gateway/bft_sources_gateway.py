@@ -19,6 +19,12 @@ confluence_search, confluence_get_page — проксируя их дочерн�
   6. Обратные запросы ребёнка к клиенту (sampling, elicitation, roots) не пробрасываются.
 
 Значения токенов и ключей шлюз не пишет в журнал.
+
+Профиль ``jira-write`` (ADR-0031, «Отгрузить в прод → JIRA»): второй экземпляр шлюза
+(свой порт, свой токен) с ровно семью инструментами JIRA — проекты, задача, создание
+задачи, внешняя ссылка (на Confluence), связь с эпиком, переходы и смена статуса.
+Без Confluence и без чтения поиском; ребёнок без --read-only, но с теми же
+--enabled-tools, тем же белым списком в провайдере и middleware.
 """
 
 from __future__ import annotations
@@ -44,11 +50,39 @@ from mcp.types import METHOD_NOT_FOUND, ErrorData
 
 log = logging.getLogger("bft-sources-gateway")
 
-# Единственные инструменты, которые шлюз вообще способен вызвать.
-ALLOWED_TOOLS: frozenset[str] = frozenset(
-    {"jira_search", "jira_get_issue", "confluence_search", "confluence_get_page"}
-)
+# Профили: какие инструменты шлюз вообще способен вызвать.
+PROFILES: dict[str, frozenset[str]] = {
+    "read": frozenset({"jira_search", "jira_get_issue", "confluence_search", "confluence_get_page"}),
+    "jira-write": frozenset(
+        {
+            "jira_get_all_projects",
+            "jira_get_issue",
+            "jira_create_issue",
+            "jira_create_remote_issue_link",
+            "jira_link_to_epic",
+            "jira_get_transitions",
+            "jira_transition_issue",
+        }
+    ),
+}
+PROFILE = "read"
+# Единственные инструменты, которые шлюз вообще способен вызвать (по профилю; по умолчанию — чтение).
+ALLOWED_TOOLS: frozenset[str] = PROFILES[PROFILE]
 ALLOWED_TOOLS_CSV = ",".join(sorted(ALLOWED_TOOLS))
+
+
+def set_profile(name: str) -> None:
+    """Выбрать профиль до сборки сервера: меняет белый список и режим ребёнка."""
+    global PROFILE, ALLOWED_TOOLS, ALLOWED_TOOLS_CSV
+    if name not in PROFILES:
+        raise ValueError(f"неизвестный профиль шлюза: {name}")
+    PROFILE = name
+    ALLOWED_TOOLS = PROFILES[name]
+    ALLOWED_TOOLS_CSV = ",".join(sorted(ALLOWED_TOOLS))
+
+
+def read_only() -> bool:
+    return PROFILE == "read"
 
 # Методы MCP, которые доходят до сервера. Остальное — «method not found».
 ALLOWED_METHODS: frozenset[str] = frozenset(
@@ -236,7 +270,11 @@ class AllowlistMiddleware(Middleware):
         name = getattr(context.message, "name", None)
         if not is_allowed_tool(name):
             log.warning("отклонён вызов инструмента вне списка")
-            raise _deny("Инструмент недоступен: шлюз отдаёт только чтение Jira и Confluence")
+            raise _deny(
+                "Инструмент недоступен: шлюз отдаёт только чтение Jira и Confluence"
+                if read_only()
+                else "Инструмент недоступен: шлюз записи JIRA отдаёт только инструменты заведения эпика"
+            )
         return await call_next(context)
 
     async def on_list_resources(self, context, call_next):
@@ -280,7 +318,7 @@ def child_args(extra_args: Sequence[str]) -> list[str]:
     return out + [
         "--transport",
         "stdio",
-        "--read-only",
+        *(["--read-only"] if read_only() else []),
         "--enabled-tools",
         ALLOWED_TOOLS_CSV,
         # Не искать .env по родительским каталогам.
@@ -291,7 +329,7 @@ def child_args(extra_args: Sequence[str]) -> list[str]:
 
 def child_env(source: Mapping[str, str]) -> dict[str, str]:
     env = {k: source[k] for k in CHILD_ENV_KEYS if source.get(k)}
-    env["READ_ONLY_MODE"] = "true"
+    env["READ_ONLY_MODE"] = "true" if read_only() else "false"
     env["ENABLED_TOOLS"] = ALLOWED_TOOLS_CSV
     env["TOOLSETS"] = "all"  # отбор — только по ENABLED_TOOLS
     env["FASTMCP_SHOW_SERVER_BANNER"] = "false"
@@ -323,7 +361,11 @@ def build_server(
 
     server = FastMCP(
         name="bft-sources-gateway",
-        instructions="Jira и Confluence только на чтение: поиск и чтение задач и страниц.",
+        instructions=(
+            "Jira и Confluence только на чтение: поиск и чтение задач и страниц."
+            if read_only()
+            else "JIRA: заведение эпика и истории по БФТ — проекты, создание задачи, ссылка, эпик, переходы."
+        ),
         auth=Sha256TokenVerifier(token_sha256, hash_file=token_sha256_file),
         middleware=[AllowlistMiddleware()],
     )
@@ -355,6 +397,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=int(os.environ.get("BFT_GW_PORT", "3086")))
     p.add_argument("--path", default=os.environ.get("BFT_GW_PATH", "/mcp"))
     p.add_argument(
+        "--profile",
+        choices=sorted(PROFILES),
+        default=os.environ.get("BFT_GW_PROFILE", "read"),
+        help="read — чтение Jira и Confluence; jira-write — заведение эпика в JIRA (ADR-0031)",
+    )
+    p.add_argument(
         "--token-sha256-file",
         default=os.environ.get(
             "BFT_GW_TOKEN_SHA256_FILE",
@@ -373,6 +421,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("child_args", nargs="*", help="доп. аргументы ребёнка после --")
     a = p.parse_args(argv)
 
+    set_profile(a.profile)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     hash_file = Path(a.token_sha256_file).expanduser()
     read_token_hash(hash_file)  # при старте файл обязателен и должен быть корректным
@@ -383,7 +432,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         child_cwd=a.child_cwd,
     )
     app = build_app(server, a.path)
-    log.info("слушаю %s:%s%s; инструменты: %s", a.host, a.port, a.path, ALLOWED_TOOLS_CSV)
+    log.info("слушаю %s:%s%s; профиль %s; инструменты: %s", a.host, a.port, a.path, PROFILE, ALLOWED_TOOLS_CSV)
 
     import uvicorn
 

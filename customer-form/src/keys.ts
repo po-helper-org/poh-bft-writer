@@ -14,8 +14,8 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-export type KeyGroup = 'models' | 'sources' | 'confluence' | 'tracker' | 'materials' | 'agents' | 'access'
-export type KeyCheck = 'confluence-write' | 'data-sources' | 'google'
+export type KeyGroup = 'models' | 'sources' | 'confluence' | 'jira' | 'tracker' | 'materials' | 'agents' | 'access'
+export type KeyCheck = 'confluence-write' | 'jira-mcp' | 'data-sources' | 'google'
 
 export interface KeySpec {
   name: string
@@ -40,6 +40,7 @@ export const KEY_GROUPS: Record<KeyGroup, string> = {
   models: 'Модели',
   sources: 'Источники: Jira и Confluence (чтение)',
   confluence: 'Confluence: публикация БФТ',
+  jira: 'JIRA: эпик и история по БФТ',
   tracker: 'Трекер',
   materials: 'Материалы заявки',
   agents: 'ИИ-агенты',
@@ -56,6 +57,8 @@ export const KEY_SPECS: readonly KeySpec[] = [
   { name: 'CONFLUENCE_PUBLISH_URL', title: 'Адрес Confluence', group: 'confluence', secret: false, editable: true, purpose: 'Куда публикуется БФТ («⇪ В Confluence»); для Cloud — с /wiki' },
   { name: 'CONFLUENCE_PUBLISH_USER', title: 'Пользователь (только Cloud)', group: 'confluence', secret: false, editable: true, purpose: 'Email владельца API-токена; для Server/DC — пусто' },
   { name: 'CONFLUENCE_PUBLISH_TOKEN', title: 'Ключ записи', group: 'confluence', secret: true, editable: true, check: 'confluence-write', required: true, publisherOnly: true, purpose: 'Создание и обновление страниц БФТ; есть только у исполнителя публикации' },
+  { name: 'JIRA_MCP_URL', title: 'Адрес JIRA MCP', group: 'jira', secret: false, editable: true, purpose: '«Отгрузить в прод → JIRA»: MCP с инструментами записи JIRA (jira_create_issue и др.). Пусто — шлюз записи на этом сервере, http://127.0.0.1:3087/mcp' },
+  { name: 'JIRA_MCP_TOKEN', title: 'Токен JIRA MCP', group: 'jira', secret: true, editable: true, check: 'jira-mcp', required: true, publisherOnly: true, purpose: 'Доступ к JIRA MCP (bearer); есть только у исполнителя публикации. Шлюз записи выпускает harness/deploy/install-sources-gateway.sh --jira-write' },
   { name: 'TRACKER_PASSWORD', title: 'Пароль служебной учётки трекера', group: 'tracker', secret: true, editable: false, purpose: 'Заявки, комментарии, вложения', elsewhere: 'harness/.env (TRACKER_ADMIN_PASSWORD, ставит start.sh)' },
   { name: 'GOOGLE_DRIVE_API_KEY', title: 'Google Drive API', group: 'materials', secret: true, editable: true, check: 'google', purpose: 'Ссылки на папки Google — список файлов через API (без ключа — открытый экспорт)' },
   { name: 'BFT_REVIEW_AGENT_KEY', title: 'Ключ агента полного ревью', group: 'agents', secret: true, editable: false, elsewhere: '«Настройки → Портал → Подключение к шлюзу агентов» (вместе с адресом) или harness/deploy/set-review-agent-key.sh', purpose: 'ИИ-агент правок: полное ревью через шлюз агентов (адрес — «Настройки → Портал»)' },

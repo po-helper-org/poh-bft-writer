@@ -1,9 +1,14 @@
 /**
- * «Отправить в Confluence» на странице полного БФТ (ADR-0028): вкладка в рейке боковых
- * панелей (ADR-0026) и своя выдвижная панель справа — выбор родительской страницы
- * (ТОП-5, поиск по названию, вставка ссылки) и ход отправки по шагам из workflow
- * ConfluencePublish. Ход читается с сервера при каждом открытии страницы — перезагрузка
- * его не теряет. Без сборки: строка HTML + небольшой скрипт, данные — через textContent.
+ * «Отгрузить в прод» на странице полного БФТ (ADR-0028, ADR-0031): вкладка в рейке боковых
+ * панелей (ADR-0026) и своя выдвижная панель справа с двумя разделами:
+ *  - «Confluence» — выбор родительской страницы (ТОП-5, поиск по названию, вставка ссылки)
+ *    и ход отправки по шагам из workflow ConfluencePublish;
+ *  - «JIRA» — выбор проекта команды, «Соединить» и ход workflow JiraShip: эпик, связь эпика
+ *    с документом Confluence, история «Проработка БФТ-требований», её закрытие.
+ * Раздел, который не настроен (нет ключа Confluence, подключения к JIRA MCP или проектов),
+ * говорит, чего не хватает, и кнопки отправки в нём нет; администратору — «Настроить подключение».
+ * Ход читается с сервера при каждом открытии страницы — перезагрузка его не теряет.
+ * Без сборки: строка HTML + небольшой скрипт, данные — через textContent.
  */
 
 const STYLE = `<style id="cs-cf-style">
@@ -44,6 +49,13 @@ const STYLE = `<style id="cs-cf-style">
 .cs-cf-err{ border:1px solid #c00; color:#c00; border-radius:6px; padding:.5rem .7rem; font-size:.86rem; margin:.6rem 0; }
 .cs-cf-ok{ border:1px solid #2f7d32; border-radius:6px; padding:.6rem .7rem; margin:.6rem 0; }
 .cs-cf-ok a{ font-weight:600; word-break:break-all; }
+.cs-cf-tabs{ display:flex; gap:.3rem; padding:.5rem 1rem 0; border-bottom:1px solid var(--line-soft, #ddd); }
+.cs-cf-tabs button{ font:600 .86rem/1.2 system-ui,sans-serif; padding:.45rem .8rem; border:1px solid transparent; border-bottom:0; border-radius:6px 6px 0 0; background:none; color:var(--muted); cursor:pointer; margin-bottom:-1px; }
+.cs-cf-tabs button[aria-selected="true"]{ color:var(--fg); border-color:var(--line-soft, #ddd); background:var(--bg); }
+.cs-cf-gate{ border:1px solid #b45309; border-radius:6px; padding:.6rem .7rem; margin:.6rem 0; font-size:.86rem; }
+.cs-cf-gate ul{ margin:.3rem 0 0; padding-left:1.1rem; }
+.cs-cf-plan{ margin:.3rem 0; padding-left:1.2rem; color:var(--muted); font-size:.84rem; }
+.cs-cf-links a{ font-weight:600; }
 @media print{ .cs-cf, .cs-cf-btn{ display:none !important; } }
 </style>`
 
@@ -77,22 +89,40 @@ const POLL_LOST_LIMIT = 45
 
 function drawer(sessionId: string): string {
   const s = JSON.stringify(encodeURIComponent(sessionId))
-  return `<aside class="cs-cf" id="csCf" aria-label="Отправить в Confluence" aria-hidden="true">
-<div class="cs-cf-head"><h4>Отправить в Confluence</h4><button type="button" class="cs-cf-x" id="csCfX" aria-label="Закрыть">×</button></div>
+  return `<aside class="cs-cf" id="csCf" aria-label="Отгрузить в прод" aria-hidden="true">
+<div class="cs-cf-head"><h4>Отгрузить в прод</h4><button type="button" class="cs-cf-x" id="csCfX" aria-label="Закрыть">×</button></div>
+<div class="cs-cf-tabs" role="tablist"><button type="button" role="tab" data-ship-tab="cf" aria-selected="true">Confluence</button><button type="button" role="tab" data-ship-tab="jira" aria-selected="false">JIRA</button></div>
 <div class="cs-cf-body" id="csCfBody"></div>
 <div class="cs-cf-foot" id="csCfFoot"></div>
 </aside>
 <script id="cs-cf-script">(function(){
 ${READ_JSON_JS}
 var S=${s}, box=document.getElementById("csCf"), body=document.getElementById("csCfBody"), foot=document.getElementById("csCfFoot");
-var chosen=null, data=null, poll=null, timer=null, last=null, attempt=null;
+var chosen=null, data=null, poll=null, timer=null, last=null, attempt=null, mode="cf", info=null, project=null, jlast=null;
 function el(tag, cls, text){ var e=document.createElement(tag); if(cls) e.className=cls; if(text!=null) e.textContent=text; return e; }
 function get(path){ return cfFetch(path, {headers:{accept:"application/json"}, credentials:"same-origin"}); }
 function open(){ box.classList.add("open"); box.setAttribute("aria-hidden","false"); }
 function close(){ box.classList.remove("open"); box.setAttribute("aria-hidden","true"); }
 document.getElementById("csCfX").addEventListener("click", close);
-document.querySelectorAll("[data-cs-cf]").forEach(function(b){ b.addEventListener("click", function(){ open(); start(); }); });
+document.querySelectorAll("[data-cs-cf]").forEach(function(b){ b.addEventListener("click", function(){ open(); show(mode); }); });
 function label(t){ document.querySelectorAll("[data-cs-cf]").forEach(function(b){ b.textContent=t; }); }
+document.querySelectorAll("[data-ship-tab]").forEach(function(b){ b.addEventListener("click", function(){ show(b.getAttribute("data-ship-tab")); }); });
+// Что настроено и кто смотрит (администратору — «Настроить подключение»): один запрос на открытие.
+function getInfo(){ return get("customer-form.jiraShip?session="+S).then(function(j){ info=j; return j; }, function(){ return info; }); }
+function settingsHref(section){ var u=(info&&info.settingsUrl)||"customer-form.admin?to=settings&section=jira"; return u.replace(/section=[a-z]+/, "section="+section); }
+// Раздел не настроен: что не так, и кнопка настройки — администратору, остальным — к кому идти.
+function gate(title, lines, section){
+  body.textContent=""; foot.textContent="";
+  var g=el("div","cs-cf-gate"); g.id="csShipGate"; g.appendChild(el("b",null,title));
+  var ul=el("ul"); lines.forEach(function(t){ ul.appendChild(el("li",null,t)); }); g.appendChild(ul); body.appendChild(g);
+  if(info && info.admin){ var a=el("a","cs-cf-main","Настроить подключение"); a.href=settingsHref(section); a.target="_top"; a.id="csShipSetup"; a.style.textAlign="center"; a.style.textDecoration="none"; a.style.boxSizing="border-box"; foot.appendChild(a); }
+  else foot.appendChild(el("p","cs-cf-note","Настройку делает администратор портала — передайте ему, чего не хватает."));
+}
+function show(m){
+  mode=m==="jira"?"jira":"cf"; stopPoll(); stopJPoll();
+  document.querySelectorAll("[data-ship-tab]").forEach(function(b){ b.setAttribute("aria-selected", b.getAttribute("data-ship-tab")===mode?"true":"false"); });
+  if(mode==="jira") jira(); else start();
+}
 function item(p, reasons){
   var li=el("li","cs-cf-item"); li.tabIndex=0; li.setAttribute("role","option");
   li.appendChild(el("b",null,p.title));
@@ -111,7 +141,6 @@ function renderFoot(){
   foot.appendChild(c);
   var go=el("button","cs-cf-main", data&&data.published?"Отправить (обновить страницу)":"Отправить"); go.type="button"; go.id="csCfSend"; go.disabled=!chosen;
   go.addEventListener("click", send); foot.appendChild(go);
-  if(data && !data.configured) foot.appendChild(el("p","cs-cf-note","Публикация ещё не настроена администратором — отправка покажет, чего не хватает."));
 }
 function renderPick(){
   stopPoll(); body.textContent="";
@@ -147,7 +176,7 @@ function renderProgress(r){
   if(p.status==="done"){
     var ok=el("div","cs-cf-ok"); ok.id="csCfDone"; ok.appendChild(el("div",null,"Готово — БФТ опубликован в Confluence."));
     var url=p.url||(r.published&&r.published.url); if(url){ var a=el("a",null,url); a.href=url; a.target="_blank"; a.rel="noopener"; ok.appendChild(a); }
-    body.appendChild(ok); label("✓ В Confluence");
+    body.appendChild(ok); label("✓ Отгрузить в прод");
     var again=el("button","cs-cf-alt","Отправить ещё раз или в другое место"); again.type="button"; again.addEventListener("click", function(){ load(); }); foot.appendChild(again);
   } else if(p.status==="failed" || p.status==="unknown"){
     var err=el("div","cs-cf-err", p.error||"Отправка не удалась."); err.id="csCfErr"; body.appendChild(err);
@@ -174,7 +203,9 @@ function watch(){ stopPoll(); var fails=0; var tick=function(){ get("customer-fo
     lost(e); }); }; poll=setInterval(tick, 2000); tick(); }
 function load(){
   stopPoll(); body.textContent=""; foot.textContent=""; body.appendChild(el("p","cs-cf-note","Подбираю, куда лучше положить БФТ…"));
-  get("customer-form.confluenceParents?session="+S).then(function(d){ data=d; if(!chosen && d.current) chosen=d.current; renderPick(); })
+  getInfo().then(function(){ return get("customer-form.confluenceParents?session="+S); }).then(function(d){ data=d;
+    if(!d.configured){ gate("Confluence не настроен — отправлять документ нельзя", ["адрес Confluence и ключ записи — «Настройки → Ключи и доступы» (раздел «Confluence: публикация БФТ»)"], "keys"); return; }
+    if(!chosen && d.current) chosen=d.current; renderPick(); })
     .catch(function(e){ body.textContent=""; body.appendChild(el("p","cs-cf-err",e.message)); });
 }
 function send(){
@@ -184,35 +215,107 @@ function send(){
   attempt=attempt||(Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,10));
   var old=document.getElementById("csCfErr"); if(old) old.remove();
   cfFetch("customer-form.confluencePublish", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", accept:"application/json"}, body:JSON.stringify({session:decodeURIComponent(S), parent:chosen, attempt:attempt})})
-    .then(function(){ attempt=null; label("◌ В Confluence…"); watch(); })
+    .then(function(){ attempt=null; label("◌ Отгрузка…"); watch(); })
     .catch(function(e){
       if(b) b.disabled=false; var err=el("div","cs-cf-err",e.message); err.id="csCfErr"; body.insertBefore(err, body.firstChild);
       if(e.status===0||e.transient){ var go=document.getElementById("csCfSend"); if(go) go.textContent="Повторить"; } else attempt=null;
     });
 }
 function start(){ if(last && last.progress && last.progress.status==="running") watch(); else load(); }
-// Отправка идёт (или только что прошла) — панель открыта сразу: после перезагрузки ход виден.
-// «#confluence» в адресе — кнопка «Отправить в Confluence» во вкладке «Информация»: окно открыто сразу.
+
+// ── JIRA: проект → «Соединить» → эпик, связь с Confluence, история, закрытие (JiraShip) ──
+var jpoll=null;
+function stopJPoll(){ if(jpoll){ clearInterval(jpoll); jpoll=null; } }
+function linkList(links){
+  var box=el("div","cs-cf-links");
+  (links||[]).forEach(function(l, i){ if(i) box.appendChild(document.createTextNode(" · ")); box.appendChild(document.createTextNode(l.label+" "));
+    if(l.url){ var a=el("a",null,l.key); a.href=l.url; a.target="_blank"; a.rel="noopener"; box.appendChild(a); } else box.appendChild(el("b",null,l.key)); });
+  return box;
+}
+function renderJira(j){
+  info=j; body.textContent=""; foot.textContent="";
+  if(j.shipped){ var ok=el("div","cs-cf-ok"); ok.id="csJiraShipped"; ok.appendChild(el("div",null,"Уже отгружено в JIRA"+(j.shipped.project?(" — проект "+j.shipped.project.key):"")+":")); ok.appendChild(linkList(j.shipped.links)); body.appendChild(ok); }
+  if(j.missing && j.missing.length){
+    var conn=!j.connected||!j.projects.length;
+    gate(conn?"JIRA не настроена — заводить эпик нельзя":"Пока нельзя завести эпик", j.missing.map(function(m){ return "нет: "+m; }), conn?"jira":"jira");
+    if(!conn){ var tab=el("button","cs-cf-alt","Перейти в раздел «Confluence»"); tab.type="button"; tab.addEventListener("click", function(){ show("cf"); }); foot.textContent=""; foot.appendChild(tab); }
+    return;
+  }
+  if(j.confluence){ var c=el("p","cs-cf-note"); c.appendChild(document.createTextNode("Документ: ")); var a=el("a",null,j.confluence.title); a.href=j.confluence.url; a.target="_blank"; a.rel="noopener"; c.appendChild(a); body.appendChild(c); }
+  body.appendChild(el("div","cs-cf-group","В какой проект завести эпик?"));
+  if(!project && j.project) project=j.project.key;
+  var list=el("ul","cs-cf-list"); list.id="csJiraProjects";
+  j.projects.forEach(function(p){ var li=el("li","cs-cf-item"); li.tabIndex=0; li.setAttribute("role","option"); li.dataset.project=p.key; li.appendChild(el("b",null,p.key)); if(p.name && p.name!==p.key) li.appendChild(el("small",null,p.name));
+    if(project===p.key) li.classList.add("sel");
+    function pick(){ project=p.key; list.querySelectorAll(".cs-cf-item").forEach(function(x){ x.classList.toggle("sel", x===li); }); go.disabled=false; drawPlan(); }
+    li.addEventListener("click", pick); li.addEventListener("keydown", function(e){ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); pick(); } }); list.appendChild(li); });
+  body.appendChild(list);
+  body.appendChild(el("div","cs-cf-group","Что будет сделано"));
+  var plan=el("ol","cs-cf-plan"); plan.id="csJiraPlan"; body.appendChild(plan);
+  function drawPlan(){ plan.textContent=""; (j.steps||[]).forEach(function(t){ plan.appendChild(el("li",null,t.replace(/\\{\\{\\s*project\\s*\\}\\}/g, project||"…").replace(/\\{\\{[^}]+\\}\\}/g, "…"))); }); }
+  drawPlan();
+  var go=el("button","cs-cf-main", j.shipped?"Соединить ещё раз":"Соединить"); go.type="button"; go.id="csJiraGo"; go.disabled=!project;
+  go.addEventListener("click", connect); foot.appendChild(go);
+}
+var JICON={pending:"○", running:"◌", done:"✓", failed:"✕"};
+function renderJiraProgress(j){
+  info=j; body.textContent=""; foot.textContent="";
+  var p=j.progress||{status:"running"};
+  body.appendChild(el("p","cs-cf-note", "Проект "+((p.project&&p.project.key)||(j.project&&j.project.key)||"")));
+  var steps=p.steps||[{key:"start",label:"Заведение запущено — ждём исполнителя",status:"running"}];
+  var ul=el("ol","cs-cf-steps"); ul.id="csJiraSteps";
+  steps.forEach(function(s){ var li=el("li","cs-cf-step "+s.status); li.dataset.step=s.key; li.appendChild(el("i",null,JICON[s.status]||"○")); var t=el("div"); t.appendChild(el("span",null,s.label)); if(s.detail) t.appendChild(el("small",null,s.detail)); li.appendChild(t); ul.appendChild(li); });
+  body.appendChild(ul);
+  (p.warnings||[]).forEach(function(w){ body.appendChild(el("p","cs-cf-note","⚠ "+w)); });
+  if(p.status==="done"){
+    var ok=el("div","cs-cf-ok"); ok.id="csJiraDone"; ok.appendChild(el("div",null,"Готово — эпик заведён, связан с документом Confluence, история закрыта."));
+    ok.appendChild(linkList(p.links)); body.appendChild(ok); label("✓ Отгрузить в прод");
+    var again=el("button","cs-cf-alt","Завести в другой проект"); again.type="button"; again.addEventListener("click", function(){ project=null; jira(true); }); foot.appendChild(again);
+  } else if(p.status==="failed" || p.status==="unknown"){
+    var err=el("div","cs-cf-err", p.error||"Заведение не удалось."); err.id="csJiraErr"; body.appendChild(err);
+    if(p.links && p.links.length){ body.appendChild(el("p","cs-cf-note","Уже создано:")); body.appendChild(linkList(p.links)); }
+    var retry=el("button","cs-cf-main","Повторить"); retry.type="button"; retry.id="csJiraRetry"; retry.addEventListener("click", connect); foot.appendChild(retry);
+    var other=el("button","cs-cf-alt","Выбрать другой проект"); other.type="button"; other.addEventListener("click", function(){ jira(true); }); foot.appendChild(other);
+  } else foot.appendChild(el("p","cs-cf-note","Можно закрыть панель или перезагрузить страницу — заведение продолжится, ход сохранится."));
+}
+function jwatch(){ stopJPoll(); var tick=function(){ get("customer-form.jiraShip?session="+S).then(function(j){ jlast=j; if(mode!=="jira") return; renderJiraProgress(j); var st=j.progress&&j.progress.status; if(st==="done"||st==="failed"||st==="unknown") stopJPoll(); }).catch(function(e){ body.appendChild(el("p","cs-cf-err",e.message)); stopJPoll(); }); }; tick(); jpoll=setInterval(tick, 2000); }
+function jira(pick){
+  stopJPoll(); body.textContent=""; foot.textContent=""; body.appendChild(el("p","cs-cf-note","Проверяю настройки JIRA…"));
+  get("customer-form.jiraShip?session="+S).then(function(j){ jlast=j; var st=j.progress&&j.progress.status;
+    if(!pick && st==="running") jwatch(); else if(!pick && (st==="failed"||st==="unknown") && !j.shipped) renderJiraProgress(j); else renderJira(j); })
+    .catch(function(e){ body.textContent=""; body.appendChild(el("p","cs-cf-err",e.message)); });
+}
+function connect(){
+  if(!project) return; var b=document.getElementById("csJiraGo")||document.getElementById("csJiraRetry"); if(b) b.disabled=true;
+  cfFetch("customer-form.jiraShip", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", accept:"application/json"}, body:JSON.stringify({session:decodeURIComponent(S), project:project})})
+    .then(function(){ label("◌ Отгрузка…"); jwatch(); })
+    .catch(function(e){ if(b) b.disabled=false; var err=el("div","cs-cf-err",e.message); err.id="csJiraErr"; body.insertBefore(err, body.firstChild); });
+}
+// Отправка или заведение идёт (или только что прошло) — панель открыта сразу: после перезагрузки ход виден.
+// «#confluence» в адресе — кнопка «Опубликовать в Confluence» во вкладке «Информация»: окно открыто
+// сразу, раздел «Confluence» (тот же выбор родителя, тот же ход и та же отправка, что по кнопке здесь).
 var want=location.hash==="#confluence";
 get("customer-form.confluenceProgress?session="+S).then(function(r){ last=r; var st=r.progress&&r.progress.status;
-  if(st==="running"){ open(); label("◌ В Confluence…"); watch(); } else { if(r.published) label("✓ В Confluence"); if(want){ open(); load(); } } })
-  .catch(function(){ if(want){ open(); load(); } });
+  if(st==="running"){ open(); label("◌ Отгрузка…"); show("cf"); } else { if(r.published) label("✓ Отгрузить в прод"); if(want){ open(); show("cf"); } } })
+  .catch(function(){ if(want){ open(); show("cf"); } });
+get("customer-form.jiraShip?session="+S).then(function(j){ jlast=j; info=j; var st=j.progress&&j.progress.status;
+  if(st==="running"){ open(); label("◌ Отгрузка…"); show("jira"); } }).catch(function(){});
 })();</script>`
 }
 
-/** Страница полного БФТ + вкладка/кнопка «Отправить в Confluence» и панель. */
+/** Страница полного БФТ + вкладка/кнопка «Отгрузить в прод» и панель (Confluence, JIRA). */
 export function withConfluence(page: string, sessionId: string): string {
   let out = page
   const rail = out.indexOf('<nav class="cs-rail"')
   const railEnd = rail < 0 ? -1 : out.indexOf('</nav>', rail)
   if (railEnd > 0) {
-    const tab = '<button type="button" class="cs-rail-tab cf" data-cs-cf title="Опубликовать БФТ подстраницей выбранной страницы Confluence">⇪ В Confluence</button>'
+    const tab = '<button type="button" class="cs-rail-tab cf" data-cs-cf title="Опубликовать БФТ в Confluence и завести эпик в JIRA">⇪ Отгрузить в прод</button>'
     out = out.slice(0, railEnd) + tab + out.slice(railEnd)
   } else {
     // Без рейки (нет формы вопросов) — кнопкой под «Скачать».
     const dl = out.indexOf('id="customer-download-deep"')
     const end = dl < 0 ? -1 : out.indexOf('</div>', dl)
-    const btn = '<button type="button" class="cs-cf-btn" data-cs-cf>⇪ Отправить в Confluence</button>'
+    const btn = '<button type="button" class="cs-cf-btn" data-cs-cf>⇪ Отгрузить в прод</button>'
     if (end > 0) out = out.slice(0, end + 6) + btn + out.slice(end + 6)
     else {
       const h1 = out.indexOf('</h1>')
