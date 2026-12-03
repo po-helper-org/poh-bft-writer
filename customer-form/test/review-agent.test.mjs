@@ -69,4 +69,6 @@ test('вход администратора с ?to=settings — сразу «Н�
   const { afterLogin } = await import('../lib-test/admin.js')
   assert.equal(afterLogin(new Request('http://p/bft/api/customer-form.admin?to=settings')), '../?settings=portal')
   assert.equal(afterLogin(new Request('http://p/bft/api/customer-form.admin')), '../')
+  assert.equal(afterLogin(new Request('http://p/bft/api/customer-form.admin?to=settings&section=jira')), '../?settings=jira', '«Настроить подключение» — сразу «Настройки → JIRA»')
+  assert.equal(afterLogin(new Request('http://p/bft/api/customer-form.admin?to=settings&section=evil')), '../?settings=portal')
 })

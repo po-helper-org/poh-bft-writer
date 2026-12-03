@@ -131,9 +131,18 @@ function ssoUser(request: Request): { name: string; admin: boolean } | undefined
   return { name, admin: allowedUsers.includes(name.toLowerCase()) || groups.some((g) => allowedGroups.includes(g)) }
 }
 
-/** Куда после входа: «Настройки» из колонки ИИ-агента (?to=settings) — сразу «Настройки → Портал». */
+/** Разделы «Настроек», которые открываются по ссылке (&section=): портал, ключи, Confluence, JIRA. */
+export const SETTINGS_SECTIONS = ['portal', 'keys', 'confluence', 'jira'] as const
+
+/**
+ * Куда после входа: «Настройки» из колонки ИИ-агента (?to=settings) — сразу «Настройки → Портал»;
+ * с &section=jira (кнопка «Настроить подключение» в «Отгрузить в прод») — «Настройки → JIRA».
+ */
 export function afterLogin(request: Request): string {
-  return new URL(request.url).searchParams.get('to') === 'settings' ? `${PORTAL_ROOT_HREF}?settings=portal` : PORTAL_ROOT_HREF
+  const params = new URL(request.url).searchParams
+  if (params.get('to') !== 'settings') return PORTAL_ROOT_HREF
+  const section = params.get('section') ?? 'portal'
+  return `${PORTAL_ROOT_HREF}?settings=${(SETTINGS_SECTIONS as readonly string[]).includes(section) ? section : 'portal'}`
 }
 
 async function ssoPage(request: Request, head: string): Promise<Response> {

@@ -16,6 +16,7 @@ import { StreamingMic } from './mic.js'
 import { PortalSettings } from './settings.js'
 import { KeysSettings } from './keys.js'
 import { ConfluencePinnedSettings } from './confluence-pinned.js'
+import { JiraSettingsView } from './jira-settings.js'
 import { RecentRequests, rememberSession, type MyRequests } from './recent.js'
 import {
   ACCEPTANCE_PREFIX, ACCEPTANCE_TAB, AcceptanceTab, AcceptanceTitle, BFT_PREFIX, BFT_TAB, BftTab, BftTitle, BftWatcher, bftWatch, bumpBft,
@@ -245,6 +246,11 @@ export function apply(ctx: ClientContext): void {
       sectionSlots.inject('settings.section', () => sectionSlots.register(
         { name: 'settings.section', id: 'customer-form-confluence', order: 17, label: () => 'Confluence', inject: () => ({}) },
         ConfluencePinnedSettings as ComponentType<never>,
+      ))
+      // «JIRA» (ADR-0031): проекты команды, переменные и шаблон шагов заведения эпика.
+      sectionSlots.inject('settings.section', () => sectionSlots.register(
+        { name: 'settings.section', id: 'customer-form-jira', order: 18, label: () => 'JIRA', inject: () => ({}) },
+        JiraSettingsView as ComponentType<never>,
       ))
       openPortalSettingsFromLink()
     })
@@ -499,9 +505,13 @@ export function apply(ctx: ClientContext): void {
  * открыть раздел по ссылке у оболочки dsh нет — нажимаем её кнопки (или
  * сочетание клавиш «Настройки»).
  */
+/** Подпись раздела «Настроек» по значению ?settings= (совпадает с label секций выше). */
+const SETTINGS_LABELS: Record<string, string> = { portal: 'Портал', keys: 'Ключи и доступы', confluence: 'Confluence', jira: 'JIRA' }
+
 function openPortalSettingsFromLink(): void {
   const params = new URLSearchParams(location.search)
-  if (params.get('settings') !== 'portal') return
+  const label = SETTINGS_LABELS[params.get('settings') ?? '']
+  if (!label) return
   params.delete('settings')
   const rest = params.toString()
   history.replaceState(history.state, '', `${location.pathname}${rest ? `?${rest}` : ''}${location.hash}`)
@@ -513,7 +523,7 @@ function openPortalSettingsFromLink(): void {
   const tick = () => {
     if (Date.now() - started > 20_000) return
     const dialog = document.querySelector('[role="dialog"]')
-    const section = dialog ? byText(dialog, 'Портал') : undefined
+    const section = dialog ? byText(dialog, label) : undefined
     if (section) { section.click(); return }
     if (!opened) {
       const trigger = byText(document, 'Настройки')
