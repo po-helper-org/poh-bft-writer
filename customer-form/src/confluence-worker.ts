@@ -5,6 +5,11 @@
  * активности workflow ConfluencePublish в очереди bft-confluence. На сервере он в сети хоста:
  * Confluence там доступен только через VPN хоста, а из docker-сети портала — нет. Ключ записи
  * (`CONFLUENCE_PUBLISH_TOKEN`) есть только у этого процесса; файлы заявок — общий том /data.
+ *
+ * «Отгрузить в прод → JIRA» (ADR-0031) — здесь же: шаги заведения эпика (jiraStep) и проекты /
+ * проверка связи для настроек. Шлюз записи JIRA слушает только 127.0.0.1 хоста — достаёт до него
+ * только этот процесс (сеть хоста). Адрес и токен — JIRA_MCP_URL / JIRA_MCP_TOKEN из «Ключи и
+ * доступы» (иначе окружение); токен, как и ключ Confluence, есть только у исполнителя.
  */
 import { rmSync, writeFileSync } from 'node:fs'
 import { NativeConnection, Worker } from '@temporalio/worker'
@@ -13,6 +18,9 @@ import { deepFiles, readDeepState } from './bft-deep.js'
 import { exportDocument } from './export.js'
 import { ConfluenceWriter, plantumlPng, publishActivities, publishConfigFromEnv } from './confluence-publish.js'
 import { KeyStore } from './keys.js'
+import { ApplicationFailure } from '@temporalio/activity'
+import { DEFAULT_JIRA_MCP_URL, JIRA_REJECTED, jiraActivities, type JiraCall } from './jira-ship.js'
+import { McpHttpClient, jiraCaller } from './jira-mcp.js'
 
 export const CONFLUENCE_TASK_QUEUE = 'bft-confluence'
 
@@ -36,12 +44,27 @@ async function main(): Promise<void> {
     return cached.writer
   }
   console.log(`[confluence-publisher] Confluence: ${writer() ? 'адрес и ключ заданы' : 'не настроен (CONFLUENCE_PUBLISH_URL / CONFLUENCE_PUBLISH_TOKEN) — отправки будут честно отказывать'}`)
-  const activities = publishActivities({
+  // Клиент JIRA MCP — по текущим ключам; сменились — новый клиент (как у Confluence).
+  let jiraCached: { sig: string; call: JiraCall } | undefined
+  const jira = (): JiraCall | undefined => {
+    const env = { ...process.env, ...store.values() }
+    const token = (env.JIRA_MCP_TOKEN ?? '').trim()
+    if (!token) return undefined
+    const url = (env.JIRA_MCP_URL ?? '').trim() || DEFAULT_JIRA_MCP_URL
+    const sig = `${url}|${token}`
+    if (jiraCached?.sig !== sig) jiraCached = { sig, call: jiraCaller(new McpHttpClient(url, token, 60_000)) }
+    return jiraCached.call
+  }
+  console.log(`[confluence-publisher] JIRA MCP: ${jira() ? 'токен задан' : 'не настроен (JIRA_MCP_TOKEN) — заведение в JIRA будет честно отказывать'}`)
+  const activities = {
+    ...jiraActivities({ call: jira, reject: (message) => ApplicationFailure.nonRetryable(message, JIRA_REJECTED) }),
+    ...publishActivities({
     files: (slug) => { const f = fastFiles(FAST_ROOT, slug); return { dir: f.dir, md: deepFiles(f, slug).md } },
     writer,
     exportDoc: async (slug, md, format) => exportDocument(md, format, (await readDeepState(deepFiles(fastFiles(FAST_ROOT, slug), slug)))?.questions),
     renderPng: plantumlPng,
-  })
+  }),
+  }
   for (let attempt = 1; ; attempt++) {
     try {
       const connection = await NativeConnection.connect({ address: ADDRESS })
