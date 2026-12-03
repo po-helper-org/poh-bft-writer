@@ -145,8 +145,11 @@ function send(){
 }
 function start(){ if(last && last.progress && last.progress.status==="running") watch(); else load(); }
 // Отправка идёт (или только что прошла) — панель открыта сразу: после перезагрузки ход виден.
+// «#confluence» в адресе — кнопка «Отправить в Confluence» во вкладке «Информация»: окно открыто сразу.
+var want=location.hash==="#confluence";
 get("customer-form.confluenceProgress?session="+S).then(function(r){ last=r; var st=r.progress&&r.progress.status;
-  if(st==="running"){ open(); label("◌ В Confluence…"); watch(); } else if(r.published) label("✓ В Confluence"); }).catch(function(){});
+  if(st==="running"){ open(); label("◌ В Confluence…"); watch(); } else { if(r.published) label("✓ В Confluence"); if(want){ open(); load(); } } })
+  .catch(function(){ if(want){ open(); load(); } });
 })();</script>`
 }
 
