@@ -75,9 +75,14 @@ export function sessionOfBftAddress(address: string): string | undefined {
  * открытую вкладку, а не плодит новые), перезагрузку даёт номер версии.
  */
 const bftVersions = new Map<string, number>()
+/** Версия, с которой страница документа сразу открывает окно «Отправить в Confluence». */
+const bftConfluence = new Map<string, number>()
 const bftListeners = new Set<() => void>()
-export function bumpBft(sessionId: string): void {
-  bftVersions.set(sessionId, (bftVersions.get(sessionId) ?? 0) + 1)
+export function bumpBft(sessionId: string, intent?: 'confluence'): void {
+  const next = (bftVersions.get(sessionId) ?? 0) + 1
+  bftVersions.set(sessionId, next)
+  if (intent === 'confluence') bftConfluence.set(sessionId, next)
+  else bftConfluence.delete(sessionId)
   for (const listener of bftListeners) listener()
 }
 function useBftVersion(sessionId: string): number {
@@ -93,7 +98,8 @@ export function BftTab({ useTabInfo }: { useTabInfo: () => TabInfo }): ReactElem
   const sessionId = sessionOfBftAddress(address) ?? ''
   const version = useBftVersion(sessionId)
   if (!sessionId) return <div style={{ padding: 16, opacity: 0.7 }}>Документ не найден.</div>
-  const src = portalHref(`/api/customer-form.bftFast?session=${encodeURIComponent(sessionId)}&v=${version}`)
+  // «#confluence» — страница полного БФТ сама открывает окно отправки (confluence-publish-page.ts).
+  const src = portalHref(`/api/customer-form.bftFast?session=${encodeURIComponent(sessionId)}&v=${version}`) + (bftConfluence.get(sessionId) === version ? '#confluence' : '')
   return (
     <iframe
       key={src}
@@ -114,6 +120,8 @@ export const bftWatch: {
   loadInfo?: (sessionId: string) => Promise<SessionInfo | undefined>
   openBft?: (sessionId: string) => void
   openAcceptance?: (sessionId: string) => void
+  openConfluence?: (sessionId: string) => void
+  saveJira?: (sessionId: string, url: string) => Promise<JiraSave>
 } = {}
 
 /**
@@ -184,19 +192,97 @@ export interface SessionInfo {
   bftFast?: { url: string; rev: string | null; approvedAt: string | null; building: boolean } | null
   /** Полный БФТ (bft-deep в портале, ADR-0012) — после согласования первичных требований. */
   bftDeep?: { stage: 'building' | 'ready' | 'failed'; startedAt: string; finishedAt: string | null } | null
+  /** Страница полного БФТ в Confluence («Отправить в Confluence», ADR-0028); не публиковали — null. */
+  confluence?: { url: string; title: string | null; publishedAt: string | null } | null
+  /** Задача или эпик Jira заявки (ставит PO). */
+  jira?: { url: string; key: string; setAt: string; by?: string } | null
+  /** Базовый адрес Jira задан на сервере: можно ввести просто ключ. */
+  jiraBase?: boolean
+  /** Смотрит PO (администратор портала): доска и правка ссылки Jira. */
+  manage?: boolean
+  /** Карточка заявки на доске «Управление БФТ» (bft-manager) — только PO. */
+  board?: { hash: string } | null
 }
+
+export type JiraSave = { ok: true; jira: SessionInfo['jira'] } | { ok: false; error: string }
 
 interface InfoProps {
   sessionId: string
   loadInfo(sessionId: string): Promise<SessionInfo | undefined>
   openAcceptance(sessionId: string): void
   openBft(sessionId: string): void
+  /** Документ БФТ в панели с открытым окном «Отправить в Confluence». */
+  openConfluence?(sessionId: string): void
+  saveJira?(sessionId: string, url: string): Promise<JiraSave>
 }
 
 const muted = { opacity: 0.65, fontSize: 13 }
+const linkStyle = { color: 'inherit', fontWeight: 600 }
+const button = { marginLeft: 10, cursor: 'pointer', borderRadius: 8, padding: '2px 10px', border: '1px solid rgba(127,127,127,.4)', background: 'transparent', color: 'inherit' }
+const when = (iso: string) => new Date(iso).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+
+/**
+ * Детальная страница заявки на доске «Управление БФТ»: доска — оверлей bft-manager в том же
+ * окне и слушает hashchange. Ставим только хэш — адрес портала (и base) не трогаем.
+ */
+export function openBoard(hash: string): void {
+  if (location.hash !== hash) location.hash = hash
+}
+
+/** «Ссылка на JIRA» в карточке «Обращение»: показать ключ, PO — поставить или поменять. */
+function JiraField({ sessionId, info, saveJira, onSaved }: { sessionId: string; info: SessionInfo; saveJira?: InfoProps['saveJira']; onSaved(jira: SessionInfo['jira']): void }): ReactElement {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const jira = info.jira
+  const canEdit = !!info.manage && !!saveJira
+  const save = (url: string) => {
+    if (!saveJira) return
+    setBusy(true)
+    setError('')
+    void saveJira(sessionId, url).then((res) => {
+      setBusy(false)
+      if (!res.ok) { setError(res.error); return }
+      onSaved(res.jira)
+      setEditing(false)
+      setValue('')
+    }, (e: unknown) => { setBusy(false); setError(e instanceof Error ? e.message : String(e)) })
+  }
+  const form = (
+    <form data-jira-form onSubmit={(e) => { e.preventDefault(); save(value) }} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 4 }}>
+      <input
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        placeholder={info.jiraBase ? 'KEY-123 или ссылка …/browse/KEY-123' : 'https://…/browse/KEY-123'}
+        aria-label="Ссылка на JIRA"
+        style={{ flex: '1 1 220px', minWidth: 0, font: 'inherit', fontSize: 14, padding: '3px 8px', borderRadius: 8, border: '1px solid rgba(127,127,127,.4)', background: 'transparent', color: 'inherit' }}
+      />
+      <button type="submit" disabled={busy || !value.trim()} style={{ ...button, marginLeft: 0 }}>Сохранить</button>
+      {jira ? <button type="button" disabled={busy} onClick={() => { setEditing(false); setError('') }} style={{ ...button, marginLeft: 0 }}>Отмена</button> : null}
+    </form>
+  )
+  return (
+    <div style={{ marginTop: 10 }} data-jira>
+      <div style={muted}>Ссылка на JIRA</div>
+      {jira && !editing
+        ? <div style={{ marginTop: 2 }}>
+            <a href={jira.url} target="_blank" rel="noreferrer" style={linkStyle} data-jira-key>{jira.key}</a>
+            {canEdit
+              ? <>
+                  <button type="button" onClick={() => { setValue(jira.url); setEditing(true) }} style={button}>Изменить</button>
+                  <button type="button" disabled={busy} onClick={() => save('')} style={button}>Убрать</button>
+                </>
+              : null}
+          </div>
+        : canEdit ? form : <div style={{ marginTop: 2 }}>не указана</div>}
+      {error ? <div role="alert" style={{ ...muted, opacity: 1, color: '#d33', marginTop: 4 }}>{error}</div> : null}
+    </div>
+  )
+}
 const card = { border: '1px solid rgba(127,127,127,.28)', borderRadius: 12, padding: '12px 14px', margin: '0 0 14px' }
 
-export function InfoView({ sessionId, loadInfo, openAcceptance, openBft }: InfoProps): ReactElement {
+export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openConfluence, saveJira }: InfoProps): ReactElement {
   const [info, setInfo] = useState<SessionInfo | undefined>()
   useEffect(() => {
     let alive = true
@@ -210,13 +296,19 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft }: InfoP
       <div style={card}>
         <div style={muted}>Обращение</div>
         {info?.ticket
-          ? <div style={{ fontSize: 16, marginTop: 4 }}>
-              {/* Без публичного трекера (TRACKER_PUBLIC_URL='') ссылки нет — только номер. */}
-              {info.ticket.url
-                ? <><a href={info.ticket.url} target="_blank" rel="noreferrer" style={{ color: 'inherit', fontWeight: 600 }}>Заявка #{info.ticket.taskId}</a>
-                    <span style={{ ...muted, marginLeft: 8 }}>{info.ticket.url}</span></>
-                : <span style={{ fontWeight: 600 }}>Заявка #{info.ticket.taskId}</span>}
-            </div>
+          ? <>
+              <div style={{ fontSize: 16, marginTop: 4 }}>
+                {/* PO — карточка заявки на доске «Управление БФТ» в том же окне; заказчику — номер
+                    (и ссылка трекера, если он публичный: TRACKER_PUBLIC_URL). */}
+                {info.board
+                  ? <a href={location.pathname + location.search + info.board.hash} data-board-link onClick={(e) => { e.preventDefault(); openBoard(info.board!.hash) }} style={linkStyle} title="Открыть заявку на доске «Управление БФТ»">Заявка #{info.ticket.taskId}</a>
+                  : info.ticket.url
+                    ? <a href={info.ticket.url} target="_blank" rel="noreferrer" style={linkStyle}>Заявка #{info.ticket.taskId}</a>
+                    : <span style={{ fontWeight: 600 }}>Заявка #{info.ticket.taskId}</span>}
+                {info.board ? <span style={{ ...muted, marginLeft: 8 }}>на доске «Управление БФТ»</span> : info.ticket.url ? <span style={{ ...muted, marginLeft: 8 }}>{info.ticket.url}</span> : null}
+              </div>
+              <JiraField sessionId={sessionId} info={info} saveJira={saveJira} onSaved={(jira) => setInfo((cur) => (cur ? { ...cur, jira } : cur))} />
+            </>
           : <div style={{ marginTop: 4 }}>{info ? 'Заявка появится после первого сообщения.' : 'Загружаю…'}</div>}
       </div>
       <div style={card}>
@@ -232,7 +324,7 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft }: InfoP
         <div style={muted}>Быстрая версия БФТ</div>
         {info?.bftFast
           ? <div style={{ marginTop: 4 }}>
-              {info.bftFast.building ? 'собирается…' : info.bftFast.approvedAt ? `согласован ${new Date(info.bftFast.approvedAt).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}` : 'на согласовании'}
+              {info.bftFast.building ? 'собирается…' : info.bftFast.approvedAt ? `согласован ${when(info.bftFast.approvedAt)}` : 'на согласовании'}
               <button type="button" data-bft-fast onClick={() => openBft(sessionId)} style={{ marginLeft: 10, cursor: 'pointer', borderRadius: 8, padding: '2px 10px', border: '1px solid rgba(127,127,127,.4)', background: 'transparent', color: 'inherit' }}>Открыть</button>
             </div>
           : <div style={{ marginTop: 4 }}>Соберётся в чате после подтверждения заявки.</div>}
@@ -253,6 +345,22 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft }: InfoP
               )}
             </div>
           : <div style={{ marginTop: 4 }}>Соберётся после «Да, согласен» на первичных требованиях.</div>}
+      </div>
+      <div style={card} data-confluence-card>
+        <div style={muted}>Confluence</div>
+        {info?.confluence
+          ? <div style={{ marginTop: 4 }}>
+              {info.confluence.title ? <>«{info.confluence.title}» </> : 'Страница БФТ '}
+              <a href={info.confluence.url} target="_blank" rel="noreferrer" style={{ ...linkStyle, marginLeft: 4 }} data-confluence-link>открыть</a>
+              {info.confluence.publishedAt ? <div style={muted}>опубликовано {when(info.confluence.publishedAt)}</div> : null}
+            </div>
+          : <div style={{ marginTop: 4 }}>
+              Не опубликован
+              {info?.bftDeep?.stage === 'ready' && openConfluence
+                ? <button type="button" data-confluence-send onClick={() => openConfluence(sessionId)} style={button}>Отправить в Confluence</button>
+                : null}
+              {info && info.bftDeep?.stage !== 'ready' ? <div style={muted}>Отправить можно, когда соберётся полный БФТ.</div> : null}
+            </div>}
       </div>
       <div style={card}>
         <div style={muted}>Материалы диалога ({info?.files.length ?? 0})</div>
@@ -275,9 +383,9 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft }: InfoP
 /** «Информация» вкладкой правой панели: сессия — чата на экране, загрузчик — от клиента. */
 export function InfoTab(): ReactElement {
   const sessionId = useScreenSession()
-  const { loadInfo, openAcceptance, openBft } = bftWatch
+  const { loadInfo, openAcceptance, openBft, openConfluence, saveJira } = bftWatch
   if (!sessionId || !loadInfo || !openAcceptance || !openBft) {
     return <div style={{ padding: '20px 24px', opacity: 0.7 }} data-customer-info="">Откройте чат заявки — здесь появятся заявка, сценарий приёмки и документы БФТ.</div>
   }
-  return <InfoView sessionId={sessionId} loadInfo={loadInfo} openAcceptance={openAcceptance} openBft={openBft} />
+  return <InfoView sessionId={sessionId} loadInfo={loadInfo} openAcceptance={openAcceptance} openBft={openBft} openConfluence={openConfluence} saveJira={saveJira} />
 }

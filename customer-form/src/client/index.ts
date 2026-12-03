@@ -21,7 +21,7 @@ import { RecentRequests, rememberSession, type MyRequests } from './recent.js'
 import {
   ACCEPTANCE_PREFIX, ACCEPTANCE_TAB, AcceptanceTab, AcceptanceTitle, BFT_PREFIX, BFT_TAB, BftTab, BftTitle, BftWatcher, bftWatch, bumpBft,
   bridges, InfoTab, InfoView, InputBridge, lastSessionId, sessionOfAddress, sessionOfBftAddress,
-  type SessionInfo,
+  type JiraSave, type SessionInfo,
 } from './panels.js'
 import { portalHref } from './url.js'
 import { NOTE_CSS, PORTAL_NOTE_RULE, PortalNoteMark } from './note.js'
@@ -341,15 +341,28 @@ export function apply(ctx: ClientContext): void {
     bumpBft(sessionId)
     right?.openResource(`${BFT_PREFIX}${encodeURIComponent(sessionId)}`)
   }
+  const openConfluence = (sessionId: string) => {
+    const right = ctx.get('sidebarRight') as { openResource(address: string): void } | undefined
+    // Тот же документ в панели, но с окном «Отправить в Confluence» (#confluence на странице).
+    bumpBft(sessionId, 'confluence')
+    right?.openResource(`${BFT_PREFIX}${encodeURIComponent(sessionId)}`)
+  }
+  const saveJira = async (sessionId: string, url: string): Promise<JiraSave> => {
+    const res = await host.rpc.call('/api', 'customer-form.jiraLink', { sessionId, url })
+    if (!res.ok) return { ok: false, error: (res as { error?: { message?: string } }).error?.message ?? 'не сохранилось' }
+    return { ok: true, jira: (res.value as unknown as { jira: SessionInfo['jira'] }).jira }
+  }
   bftWatch.loadInfo = loadInfo
   bftWatch.openBft = openBft
   bftWatch.openAcceptance = openAcceptance
+  bftWatch.openConfluence = openConfluence
+  bftWatch.saveJira = saveJira
   slots.inject('conversation.view', () => slots.register({
     name: 'conversation.view',
     id: 'information',
     order: 20,
     label: () => 'Информация',
-    inject: (sessionId: string) => ({ sessionId, loadInfo, openAcceptance, openBft }),
+    inject: (sessionId: string) => ({ sessionId, loadInfo, openAcceptance, openBft, openConfluence, saveJira }),
   }, InfoView as ComponentType<never>))
   // Та же «Информация» — страницей правой панели (карточка «Старта»).
   // Своего inject у вкладки панели нет (dsh передаёт телу только useTabInfo):

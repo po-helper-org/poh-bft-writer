@@ -71,6 +71,7 @@ import { formGonePage, formPage, previewPage, type DeepFormLayer } from './form-
 import { mirrorAll, mirrorRequest } from './workspace-mirror.js'
 import { approveFastRequest, portalHooks, releaseFastAsk } from './fast-approval.js'
 import { titleSession, useSessionTitles } from './session-title.js'
+import { jiraBase, parseJiraLink, readConfluenceLink, readJiraLink, requestBoardHash, writeJiraLink } from './request-links.js'
 
 export const name = 'customer-form'
 
@@ -1992,6 +1993,9 @@ export function apply(ctx: HarnessContext): void {
         const fast = ticket ? await fastState(fastFiles(FAST_ROOT, fastSlug(ticket.taskId))) : undefined
         const building = ticket ? await stillBuilding(fastProgress.get(sessionId), fastFiles(FAST_ROOT, fastSlug(ticket.taskId))) : false
         const deep = ticket && fast?.approvedAt ? await readDeepState(deepFiles(fastFiles(FAST_ROOT, fastSlug(ticket.taskId)), fastSlug(ticket.taskId))) : undefined
+        const dir = ticket ? fastFiles(FAST_ROOT, fastSlug(ticket.taskId)).dir : undefined
+        // PO — администратор портала (ADR-0012): ему доска «Управление БФТ» и правка ссылки Jira.
+        const manage = isAdmin(request)
         const value = {
           ticket: ticket ? { taskId: ticket.taskId, url: ticket.url, demoApprovedAt: ticket.demoApprovedAt } : null,
           files: sessionId ? materials.list(sessionId) : [],
@@ -2000,10 +2004,49 @@ export function apply(ctx: HarnessContext): void {
             ? { url: fastPagePath(sessionId), rev: null, approvedAt: null, building: true }
             : fast ? { url: fastPagePath(sessionId), rev: fast.rev, approvedAt: fast.approvedAt ?? null, building: false } : null,
           bftDeep: deep ? { stage: deep.stage, startedAt: deep.startedAt, finishedAt: deep.finishedAt ?? null } : null,
+          confluence: dir ? await readConfluenceLink(dir) : null,
+          jira: dir ? await readJiraLink(dir) : null,
+          jiraBase: !!jiraBase(),
+          manage,
+          board: ticket && manage ? { hash: requestBoardHash(ticket.taskId) } : null,
         }
         return Response.json({ type: 'server-response', rpcId, result: { ok: true, value } })
       },
     }), 'customer-form: /api/customer-form.sessionInfo')
+
+    // «Информация» → «Ссылка на JIRA»: ставит PO (администратор портала), хранится в папке заявки.
+    scoped.effect(() => register({
+      path: '/api/customer-form.jiraLink',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        let rpcId = 'r'
+        let sessionId = ''
+        let input: string | null = null
+        try {
+          const body = (await request.json()) as { rpcId?: string; payload?: { sessionId?: unknown; url?: unknown } }
+          rpcId = body.rpcId ?? rpcId
+          if (typeof body.payload?.sessionId === 'string') sessionId = body.payload.sessionId
+          if (typeof body.payload?.url === 'string') input = body.payload.url.slice(0, 500)
+        } catch { /* пустое тело */ }
+        const reply = (result: unknown) => Response.json({ type: 'server-response', rpcId, result })
+        const fail = (message: string) => reply({ ok: false, error: { code: 'customer-form/jira-link', message, details: {} } })
+        if (!isAdmin(request)) return fail('Ссылку на Jira ставит PO или администратор портала.')
+        const ticket = sessionId ? await backlog.find(sessionId).catch(() => undefined) : undefined
+        if (!ticket) return fail('Заявка не найдена.')
+        const dir = fastFiles(FAST_ROOT, fastSlug(ticket.taskId)).dir
+        if (input === null || !input.trim()) {
+          await writeJiraLink(dir, null)
+          return reply({ ok: true, value: { jira: null } })
+        }
+        const parsed = parseJiraLink(input, jiraBase())
+        if ('error' in parsed) return fail(parsed.error)
+        const by = whoIs(request, users, mode)
+        const jira = { ...parsed, setAt: new Date().toISOString(), ...(by ? { by } : {}) }
+        await writeJiraLink(dir, jira)
+        return reply({ ok: true, value: { jira } })
+      },
+    }), 'customer-form: /api/customer-form.jiraLink')
   })
 }
 

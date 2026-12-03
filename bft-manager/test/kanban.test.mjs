@@ -82,3 +82,13 @@ test('заявки портала: разбор ответа bftList, БФТ н�
   assert.equal(portalItemOf(card(99, 'Создан', 0), items), undefined)
   assert.equal(portalItemsOf(null).size, 0)
 })
+
+test('«Заявка #N» во вкладке «Информация» (customer-form) открывает детальную страницу заявки', async () => {
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(new URL('../../customer-form/src/request-links.ts', import.meta.url), 'utf8')
+  const m = /export const requestBoardHash = \(taskId: number\): string => `([^`]+)`/.exec(src)
+  assert.ok(m, 'requestBoardHash в customer-form/src/request-links.ts')
+  const hash = m[1].replace('${taskId}', '12')
+  assert.deepEqual(parseRoute(hash), { tab: 'requests', taskId: 12 })
+  assert.equal(routeHash(parseRoute(hash)), hash)
+})
