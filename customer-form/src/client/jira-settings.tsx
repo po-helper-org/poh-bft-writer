@@ -16,7 +16,7 @@ const PROJECTS_ROUTE = '/api/customer-form.jiraProjects'
 interface Project { key: string; name: string; id?: string; vars?: Record<string, string>; epicFields?: Record<string, unknown>; storyFields?: Record<string, unknown> }
 const pid = (p: Project) => p.id || p.key
 /** Своё у проекта (команды) — для правки текстом JSON. */
-const extrasOf = (p: Project) => pretty({ id: p.id ?? '', vars: p.vars ?? {}, epicFields: p.epicFields ?? {}, storyFields: p.storyFields ?? {} })
+const extrasOf = (p: Project) => JSON.stringify({ id: p.id ?? "", vars: p.vars ?? {}, epicFields: p.epicFields ?? {}, storyFields: p.storyFields ?? {} }, null, 2)
 interface Step { id: string; title: string; tool: string; args: Record<string, unknown>; save?: Record<string, string>; pick?: unknown }
 interface View {
   projects: Project[]
@@ -189,7 +189,7 @@ export function JiraSettingsView(): ReactElement {
 
       <div>
         <h3 style={s.h3}>Переменные шаблона</h3>
-        <p style={s.lead}>Подставляются в шаги как {'{{имя}}'}. Ещё доступны: project, projectName, taskId, slug, requestTitle, confluenceUrl, confluenceTitle и то, что запомнили прошлые шаги (epicKey, storyKey); {{@epicFields}} / {{@storyFields}} — поля команды.</p>
+        <p style={s.lead}>Подставляются в шаги как {'{{имя}}'}. Ещё доступны: project, projectName, taskId, slug, requestTitle, confluenceUrl, confluenceTitle и то, что запомнили прошлые шаги (epicKey, storyKey); {'{{@epicFields}} / {{@storyFields}}'} — поля команды.</p>
         {varNames.map((name) => (
           <div key={name} style={s.item}>
             <span style={s.label}>{VAR_LABELS[name] ?? name} <code style={{ opacity: 0.6 }}>{name}</code></span>
