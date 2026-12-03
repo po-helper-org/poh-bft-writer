@@ -1,0 +1,166 @@
+/**
+ * «Отгрузить в прод → JIRA» (ADR-0031): маршруты портала.
+ *
+ *  GET  customer-form.jiraShip?session=        — что настроено, проекты, документ Confluence, итог и ход
+ *  POST customer-form.jiraShip {session, project} — старт workflow JiraShip («Соединить»)
+ *  GET  customer-form.jiraSettings             — настройки JIRA (администратору) + шаблон по умолчанию
+ *  POST customer-form.jiraSettings {…}         — сохранить настройки целиком (администратору)
+ *  POST customer-form.jiraProjects             — проекты, видные подключению (администратору; через Temporal)
+ *
+ * Заводить можно, только когда всё настроено: подключение к JIRA MCP (токен в «Ключи и доступы»),
+ * хотя бы один проект в «Настройки → JIRA» и опубликованный в Confluence документ — его ссылка
+ * связывается с эпиком. Иначе страница показывает, чего не хватает, и кнопки «Соединить» нет.
+ */
+import type { PublishFlow } from './confluence-publish-routes.js'
+import { readPublishState } from './confluence-publish.js'
+import {
+  defaultSettings, readShipState, resolveVars, updateShipState, validateSettings,
+  type JiraProject, type JiraSettingsStore, type JiraShipState, type JiraStepSpec,
+} from './jira-ship.js'
+
+type Register = (route: { path: string; methods: string[]; requestBody: 'buffered'; fetch(request: Request): Promise<Response> }) => () => void
+
+export const JIRA_SHIP_ROUTE = '/api/customer-form.jiraShip'
+export const JIRA_SETTINGS_ROUTE = '/api/customer-form.jiraSettings'
+export const JIRA_PROJECTS_ROUTE = '/api/customer-form.jiraProjects'
+
+/** Вход workflow JiraShip (копия — bft-flow/src/jira.ts → JiraShipRequest). */
+export interface JiraShipRequest {
+  taskId: number
+  slug: string
+  sessionId: string
+  run: number
+  project: JiraProject
+  steps: JiraStepSpec[]
+  vars: Record<string, string>
+  by?: string
+}
+
+export interface JiraRouteDeps {
+  request(sessionId: string): Promise<{ taskId: number; slug: string; dir: string; ready: boolean; title: string } | undefined>
+  store: JiraSettingsStore
+  flow: PublishFlow
+  /** Токен подключения к JIRA MCP задан (в настройках или окружении исполнителя). */
+  connected(): boolean
+  isAdmin(request: Request): boolean
+  who?(request: Request): string | undefined
+  /** Ссылка на «Настройки → JIRA» (вход администратора). */
+  settingsUrl: string
+  /** Заведение началось — запись в хронику цикла. */
+  started?(req: JiraShipRequest): Promise<void>
+  now?(): string
+}
+
+const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
+
+/** Переменные заведения: настройки + заявка + проект + документ Confluence. */
+export function shipVars(settingsVars: Record<string, string>, ctx: { taskId: number; title: string; project: JiraProject; confluenceUrl: string; confluenceTitle: string }): Record<string, string> {
+  return resolveVars({
+    ...settingsVars,
+    taskId: String(ctx.taskId),
+    requestTitle: ctx.title,
+    project: ctx.project.key,
+    projectName: ctx.project.name,
+    confluenceUrl: ctx.confluenceUrl,
+    confluenceTitle: ctx.confluenceTitle,
+  })
+}
+
+export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array<() => void> {
+  const now = deps.now ?? (() => new Date().toISOString())
+  const progressOf = async (state: JiraShipState) => {
+    if (!state.workflowId || !deps.flow.enabled) return undefined
+    return deps.flow.progress(state.workflowId).catch((e: Error) => ({ status: 'unknown' as const, error: e.message }))
+  }
+  /** Чего не хватает, чтобы заводить: пусто — можно. */
+  const missing = (settings: ReturnType<JiraSettingsStore['read']>, published: boolean): string[] => [
+    ...(deps.connected() ? [] : ['подключение к JIRA MCP (токен — «Настройки → Ключи и доступы»)']),
+    ...(settings.projects.length ? [] : ['проекты команды («Настройки → JIRA»)']),
+    ...(deps.flow.enabled ? [] : ['Temporal (TEMPORAL_ADDRESS)']),
+    ...(published ? [] : ['документ в Confluence — сначала отправьте БФТ в разделе «Confluence»']),
+  ]
+
+  return [
+    register({
+      path: JIRA_SHIP_ROUTE, methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: async (request) => {
+        if (request.method === 'GET') {
+          const sessionId = new URL(request.url).searchParams.get('session') ?? ''
+          const req = await deps.request(sessionId)
+          if (!req) return json({ error: 'Заявка не найдена' }, 404)
+          const settings = deps.store.read()
+          const pub = await readPublishState(req.dir)
+          const published = !!(pub.url && pub.publishedAt)
+          const state = await readShipState(req.dir)
+          return json({
+            admin: deps.isAdmin(request),
+            settingsUrl: deps.settingsUrl,
+            connected: deps.connected(),
+            missing: missing(settings, published),
+            projects: settings.projects,
+            instruction: settings.instruction,
+            steps: settings.steps.map((s) => s.title),
+            confluence: published ? { url: pub.url, title: pub.title ?? req.title } : null,
+            shipped: state.shippedAt ? { at: state.shippedAt, project: state.project ?? null, links: state.links ?? [] } : null,
+            project: state.project ?? null,
+            progress: (await progressOf(state)) ?? null,
+          })
+        }
+        const body = (await request.json().catch(() => ({}))) as { session?: unknown; project?: unknown }
+        const sessionId = typeof body.session === 'string' ? body.session : ''
+        const req = await deps.request(sessionId)
+        if (!req) return json({ error: 'Заявка не найдена' }, 404)
+        const settings = deps.store.read()
+        const pub = await readPublishState(req.dir)
+        const lack = missing(settings, !!(pub.url && pub.publishedAt))
+        if (lack.length) return json({ error: `Заведение в JIRA не настроено: ${lack.join('; ')}.` }, 409)
+        const project = settings.projects.find((p) => p.key === String(body.project ?? '').trim().toUpperCase())
+        if (!project) return json({ error: 'Выберите проект из списка настроек.' }, 400)
+        const state = await readShipState(req.dir)
+        const current = await progressOf(state)
+        if (current && current.status === 'running') return json({ workflowId: state.workflowId, already: true })
+        const run = state.runs + 1
+        const by = deps.who?.(request)
+        const ship: JiraShipRequest = {
+          taskId: req.taskId, slug: req.slug, sessionId, run, project, steps: settings.steps,
+          vars: shipVars(settings.vars, { taskId: req.taskId, title: req.title, project, confluenceUrl: pub.url!, confluenceTitle: pub.title ?? req.title }),
+          ...(by ? { by } : {}),
+        }
+        try {
+          const workflowId = await deps.flow.startJira(ship)
+          await updateShipState(req.dir, { runs: run, workflowId, project })
+          await deps.started?.(ship).catch(() => undefined)
+          return json({ workflowId })
+        } catch (e) {
+          return json({ error: `Не удалось начать заведение: ${(e as Error).message.slice(0, 200)}` }, 503)
+        }
+      },
+    }),
+    register({
+      path: JIRA_SETTINGS_ROUTE, methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: async (request) => {
+        if (!deps.isAdmin(request)) return json({ error: 'Только администратор портала' }, 403)
+        if (request.method === 'GET') return json({ ...deps.store.read(), saved: deps.store.saved(), connected: deps.connected(), defaults: defaultSettings() })
+        const { settings, errors } = validateSettings(await request.json().catch(() => ({})))
+        if (!settings) return json({ error: errors.join('\n') }, 400)
+        const by = deps.who?.(request)
+        deps.store.write({ ...settings, changedAt: now(), ...(by ? { by } : {}) })
+        console.error(`[customer-form] JIRA: проектов — ${settings.projects.length}, шагов — ${settings.steps.length}`)
+        return json({ ...deps.store.read(), saved: true, connected: deps.connected(), defaults: defaultSettings() })
+      },
+    }),
+    register({
+      path: JIRA_PROJECTS_ROUTE, methods: ['POST'], requestBody: 'buffered',
+      fetch: async (request) => {
+        if (!deps.isAdmin(request)) return json({ error: 'Только администратор портала' }, 403)
+        if (!deps.connected()) return json({ error: 'Подключение к JIRA MCP не настроено: «Настройки → Ключи и доступы» — JIRA_MCP_TOKEN.' }, 409)
+        if (!deps.flow.enabled) return json({ error: 'Temporal не настроен (TEMPORAL_ADDRESS).' }, 409)
+        try {
+          return json({ projects: await deps.flow.jiraProjects() })
+        } catch (e) {
+          return json({ error: `JIRA MCP не ответил: ${(e as Error).message.slice(0, 200)}` }, 502)
+        }
+      },
+    }),
+  ]
+}
