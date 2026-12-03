@@ -234,7 +234,7 @@ function linkList(links){
 }
 function renderJira(j){
   info=j; body.textContent=""; foot.textContent="";
-  if(j.shipped){ var ok=el("div","cs-cf-ok"); ok.id="csJiraShipped"; ok.appendChild(el("div",null,"Уже отгружено в JIRA"+(j.shipped.project?(" — проект "+j.shipped.project.key):"")+":")); ok.appendChild(linkList(j.shipped.links)); body.appendChild(ok); }
+  if(j.shipped){ var ok=el("div","cs-cf-ok"); ok.id="csJiraShipped"; ok.appendChild(el("div",null,"Уже отгружено в JIRA"+(j.shipped.project?(" — "+(j.shipped.project.name&&j.shipped.project.name!==j.shipped.project.key?j.shipped.project.name+", ":"")+"проект "+j.shipped.project.key):"")+":")); ok.appendChild(linkList(j.shipped.links)); body.appendChild(ok); }
   if(j.missing && j.missing.length){
     var conn=!j.connected||!j.projects.length;
     gate(conn?"JIRA не настроена — заводить эпик нельзя":"Пока нельзя завести эпик", j.missing.map(function(m){ return "нет: "+m; }), conn?"jira":"jira");
@@ -242,12 +242,12 @@ function renderJira(j){
     return;
   }
   if(j.confluence){ var c=el("p","cs-cf-note"); c.appendChild(document.createTextNode("Документ: ")); var a=el("a",null,j.confluence.title); a.href=j.confluence.url; a.target="_blank"; a.rel="noopener"; c.appendChild(a); body.appendChild(c); }
-  body.appendChild(el("div","cs-cf-group","В какой проект завести эпик?"));
-  if(!project && j.project) project=j.project.key;
+  body.appendChild(el("div","cs-cf-group","Для какой команды завести эпик?"));
+  if(!project && j.project) project=j.project.id||j.project.key;
   var list=el("ul","cs-cf-list"); list.id="csJiraProjects";
-  j.projects.forEach(function(p){ var li=el("li","cs-cf-item"); li.tabIndex=0; li.setAttribute("role","option"); li.dataset.project=p.key; li.appendChild(el("b",null,p.key)); if(p.name && p.name!==p.key) li.appendChild(el("small",null,p.name));
-    if(project===p.key) li.classList.add("sel");
-    function pick(){ project=p.key; list.querySelectorAll(".cs-cf-item").forEach(function(x){ x.classList.toggle("sel", x===li); }); go.disabled=false; drawPlan(); }
+  j.projects.forEach(function(p){ var li=el("li","cs-cf-item"); li.tabIndex=0; li.setAttribute("role","option"); var pid=p.id||p.key; li.dataset.project=pid; li.appendChild(el("b",null,p.name||p.key)); if(p.name && p.name!==p.key) li.appendChild(el("small",null,"проект "+p.key));
+    if(project===pid) li.classList.add("sel");
+    function pick(){ project=pid; list.querySelectorAll(".cs-cf-item").forEach(function(x){ x.classList.toggle("sel", x===li); }); go.disabled=false; drawPlan(); }
     li.addEventListener("click", pick); li.addEventListener("keydown", function(e){ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); pick(); } }); list.appendChild(li); });
   body.appendChild(list);
   body.appendChild(el("div","cs-cf-group","Что будет сделано"));
@@ -261,7 +261,7 @@ var JICON={pending:"○", running:"◌", done:"✓", failed:"✕"};
 function renderJiraProgress(j){
   info=j; body.textContent=""; foot.textContent="";
   var p=j.progress||{status:"running"};
-  body.appendChild(el("p","cs-cf-note", "Проект "+((p.project&&p.project.key)||(j.project&&j.project.key)||"")));
+  var pr=p.project||j.project||{}; body.appendChild(el("p","cs-cf-note", (pr.name&&pr.name!==pr.key?pr.name+" · ":"")+"проект "+(pr.key||"")));
   var steps=p.steps||[{key:"start",label:"Заведение запущено — ждём исполнителя",status:"running"}];
   var ul=el("ol","cs-cf-steps"); ul.id="csJiraSteps";
   steps.forEach(function(s){ var li=el("li","cs-cf-step "+s.status); li.dataset.step=s.key; li.appendChild(el("i",null,JICON[s.status]||"○")); var t=el("div"); t.appendChild(el("span",null,s.label)); if(s.detail) t.appendChild(el("small",null,s.detail)); li.appendChild(t); ul.appendChild(li); });

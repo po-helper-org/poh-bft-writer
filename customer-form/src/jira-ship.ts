@@ -40,9 +40,26 @@ export interface JiraStepSpec {
   args: Record<string, unknown>
   save?: Record<string, string>
   pick?: { list?: string; where: Record<string, string>; save: Record<string, string> }
+  /**
+   * Довести задачу до статуса (закрыть историю по цепочке переходов): на каждом статусе — переход
+   * из prefer (по порядку), иначе первый не из avoid; стоп — статус из until. Строки — через запятую.
+   */
+  walk?: { issue: string; prefer: string; avoid: string; until: string; max?: number }
 }
 
-export interface JiraProject { key: string; name: string }
+export interface JiraProject {
+  /** Ключ проекта JIRA (префикс задач). */
+  key: string
+  /** Что видит пользователь при выборе: команда («Live»). */
+  name: string
+  /** Свой id выбора, когда у нескольких команд один проект (TLND-LIVE); нет — ключ. */
+  id?: string
+  /** Свои значения переменных проекта (тип истории, переход «закрыть» …) — главнее общих. */
+  vars?: Record<string, string>
+  /** Поля, которые выделяют команду в общем проекте: в эпик и в историю (customfield_… → значение). */
+  epicFields?: Record<string, unknown>
+  storyFields?: Record<string, unknown>
+}
 
 export interface JiraSettings {
   /** Проекты команды, куда можно заводить эпик (ключ — то, что спросят у пользователя). */
@@ -61,21 +78,26 @@ export const DEFAULT_VARS: Record<string, string> = {
   storyType: 'Story',
   storyTitle: 'Проработка БФТ-требований',
   epicTitle: '{{requestTitle}}',
-  doneTransition: 'Done',
   jiraBrowse: '',
+  /** Закрытие истории: переходы по предпочтению; каких избегать (подстрока); статус «закрыта». */
+  closePrefer: 'Done, Close, Closed, Installed, Finish Work (skip Testing), Ready for Test (skip Review), Start Work, Ready to Work (skip PBR), Start PBR (skip Analysis)',
+  closeAvoid: 'Cancel, Hold, Back, Return, Reopen, Reject, Отмен, Назад, Вернуть',
+  closedStatus: 'Закрыт, Closed',
+  /** Поле «Ссылка на эпик» при создании истории: epicKey — пусть MCP найдёт поле сам; на Jira Server — customfield_…. */
+  epicLinkField: 'epicKey',
 }
 
 export const DEFAULT_INSTRUCTION = [
   '1. Создать эпик в выбранном проекте: название — название заявки, в описании — ссылка на документ БФТ в Confluence.',
   '2. Связать эпик с документом Confluence (ссылка в разделе «Ссылки» эпика).',
-  '3. Создать в проекте историю «Проработка БФТ-требований» и положить её в эпик.',
-  '4. Найти у истории переход в завершённый статус и выполнить его — история закрыта.',
+  '3. Создать в проекте историю «Проработка БФТ-требований» сразу в эпике (поле {{epicLinkField}}).',
+  '4. Довести историю до статуса «Закрыт»: на каждом статусе — переход из списка closePrefer, иначе первый не из closeAvoid (без отмены и «назад»).',
 ].join('\n')
 
 export const DEFAULT_STEPS: JiraStepSpec[] = [
   {
     id: 'epic', title: 'Эпик в проекте {{project}}', tool: 'jira_create_issue',
-    args: { project_key: '{{project}}', issue_type: '{{epicType}}', summary: '{{epicTitle}}', description: 'Документ БФТ: {{confluenceUrl}}\n\nЗаявка #{{taskId}} портала БФТ.' },
+    args: { project_key: '{{project}}', issue_type: '{{epicType}}', summary: '{{epicTitle}}', description: 'Документ БФТ: {{confluenceUrl}}\n\nЗаявка #{{taskId}} портала БФТ.', additional_fields: { '...': '{{@epicFields}}' } },
     save: { epicKey: 'issue.key' },
   },
   {
@@ -83,22 +105,16 @@ export const DEFAULT_STEPS: JiraStepSpec[] = [
     args: { issue_key: '{{epicKey}}', url: '{{confluenceUrl}}', title: '{{confluenceTitle}}', relationship: 'Wiki Page' },
   },
   {
-    id: 'story', title: 'История «{{storyTitle}}»', tool: 'jira_create_issue',
-    args: { project_key: '{{project}}', issue_type: '{{storyType}}', summary: '{{storyTitle}}', description: 'Проработка бизнес-функциональных требований. Документ БФТ: {{confluenceUrl}}' },
+    id: 'story', title: 'История «{{storyTitle}}» в эпике {{epicKey}}', tool: 'jira_create_issue',
+    args: {
+      project_key: '{{project}}', issue_type: '{{storyType}}', summary: '{{storyTitle}}', description: 'Проработка бизнес-функциональных требований. Документ БФТ: {{confluenceUrl}}',
+      additional_fields: { '{{epicLinkField}}': '{{epicKey}}', '...': '{{@storyFields}}' },
+    },
     save: { storyKey: 'issue.key' },
   },
   {
-    id: 'epic-link', title: 'История {{storyKey}} — в эпик {{epicKey}}', tool: 'jira_link_to_epic',
-    args: { issue_key: '{{storyKey}}', epic_key: '{{epicKey}}' },
-  },
-  {
-    id: 'transitions', title: 'Переход «{{doneTransition}}» у истории', tool: 'jira_get_transitions',
-    args: { issue_key: '{{storyKey}}' },
-    pick: { where: { name: '{{doneTransition}}' }, save: { doneId: 'id' } },
-  },
-  {
-    id: 'close', title: 'История {{storyKey}} закрыта', tool: 'jira_transition_issue',
-    args: { issue_key: '{{storyKey}}', transition_id: '{{doneId}}' },
+    id: 'close', title: 'История {{storyKey}} закрыта', tool: 'jira_transition_issue', args: {},
+    walk: { issue: '{{storyKey}}', prefer: '{{closePrefer}}', avoid: '{{closeAvoid}}', until: '{{closedStatus}}', max: 25 },
   },
 ]
 
@@ -111,9 +127,29 @@ const VAR_NAME = /^[A-Za-z][\w]{0,40}$/
 
 export class JiraTemplateError extends Error {}
 
-/** Подставить {{имя}} во всех строках значения; переменной нет — ошибка с её именем. */
+const OBJECT_VAR = /^\{\{\s*@([A-Za-z][\w]*)\s*\}\}$/
+
+/** Переменная-объект {{@имя}}: JSON в переменной; пусто — пустой объект. */
+function objectVar(ref: string, vars: Record<string, string>, where: string): Record<string, unknown> {
+  const name = OBJECT_VAR.exec(ref.trim())?.[1]
+  if (!name) throw new JiraTemplateError(`${where}: «...» — только {{@имя}} (поля проекта)`)
+  const raw = (vars[name] ?? '').trim()
+  if (!raw) return {}
+  try {
+    const v = JSON.parse(raw) as unknown
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>
+  } catch { /* ниже */ }
+  throw new JiraTemplateError(`${where}: {{@${name}}} — не объект JSON`)
+}
+
+/**
+ * Подставить {{имя}} во всех строках значения и в именах полей; переменной нет — ошибка с её
+ * именем. Поле «...»: {{@имя}} — влить объект из переменной (поля проекта: epicFields, storyFields).
+ */
 export function fill(value: unknown, vars: Record<string, string>, where = 'аргумент'): unknown {
   if (typeof value === 'string') {
+    const obj = OBJECT_VAR.exec(value.trim())
+    if (obj) return objectVar(value, vars, where)
     return value.replace(PLACEHOLDER, (_m, name: string) => {
       const v = vars[name]
       if (v === undefined || v === '') throw new JiraTemplateError(`${where}: нет значения {{${name}}}`)
@@ -121,8 +157,25 @@ export function fill(value: unknown, vars: Record<string, string>, where = 'ар
     })
   }
   if (Array.isArray(value)) return value.map((v) => fill(v, vars, where))
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v, vars, `${where} ${k}`)]))
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value)) {
+      if (k === '...') { Object.assign(out, fill(objectVar(String(v), vars, where), vars, where)); continue }
+      out[fill(k, vars, `${where}: имя поля`) as string] = fill(v, vars, `${where} ${k}`)
+    }
+    return out
+  }
   return value
+}
+
+/** Аргументы инструмента: объекты (additional_fields) — строкой JSON, как их ждёт JIRA MCP; пустой объект — не передавать. */
+export function toolArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(args)) {
+    if (v && typeof v === 'object') { if (Array.isArray(v) ? v.length : Object.keys(v).length) out[k] = JSON.stringify(v) }
+    else out[k] = v
+  }
+  return out
 }
 
 /** Переменные, которые сами ссылаются на другие ({{requestTitle}} в epicTitle), — раскрыть. */
@@ -210,6 +263,35 @@ export function detailOf(step: JiraStepSpec, saved: Record<string, string>): str
 
 const MAX_STEPS = 20
 
+/** Чем проект выбирают на странице БФТ: свой id или ключ. */
+export const projectId = (p: { key: string; id?: string }): string => p.id || p.key
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** Свои переменные и поля проекта: проверить и оставить только заданное. */
+function projectExtras(p: Record<string, unknown>, key: string, errors: string[]): Pick<JiraProject, 'vars' | 'epicFields' | 'storyFields'> {
+  const out: Pick<JiraProject, 'vars' | 'epicFields' | 'storyFields'> = {}
+  if (p.vars !== undefined) {
+    if (!isPlainObject(p.vars)) errors.push(`Проект ${key}: vars — объект «имя: значение»`)
+    else {
+      const vars: Record<string, string> = {}
+      for (const [k, v] of Object.entries(p.vars)) {
+        if (!VAR_NAME.test(k)) { errors.push(`Проект ${key}: переменная «${k.slice(0, 30)}» — латиница и цифры`); continue }
+        vars[k] = String(v ?? '').slice(0, 500)
+      }
+      if (Object.keys(vars).length) out.vars = vars
+    }
+  }
+  for (const field of ['epicFields', 'storyFields'] as const) {
+    const v = p[field]
+    if (v === undefined) continue
+    if (!isPlainObject(v)) { errors.push(`Проект ${key}: ${field} — объект полей JIRA (customfield_… → значение)`); continue }
+    if (JSON.stringify(v).length > 4000) { errors.push(`Проект ${key}: ${field} — слишком длинно`); continue }
+    if (Object.keys(v).length) out[field] = v
+  }
+  return out
+}
+
 /** Настройки из формы → проверенные; ошибки — по-русски, списком. */
 export function validateSettings(raw: unknown): { settings?: Omit<JiraSettings, 'changedAt' | 'by'>; errors: string[] } {
   const errors: string[] = []
@@ -220,7 +302,11 @@ export function validateSettings(raw: unknown): { settings?: Omit<JiraSettings, 
     const name = String((p as JiraProject)?.name ?? '').trim().slice(0, 120)
     if (!key) continue
     if (!/^[A-Z][A-Z0-9_]{0,19}$/.test(key)) { errors.push(`Проект «${key.slice(0, 30)}»: ключ — латиница и цифры, как префикс задач (DEMO)`); continue }
-    if (!projects.some((x) => x.key === key)) projects.push({ key, name: name || key })
+    const id = String((p as JiraProject)?.id ?? '').trim().toUpperCase()
+    if (id && !/^[A-Z][A-Z0-9_-]{0,39}$/.test(id)) { errors.push(`Проект ${key}: id «${id.slice(0, 40)}» — латиница, цифры, «-» (${key}-LIVE)`); continue }
+    if (projects.some((x) => projectId(x) === (id || key))) { errors.push(`Проект ${id || key} повторяется — у команд в одном проекте задайте разный id`); continue }
+    const extra = projectExtras(p as Record<string, unknown>, key, errors)
+    projects.push({ key, name: name || key, ...(id && id !== key ? { id } : {}), ...extra })
   }
   if (projects.length > 30) errors.push('Не больше 30 проектов')
   const vars: Record<string, string> = {}
@@ -250,9 +336,11 @@ export function validateSettings(raw: unknown): { settings?: Omit<JiraSettings, 
       for (const k of Object.keys(map)) if (!VAR_NAME.test(k) && what !== 'pick.where') errors.push(`${n}: ${what}: имя переменной «${k.slice(0, 30)}» — латиница и цифры`)
     }
     if (step.pick && (!step.pick.where || !step.pick.save)) errors.push(`${n}: pick — where и save`)
+    if (step.walk !== undefined && (!step.walk || typeof step.walk.issue !== 'string' || typeof step.walk.until !== 'string' || !step.walk.until.trim())) errors.push(`${n}: walk — issue, prefer, avoid, until (строки)`)
+    if (step.walk && step.tool !== 'jira_transition_issue') errors.push(`${n}: walk — только с jira_transition_issue`)
     steps.push({
       id, title: String(step.title ?? id).slice(0, 200), tool: String(step.tool ?? ''), args: (step.args ?? {}) as Record<string, unknown>,
-      ...(step.save ? { save: step.save } : {}), ...(step.pick ? { pick: step.pick } : {}),
+      ...(step.save ? { save: step.save } : {}), ...(step.pick ? { pick: step.pick } : {}), ...(step.walk ? { walk: step.walk } : {}),
     })
   })
   const instruction = String(body.instruction ?? '').slice(0, 4000)
@@ -346,6 +434,48 @@ export function retryable(message: string): boolean {
   return /HTTP 5\d\d|ECONNREFUSED|ECONNRESET|ETIMEDOUT|timeout|aborted|fetch failed|нет ответа сервера/i.test(message)
 }
 
+const names = (list: string): string[] => list.split(',').map((x) => x.trim()).filter(Boolean)
+
+/** Переход на этом статусе: первый из prefer, иначе первый не из avoid; нет — undefined. */
+export function chooseTransition(available: Array<{ id: string; name: string }>, prefer: string[], avoid: string[]): { id: string; name: string } | undefined {
+  for (const want of prefer) {
+    const t = available.find((x) => same(x.name, want))
+    if (t) return t
+  }
+  return available.find((x) => !avoid.some((a) => x.name.toLowerCase().includes(a.toLowerCase())))
+}
+
+/** Довести задачу до статуса из until: путь статусов — в подписи хода. */
+async function walkIssue(
+  walk: NonNullable<JiraStepSpec['walk']>,
+  run: (tool: JiraTool, args: Record<string, unknown>) => Promise<string>,
+  reject: (message: string) => Error,
+): Promise<{ vars: Record<string, string>; detail: string }> {
+  const until = names(walk.until), prefer = names(walk.prefer), avoid = names(walk.avoid)
+  const statusOf = async (): Promise<string> => {
+    const issue = parseAnswer(await run('jira_get_issue', { issue_key: walk.issue, fields: 'status', comment_limit: 0, update_history: false }))
+    const name = scalar(at(issue, 'status.name')) ?? scalar(at(issue, 'fields.status.name'))
+    if (!name) throw reject(`у задачи ${walk.issue} не виден статус`)
+    return name
+  }
+  const path: string[] = []
+  const seen = new Map<string, number>()
+  let status = await statusOf()
+  for (let i = 0; i <= (walk.max ?? 25); i++) {
+    path.push(status)
+    if (until.some((u) => same(u, status))) return { vars: {}, detail: path.join(' → ') }
+    seen.set(status, (seen.get(status) ?? 0) + 1)
+    if ((seen.get(status) ?? 0) > 2) throw reject(`переходы ходят по кругу: ${path.join(' → ')}. Поправьте closePrefer / closeAvoid в «Настройки → JIRA».`)
+    const list = listOf(parseAnswer(await run('jira_get_transitions', { issue_key: walk.issue }))) ?? []
+    const available = list.map((t) => ({ id: scalar(at(t, 'id')) ?? '', name: scalar(at(t, 'name')) ?? '' })).filter((t) => t.id && t.name)
+    const t = chooseTransition(available, prefer, avoid)
+    if (!t) throw reject(`на статусе «${status}» нет подходящего перехода (есть: ${available.map((x) => x.name).join(', ') || 'ничего'}). Путь: ${path.join(' → ')}. Добавьте нужный в closePrefer («Настройки → JIRA»).`)
+    await run('jira_transition_issue', { issue_key: walk.issue, transition_id: t.id })
+    status = await statusOf()
+  }
+  throw reject(`за ${walk.max ?? 25} переходов не дошли до «${walk.until}»: ${path.join(' → ')}`)
+}
+
 export function jiraActivities(deps: JiraActivityDeps) {
   const client = (): JiraCall => {
     const call = deps.call()
@@ -364,13 +494,18 @@ export function jiraActivities(deps: JiraActivityDeps) {
   return {
     async jiraStep(_req: JiraShipRequestLike, step: JiraStepSpec, vars: Record<string, string>): Promise<{ vars: Record<string, string>; detail?: string }> {
       if (!isJiraTool(step.tool)) throw deps.reject(`Инструмент «${step.tool}» не из разрешённых`)
+      if (step.walk) {
+        let walk: NonNullable<JiraStepSpec['walk']>
+        try { walk = fill(step.walk, vars, `«${step.title}»`) as typeof walk } catch (e) { throw deps.reject((e as Error).message) }
+        return walkIssue(walk, run, deps.reject)
+      }
       let args: Record<string, unknown>
       try {
         args = fill(step.args, vars, `«${step.title}»`) as Record<string, unknown>
       } catch (e) {
         throw deps.reject((e as Error).message)
       }
-      const answer = parseAnswer(await run(step.tool, args))
+      const answer = parseAnswer(await run(step.tool, toolArgs(args)))
       try {
         const saved = extract(step, answer, vars)
         const detail = detailOf(step, saved)
