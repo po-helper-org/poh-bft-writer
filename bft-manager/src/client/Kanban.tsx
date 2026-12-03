@@ -4,7 +4,7 @@
  * меню «⋯»; клик — детальная страница задачи.
  */
 import { useState, type DragEvent, type ReactElement } from 'react'
-import { BFT_STATUSES, laneCollapsed, lanesOf, REQUEST_STATUSES, slaTone, type Board, type BoardKind, type Card, type PortalItem } from '../model.js'
+import { BFT_STATUSES, laneCollapsed, lanesOf, REQUEST_STATUSES, roleSpec, slaTone, type Board, type BoardKind, type Card, type PortalItem } from '../model.js'
 import { IconChat, IconDoc } from './icons.js'
 import { Avatar, CardMenu, SlaBadge, statusTone } from './parts.js'
 
@@ -167,9 +167,20 @@ function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDra
       </div>
       <div className="bm-card-title">{title}</div>
       {portal?.stageLabel ? <div className="bm-card-stage" title="Стадия документа в портале">{portal.stageLabel}</div> : null}
+      {card.roles.po || card.roles.techlead ? (
+        <div className="bm-card-roles">
+          {(['po', 'techlead'] as const).map((key) => {
+            const person = card.roles[key]
+            const spec = roleSpec(key)
+            return person
+              ? <span key={key} className="bm-role" data-role={key} title={`${spec.label}: ${person.name}`}><i>{spec.short}</i><Avatar person={person} size={18} /></span>
+              : null
+          })}
+        </div>
+      ) : null}
       <div className="bm-card-foot">
         {card.assignee
-          ? <span className="bm-owner" title={card.assignee.name}><Avatar person={card.assignee} /><span>{shortName(card.assignee.name)}</span></span>
+          ? <span className="bm-owner" title={`Аналитик БФТ: ${card.assignee.name}`}><Avatar person={card.assignee} /><span>{shortName(card.assignee.name)}</span></span>
           : <Avatar person={null} />}
         <span className="bm-spacer" />
         {kind === 'requests'
