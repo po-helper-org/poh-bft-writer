@@ -109,7 +109,7 @@ export function JiraPublish({ sessionId, info, onLinked }: { sessionId: string; 
         ? <div style={{ marginTop: 6 }}>
             <select value={project} onChange={(e) => setProject(e.target.value)} aria-label="Проект JIRA" style={{ font: 'inherit', fontSize: 14, borderRadius: 8, padding: '2px 6px', background: 'transparent', color: 'inherit' }}>
               <option value="">Проект…</option>
-              {phase.projects.map((p) => <option key={p.key} value={p.key}>{p.key}{p.name && p.name !== p.key ? ` — ${p.name}` : ''}</option>)}
+              {phase.projects.map((p) => <option key={p.id || p.key} value={p.id || p.key}>{p.key}{p.name && p.name !== p.key ? ` — ${p.name}` : ''}</option>)}
             </select>
             <button type="button" disabled={!project} onClick={() => start(project)} style={button}>Завести эпик</button>
           </div>

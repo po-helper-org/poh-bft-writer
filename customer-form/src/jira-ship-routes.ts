@@ -17,7 +17,7 @@ import { readPublishState } from './confluence-publish.js'
 import { epicKeyOf, linkShippedEpic } from './info-publish.js'
 import { readJiraLink } from './request-links.js'
 import {
-  defaultSettings, readShipState, resolveVars, updateShipState, validateSettings,
+  defaultSettings, projectId, readShipState, resolveVars, updateShipState, validateSettings,
   type JiraProject, type JiraSettingsStore, type JiraShipState, type JiraStepSpec,
 } from './jira-ship.js'
 
@@ -36,6 +36,8 @@ export interface JiraShipRequest {
   project: JiraProject
   steps: JiraStepSpec[]
   vars: Record<string, string>
+  /** «Повторить» после сбоя: что уже сделано и запомнено — не делать заново (эпик не дублируется). */
+  resume?: { done: string[]; vars: Record<string, string> }
   by?: string
 }
 
@@ -58,17 +60,32 @@ export interface JiraRouteDeps {
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
 
-/** Переменные заведения: настройки + заявка + проект + документ Confluence. */
-export function shipVars(settingsVars: Record<string, string>, ctx: { taskId: number; title: string; project: JiraProject; confluenceUrl: string; confluenceTitle: string }): Record<string, string> {
+/** Переменные заведения: настройки + свои у проекта + заявка + проект + документ Confluence. */
+export function shipVars(settingsVars: Record<string, string>, ctx: { taskId: number; slug?: string; title: string; project: JiraProject; confluenceUrl: string; confluenceTitle: string }): Record<string, string> {
   return resolveVars({
     ...settingsVars,
+    ...(ctx.project.vars ?? {}),
+    epicFields: JSON.stringify(ctx.project.epicFields ?? {}),
+    storyFields: JSON.stringify(ctx.project.storyFields ?? {}),
     taskId: String(ctx.taskId),
     requestTitle: ctx.title,
     project: ctx.project.key,
+    slug: ctx.slug || `zayavka-${ctx.taskId}`,
     projectName: ctx.project.name,
     confluenceUrl: ctx.confluenceUrl,
     confluenceTitle: ctx.confluenceTitle,
   })
+}
+
+/** Прошлое заведение в тот же проект упало — продолжить: сделанные шаги и запомненное (epicKey …). */
+export function resumeOf(progress: unknown, projectKey: string): JiraShipRequest['resume'] | undefined {
+  const p = progress as { status?: string; project?: { key?: string; id?: string }; steps?: Array<{ key: string; status: string }>; vars?: Record<string, string> } | undefined
+  if (!p || p.status !== 'failed' || (p.project?.id || p.project?.key) !== projectKey || !Array.isArray(p.steps)) return undefined
+  const done = p.steps.filter((s) => s.status === 'done').map((s) => s.key)
+  if (!done.length) return undefined
+  // Только то, что запомнили шаги (ключи задач, id перехода): настройки берутся свежие.
+  const vars = Object.fromEntries(Object.entries(p.vars ?? {}).filter(([k, v]) => /^(\w+Key|\w+Id)$/.test(k) && typeof v === 'string'))
+  return { done, vars }
 }
 
 export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array<() => void> {
@@ -102,7 +119,7 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
             settingsUrl: deps.settingsUrl,
             connected: deps.connected(),
             missing: missing(settings, published),
-            projects: settings.projects,
+            projects: settings.projects.map((p) => ({ id: projectId(p), key: p.key, name: p.name })),
             instruction: settings.instruction,
             steps: settings.steps.map((s) => s.title),
             confluence: published ? { url: pub.url, title: pub.title ?? req.title } : null,
@@ -128,8 +145,8 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
         if (lack.length) return json({ error: `Заведение в JIRA не настроено: ${lack.join('; ')}.` }, 409)
         const state = await readShipState(req.dir)
         // Без проекта во «Информации» — прошлый проект заявки или единственный в настройках.
-        const wanted = String(body.project ?? '').trim().toUpperCase() || (once ? (state.project?.key ?? (settings.projects.length === 1 ? settings.projects[0]!.key : '')) : '')
-        const project = settings.projects.find((p) => p.key === wanted)
+        const wanted = String(body.project ?? '').trim().toUpperCase() || (once ? (state.project ? projectId(state.project) : (settings.projects.length === 1 ? projectId(settings.projects[0]!) : '')) : '')
+        const project = settings.projects.find((p) => projectId(p).toUpperCase() === wanted)
         if (!project) return json({ error: 'Выберите проект из списка настроек.' }, 400)
         const current = await progressOf(state)
         if (current && current.status === 'running') return json({ workflowId: state.workflowId, already: true })
@@ -140,9 +157,11 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
         }
         const run = state.runs + 1
         const by = deps.who?.(request)
+        const resume = resumeOf(current, projectId(project))
         const ship: JiraShipRequest = {
           taskId: req.taskId, slug: req.slug, sessionId, run, project, steps: settings.steps,
-          vars: shipVars(settings.vars, { taskId: req.taskId, title: req.title, project, confluenceUrl: pub.url!, confluenceTitle: pub.title ?? req.title }),
+          vars: shipVars(settings.vars, { taskId: req.taskId, slug: req.slug, title: req.title, project, confluenceUrl: pub.url!, confluenceTitle: pub.title ?? req.title }),
+          ...(resume ? { resume } : {}),
           ...(by ? { by } : {}),
         }
         try {
