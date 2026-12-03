@@ -32,6 +32,11 @@ export interface JiraStepSpec {
   save?: Record<string, string>
   /** Выбрать элемент списка из ответа (переходы): where — поле = значение, save — из элемента. */
   pick?: { list?: string; where: Record<string, string>; save: Record<string, string> }
+  /**
+   * Довести задачу до статуса (закрыть историю по цепочке переходов): на каждом статусе — переход
+   * из prefer (по порядку), иначе первый не из avoid; стоп — статус из until. Строки — через запятую.
+   */
+  walk?: { issue: string; prefer: string; avoid: string; until: string; max?: number }
 }
 
 export interface JiraShipRequest {
@@ -43,11 +48,13 @@ export interface JiraShipRequest {
   steps: JiraStepSpec[]
   /** Начальные переменные: project, title, confluenceUrl, confluenceTitle, storyTitle, … */
   vars: Record<string, string>
+  /** «Повторить» после сбоя: сделанные шаги (id) и запомненное ими — не делать заново. */
+  resume?: { done: string[]; vars: Record<string, string> }
   by?: string
 }
 
 export interface JiraStepResult {
-  /** Новые переменные (epicKey, storyKey, doneId …). */
+  /** Новые переменные (epicKey, storyKey …). */
   vars: Record<string, string>
   /** Коротко для хода: «PROJ-12 создан». */
   detail?: string
@@ -130,16 +137,19 @@ export function linksOf(vars: Record<string, string>): JiraLink[] {
 }
 
 export async function JiraShip(req: JiraShipRequest): Promise<JiraProgress> {
-  const vars: Record<string, string> = { ...req.vars }
+  const vars: Record<string, string> = { ...req.vars, ...(req.resume?.vars ?? {}) }
+  const done = new Set(req.resume?.done ?? [])
   const progress: JiraProgress = {
     taskId: req.taskId, run: req.run, project: req.project, status: 'running', vars, links: [], warnings: [], startedAt: new Date().toISOString(),
-    steps: req.steps.map((s) => ({ key: s.id, label: fillTitle(s.title, vars), status: 'pending' as const })),
+    steps: req.steps.map((s) => ({ key: s.id, label: fillTitle(s.title, vars), status: done.has(s.id) ? 'done' as const : 'pending' as const, ...(done.has(s.id) ? { detail: 'сделано раньше' } : {}) })),
   }
+  progress.links = linksOf(vars)
   setHandler(jiraProgressQuery, () => progress)
   upsertSearchAttributes([{ key: BFT_TASK_ID, value: req.taskId }])
 
   for (const [i, step] of req.steps.entries()) {
     const row = progress.steps[i]!
+    if (done.has(step.id)) continue
     row.status = 'running'
     row.label = fillTitle(step.title, vars)
     try {

@@ -6,9 +6,9 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  DEFAULT_STEPS, DEFAULT_VARS, JIRA_TOOLS, JiraSettingsStore, JiraTemplateError, at, defaultSettings, extract, fill, jiraActivities, readShipState, resolveVars, retryable, validateSettings,
+  DEFAULT_STEPS, DEFAULT_VARS, JIRA_TOOLS, JiraSettingsStore, JiraTemplateError, at, defaultSettings, extract, fill, jiraActivities, chooseTransition, projectId, readShipState, resolveVars, retryable, toolArgs, validateSettings,
 } from '../lib-test/jira-ship.js'
-import { registerJiraShip, shipVars } from '../lib-test/jira-ship-routes.js'
+import { registerJiraShip, resumeOf, shipVars } from '../lib-test/jira-ship-routes.js'
 import { KEY_SPECS } from '../lib-test/keys.js'
 
 test('подстановки: строки, вложенные объекты; нет значения — ошибка с именем', () => {
@@ -22,15 +22,18 @@ test('ответ create_issue → ключ; переходы → id по име�
   assert.deepEqual(extract(DEFAULT_STEPS[0], created, {}), { epicKey: 'DEMO-12' })
   assert.throws(() => extract(DEFAULT_STEPS[0], { ok: true }, {}), /нет поля «issue\.key»/)
   const transitions = [{ id: '11', name: 'В работу' }, { id: '31', name: 'Done', to_status: 'Готово' }]
-  const pick = DEFAULT_STEPS.find((s) => s.id === 'transitions')
+  // pick — для своих шаблонов (переход по имени); в шаблоне по умолчанию закрытие — проходом по цепочке
+  const pick = { id: 'transitions', title: 't', tool: 'jira_get_transitions', args: {}, pick: { where: { name: '{{doneTransition}}' }, save: { doneId: 'id' } } }
   assert.deepEqual(extract(pick, transitions, { doneTransition: 'done' }), { doneId: '31' })
   assert.deepEqual(extract(pick, { transitions }, { doneTransition: 'Done' }), { doneId: '31' }, 'список внутри объекта')
   assert.throws(() => extract(pick, transitions, { doneTransition: 'Закрыть' }), /не найдено: name = «Закрыть»; есть: В работу, Done/)
   assert.equal(at({ a: [{ b: 'c' }] }, 'a.0.b'), 'c')
 })
 
-test('шаблон по умолчанию: эпик → ссылка Confluence → история → в эпик → переход → закрыть; только разрешённые инструменты', () => {
-  assert.deepEqual(DEFAULT_STEPS.map((s) => s.tool), ['jira_create_issue', 'jira_create_remote_issue_link', 'jira_create_issue', 'jira_link_to_epic', 'jira_get_transitions', 'jira_transition_issue'])
+test('шаблон по умолчанию: эпик → ссылка Confluence → история сразу в эпике → переход → закрыть; только разрешённые инструменты', () => {
+  assert.deepEqual(DEFAULT_STEPS.map((s) => s.tool), ['jira_create_issue', 'jira_create_remote_issue_link', 'jira_create_issue', 'jira_transition_issue'])
+  assert.ok(DEFAULT_STEPS.at(-1).walk, 'история закрывается проходом по цепочке переходов')
+  assert.equal(DEFAULT_VARS.epicLinkField, 'epicKey', 'поле ссылки на эпик — из настроек; по умолчанию MCP находит его сам')
   assert.ok(DEFAULT_STEPS.every((s) => JIRA_TOOLS.includes(s.tool)))
   assert.equal(DEFAULT_VARS.storyTitle, 'Проработка БФТ-требований')
   assert.equal(DEFAULT_VARS.jiraBrowse, '', 'адрес JIRA — из настроек, не из кода')
@@ -166,4 +169,87 @@ test('маршрут настроек и проектов — только ад�
   assert.equal(ok.status, 200)
   assert.deepEqual(store.read().projects, [{ key: 'DEMO', name: 'DEMO' }])
   assert.deepEqual((await call(t.map.get('/api/customer-form.jiraProjects'), 'POST', '')).body.projects, [{ key: 'DEMO', name: 'Демо' }])
+})
+
+test('поля команды: {{@имя}} вливает объект, имена полей с подстановкой; объекты — строкой JSON, пустые — не передаются', () => {
+  const vars = { epicKey: 'TLND-5', epicLinkField: 'customfield_10101', storyFields: JSON.stringify({ customfield_200: { value: 'Live' }, labels: ['{{tag}}'] }), tag: 'bft', epicFields: '' }
+  const args = fill({ a: 1, additional_fields: { '{{epicLinkField}}': '{{epicKey}}', '...': '{{@storyFields}}' }, e: { '...': '{{@epicFields}}' } }, vars)
+  assert.deepEqual(args, { a: 1, additional_fields: { customfield_10101: 'TLND-5', customfield_200: { value: 'Live' }, labels: ['bft'] }, e: {} })
+  assert.deepEqual(toolArgs(args), { a: 1, additional_fields: JSON.stringify(args.additional_fields) })
+  assert.throws(() => fill({ '...': '{{@x}}' }, { x: '[1]' }), /не объект JSON/)
+  assert.throws(() => fill({ '...': 'просто текст' }, {}), /только \{\{@имя\}\}/)
+})
+
+test('команды в одном проекте: свой id, свои переменные и поля; эпик и история получают поля команды', async () => {
+  const { settings, errors } = validateSettings({ ...defaultSettings(), projects: [
+    { key: 'GDSLV', name: 'GDS' },
+    { key: 'TLND', name: 'Live', id: 'tlnd-live', vars: { storyType: 'История' }, epicFields: { customfield_1: { value: 'Live' } }, storyFields: { customfield_1: { value: 'Live' } } },
+    { key: 'TLND', name: 'Финтех', id: 'TLND-FIN' },
+  ] })
+  assert.deepEqual(errors, [])
+  assert.deepEqual(settings.projects.map(projectId), ['GDSLV', 'TLND-LIVE', 'TLND-FIN'])
+  assert.match(validateSettings({ ...defaultSettings(), projects: [{ key: 'TLND' }, { key: 'TLND' }] }).errors.join(), /повторяется/)
+  assert.match(validateSettings({ ...defaultSettings(), projects: [{ key: 'TLND', epicFields: [1] }] }).errors.join(), /epicFields/)
+
+  const live = settings.projects[1]
+  const calls = []
+  const acts = jiraActivities({ call: () => async (tool, args) => { calls.push(args); return JSON.stringify({ issue: { key: 'TLND-9' } }) }, reject: (m) => new Error(m) })
+  const vars = { ...shipVars({ ...DEFAULT_VARS, epicLinkField: 'customfield_10101' }, { taskId: 12, title: 'Bartello', project: live, confluenceUrl: 'https://wiki.example.test/p/2', confluenceTitle: 'БФТ' }), epicKey: 'TLND-8' }
+  await acts.jiraStep({}, DEFAULT_STEPS[0], vars)
+  await acts.jiraStep({}, DEFAULT_STEPS[2], vars)
+  assert.deepEqual(JSON.parse(calls[0].additional_fields), { customfield_1: { value: 'Live' } })
+  assert.equal(calls[1].issue_type, 'История', 'тип истории — свой у команды')
+  assert.deepEqual(JSON.parse(calls[1].additional_fields), { customfield_10101: 'TLND-8', customfield_1: { value: 'Live' } })
+})
+
+test('«Повторить» после сбоя в тот же проект — продолжить с запомненного; другой проект или успех — заново', () => {
+  const failed = { status: 'failed', project: { key: 'GDSLV' }, steps: [{ key: 'epic', status: 'done' }, { key: 'link', status: 'done' }, { key: 'story', status: 'failed' }], vars: { epicKey: 'GDSLV-2445', project: 'GDSLV', confluenceUrl: 'u' } }
+  assert.deepEqual(resumeOf(failed, 'GDSLV'), { done: ['epic', 'link'], vars: { epicKey: 'GDSLV-2445' } })
+  assert.equal(resumeOf(failed, 'TLND-LIVE'), undefined)
+  assert.equal(resumeOf({ ...failed, status: 'done' }, 'GDSLV'), undefined)
+  assert.equal(resumeOf({ ...failed, steps: [{ key: 'epic', status: 'failed' }] }, 'GDSLV'), undefined)
+})
+
+/** Workflow истории как в проекте команды: статус → доступные переходы (имя → куда). */
+function fakeJira(flow, start) {
+  let status = start
+  const done = []
+  const call = async (tool, args) => {
+    if (tool === 'jira_get_issue') return JSON.stringify({ key: args.issue_key, status: { name: status } })
+    if (tool === 'jira_get_transitions') return JSON.stringify(Object.keys(flow[status] ?? {}).map((name, i) => ({ id: i + 1, name })))
+    if (tool === 'jira_transition_issue') {
+      const name = Object.keys(flow[status])[Number(args.transition_id) - 1]
+      done.push(name); status = flow[status][name]; return JSON.stringify({ success: true })
+    }
+    throw new Error(tool)
+  }
+  return { call, done, status: () => status }
+}
+
+test('закрытие истории: проход по цепочке до «Закрыт» — короткие переходы, без отмены и «назад»; круг и тупик — понятная ошибка', async () => {
+  const flow = {
+    'Бэклог': { 'Ready to analysis': 'Ready for Analysis', 'Start PBR (skip Analysis)': 'PBR', Cancel: 'Закрыт' },
+    PBR: { 'Back to Backlog': 'Бэклог', 'Ready to Work': 'Открыто' },
+    'Открыто': { 'Start Work': 'В работе', Hold: 'Hold' },
+    'В работе': { 'Ready for review': 'Ready for review', 'Ready for Test (skip Review)': 'Готово к тестированию', 'Back to Backlog': 'Бэклог', Cancel: 'Закрыт' },
+    'Готово к тестированию': { 'Start testing': 'Тестирование', 'On Hold': 'Hold' },
+    'Тестирование': { 'Testing passed': 'Готово к проверке', 'Back to Work': 'В работе' },
+    'Готово к проверке': { Done: 'Готово к установке', 'Back to Work': 'В работе' },
+    'Готово к установке': { 'Back to Ready to Check': 'Готово к проверке', Done: 'Закрыт' },
+  }
+  const j = fakeJira(flow, 'Бэклог')
+  const acts = jiraActivities({ call: () => j.call, reject: (m) => Object.assign(new Error(m), { nonRetryable: true }) })
+  const step = DEFAULT_STEPS.at(-1)
+  const r = await acts.jiraStep({}, step, { ...DEFAULT_VARS, storyKey: 'GDSLV-9' })
+  assert.equal(j.status(), 'Закрыт')
+  assert.deepEqual(j.done, ['Start PBR (skip Analysis)', 'Ready to Work', 'Start Work', 'Ready for Test (skip Review)', 'Start testing', 'Testing passed', 'Done', 'Done'])
+  assert.ok(!j.done.includes('Cancel'), 'не отменой')
+  assert.match(r.detail, /^Бэклог → PBR → .* → Закрыт$/)
+
+  const stuck = fakeJira({ 'Бэклог': { Cancel: 'Закрыт', 'On Hold': 'Hold' } }, 'Бэклог')
+  await assert.rejects(jiraActivities({ call: () => stuck.call, reject: (m) => Object.assign(new Error(m), { nonRetryable: true }) }).jiraStep({}, step, { ...DEFAULT_VARS, storyKey: 'X-1' }),
+    (e) => e.nonRetryable && /нет подходящего перехода.*Cancel, On Hold.*closePrefer/.test(e.message))
+  const loop = fakeJira({ A: { Next: 'B' }, B: { Next: 'A' } }, 'A')
+  await assert.rejects(jiraActivities({ call: () => loop.call, reject: (m) => new Error(m) }).jiraStep({}, step, { ...DEFAULT_VARS, storyKey: 'X-1' }), /по кругу/)
+  assert.equal(chooseTransition([{ id: '1', name: 'Back to Work' }, { id: '2', name: 'Go' }], [], ['Back']).name, 'Go')
 })

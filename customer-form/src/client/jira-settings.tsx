@@ -13,7 +13,10 @@ import { portalHref } from './url.js'
 const SETTINGS_ROUTE = '/api/customer-form.jiraSettings'
 const PROJECTS_ROUTE = '/api/customer-form.jiraProjects'
 
-interface Project { key: string; name: string }
+interface Project { key: string; name: string; id?: string; vars?: Record<string, string>; epicFields?: Record<string, unknown>; storyFields?: Record<string, unknown> }
+const pid = (p: Project) => p.id || p.key
+/** Своё у проекта (команды) — для правки текстом JSON. */
+const extrasOf = (p: Project) => pretty({ id: p.id ?? '', vars: p.vars ?? {}, epicFields: p.epicFields ?? {}, storyFields: p.storyFields ?? {} })
 interface Step { id: string; title: string; tool: string; args: Record<string, unknown>; save?: Record<string, string>; pick?: unknown }
 interface View {
   projects: Project[]
@@ -33,8 +36,11 @@ const VAR_LABELS: Record<string, string> = {
   storyType: 'Тип задачи истории',
   storyTitle: 'Название истории',
   epicTitle: 'Название эпика ({{requestTitle}} — название заявки)',
-  doneTransition: 'Переход, закрывающий историю (как в JIRA)',
   jiraBrowse: 'Адрес JIRA для ссылок (https://jira.example.ru)',
+  epicLinkField: 'Поле «Ссылка на эпик» у истории (epicKey — найти само; Jira Server — customfield_…)',
+  closePrefer: 'Закрытие истории: переходы по предпочтению, через запятую (как в JIRA)',
+  closeAvoid: 'Каких переходов избегать (часть названия, через запятую)',
+  closedStatus: 'Статус «история закрыта» (через запятую)',
 }
 
 const line = 'color-mix(in srgb, currentColor 14%, transparent)'
@@ -77,8 +83,10 @@ export function JiraSettingsView(): ReactElement {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
+  /** Открытые «Поля» проекта: id выбора → текст JSON. */
+  const [extras, setExtras] = useState<Record<string, string>>({})
   const load = (v: View) => {
-    setView(v); setProjects(v.projects); setVars(v.vars); setInstruction(v.instruction); setStepsText(pretty(v.steps))
+    setView(v); setProjects(v.projects); setExtras({}); setVars(v.vars); setInstruction(v.instruction); setStepsText(pretty(v.steps))
   }
   useEffect(() => {
     api<View>(SETTINGS_ROUTE).then(load).catch((e) => setError(String(e instanceof Error ? e.message : e)))
@@ -88,7 +96,7 @@ export function JiraSettingsView(): ReactElement {
   const dirty = () => { setNote(''); setError('') }
   const addProject = (p: Project) => {
     const key = p.key.trim().toUpperCase()
-    if (!key || projects.some((x) => x.key === key)) return
+    if (!key || projects.some((x) => pid(x) === key)) return
     setProjects([...projects, { key, name: p.name.trim() || key }]); dirty()
   }
   const fetchProjects = async () => {
@@ -103,7 +111,16 @@ export function JiraSettingsView(): ReactElement {
     setBusy(true); setError(''); setNote('')
     try {
       const pendingKey = newKey.trim().toUpperCase()
-      const list = pendingKey && !projects.some((p) => p.key === pendingKey) ? [...projects, { key: pendingKey, name: newName.trim() || pendingKey }] : projects
+      let merged: Project[]
+      try {
+        merged = projects.map((p) => {
+          const text = extras[pid(p)]
+          if (text === undefined) return p
+          const x = JSON.parse(text) as Partial<Project>
+          return { key: p.key, name: p.name, ...(x.id ? { id: x.id } : {}), ...(x.vars ? { vars: x.vars } : {}), ...(x.epicFields ? { epicFields: x.epicFields } : {}), ...(x.storyFields ? { storyFields: x.storyFields } : {}) }
+        })
+      } catch (e) { setError(`Поля проекта — не JSON: ${(e as Error).message}`); return }
+      const list = pendingKey && !merged.some((p) => pid(p) === pendingKey) ? [...merged, { key: pendingKey, name: newName.trim() || pendingKey }] : merged
       load(await api<View>(SETTINGS_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projects: list, vars, instruction, steps }) }))
       setNewKey(''); setNewName(''); setNote('Сохранено')
     } catch (e) {
@@ -131,12 +148,23 @@ export function JiraSettingsView(): ReactElement {
 
       <div>
         <h3 style={s.h3}>Проекты команды</h3>
-        <p style={s.lead}>Из них пользователь выбирает проект при заведении эпика.</p>
+        <p style={s.lead}>Из них пользователь выбирает команду при заведении эпика. «Поля» — своё у команды: id (когда у нескольких команд
+          один проект: TLND-LIVE), vars — свои значения переменных (storyType, closePrefer…), epicFields и storyFields — поля JIRA,
+          которые выделяют команду в проекте ({'{"customfield_12345": {"value": "Live"}}'}): они уходят в эпик и в историю.</p>
         {projects.length === 0 && <p style={s.lead}>Проектов нет — без них заводить в JIRA нельзя.</p>}
         {projects.map((p) => (
-          <div key={p.key} style={s.item} data-jira-project={p.key}>
-            <b style={{ minWidth: 90 }}>{p.key}</b><span style={{ flex: 1 }}>{p.name}</span>
-            <button type="button" style={s.ghost} onClick={() => { setProjects(projects.filter((x) => x.key !== p.key)); dirty() }}>Убрать</button>
+          <div key={pid(p)} data-jira-project={pid(p)}>
+            <div style={s.item}>
+              <b style={{ minWidth: 90 }}>{p.key}</b><span style={{ flex: 1 }}>{p.name}{p.id ? ` · ${p.id}` : ''}
+                {(p.epicFields || p.storyFields || p.vars) ? <small style={{ opacity: 0.6 }}> · свои поля</small> : null}</span>
+              <button type="button" style={s.ghost} data-jira-project-extras
+                onClick={() => { const k = pid(p); const next = { ...extras }; if (next[k] === undefined) next[k] = extrasOf(p); else delete next[k]; setExtras(next) }}>Поля</button>
+              <button type="button" style={s.ghost} onClick={() => { setProjects(projects.filter((x) => pid(x) !== pid(p))); dirty() }}>Убрать</button>
+            </div>
+            {extras[pid(p)] !== undefined && (
+              <textarea style={{ ...s.area, minHeight: 150, marginBottom: 8 }} spellCheck={false} value={extras[pid(p)]}
+                onChange={(e) => { setExtras({ ...extras, [pid(p)]: e.target.value }); dirty() }} />
+            )}
           </div>
         ))}
         <div style={{ ...s.row, marginTop: 8 }}>
@@ -150,8 +178,8 @@ export function JiraSettingsView(): ReactElement {
             {found.length === 0 && <p style={s.lead}>Подключение не видит ни одного проекта.</p>}
             {found.map((p) => (
               <label key={p.key} style={{ ...s.item, cursor: 'pointer' }}>
-                <input type="checkbox" checked={projects.some((x) => x.key === p.key)}
-                  onChange={(e) => { if (e.target.checked) addProject(p); else { setProjects(projects.filter((x) => x.key !== p.key)); dirty() } }} />
+                <input type="checkbox" checked={projects.some((x) => pid(x) === p.key)}
+                  onChange={(e) => { if (e.target.checked) addProject(p); else { setProjects(projects.filter((x) => pid(x) !== p.key)); dirty() } }} />
                 <b style={{ minWidth: 90 }}>{p.key}</b><span>{p.name}</span>
               </label>
             ))}
@@ -161,7 +189,7 @@ export function JiraSettingsView(): ReactElement {
 
       <div>
         <h3 style={s.h3}>Переменные шаблона</h3>
-        <p style={s.lead}>Подставляются в шаги как {'{{имя}}'}. Ещё доступны: project, projectName, taskId, requestTitle, confluenceUrl, confluenceTitle и то, что запомнили прошлые шаги (epicKey, storyKey, doneId).</p>
+        <p style={s.lead}>Подставляются в шаги как {'{{имя}}'}. Ещё доступны: project, projectName, taskId, slug, requestTitle, confluenceUrl, confluenceTitle и то, что запомнили прошлые шаги (epicKey, storyKey); {{@epicFields}} / {{@storyFields}} — поля команды.</p>
         {varNames.map((name) => (
           <div key={name} style={s.item}>
             <span style={s.label}>{VAR_LABELS[name] ?? name} <code style={{ opacity: 0.6 }}>{name}</code></span>

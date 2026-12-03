@@ -61,6 +61,15 @@ test('JiraShip: шаги по порядку, переменные дальше,
       assert.deepEqual(failed.steps.map((s) => s.status), ['done', 'failed', 'pending'])
       assert.match(failed.error, /Story/)
       assert.deepEqual(announced, [[1, ['DEMO-10', 'DEMO-11']]], 'итог — только у удачного')
+
+      // «Повторить»: эпик уже есть — продолжить с истории, эпик второй раз не заводится.
+      const again = await env.client.workflow.start('JiraShip', { workflowId: 'bft-7-jira-3', taskQueue: 'bft-flow', args: [{ ...req(3), resume: { done: ['epic'], vars: { epicKey: failed.vars.epicKey } } }] })
+      const resumed = await again.result()
+      assert.equal(resumed.status, 'done')
+      assert.deepEqual(calls.filter((c) => c[0] === 3).map((c) => c[1]), ['story', 'close'], 'сделанный шаг не повторяется')
+      assert.equal(calls.find((c) => c[0] === 3 && c[1] === 'story')[2].epicKey, failed.vars.epicKey)
+      assert.equal(resumed.steps[0].detail, 'сделано раньше')
+      assert.deepEqual(resumed.links.map((l) => l.key)[0], failed.vars.epicKey)
     })))
   } finally {
     await env.teardown()
