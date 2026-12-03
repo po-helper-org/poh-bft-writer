@@ -87,7 +87,7 @@ test('sessionInfo: Confluence, Jira, доска — доска и правка �
   const route = index.slice(index.indexOf("path: '/api/customer-form.sessionInfo'"), index.indexOf("'customer-form: /api/customer-form.sessionInfo'"))
   assert.match(route, /const manage = isAdmin\(request\)/)
   assert.match(route, /confluence: dir \? await readConfluenceLink\(dir\)/)
-  assert.match(route, /jira: dir \? await readJiraLink\(dir\)/)
+  assert.match(route, /jira: dir \? await infoJiraLink\(dir, jiraBase\(\)\)/)
   assert.match(route, /board: ticket && manage \? \{ hash: requestBoardHash\(ticket\.taskId\) \}/)
   const save = index.slice(index.indexOf("path: '/api/customer-form.jiraLink'"), index.indexOf("'customer-form: /api/customer-form.jiraLink'"))
   assert.match(save, /if \(!isAdmin\(request\)\) return fail/, 'ставит только PO/администратор')
@@ -103,7 +103,8 @@ test('InfoView: «Заявка #N» ведёт на доску в том же о
 test('InfoView: Confluence — ссылка или «Не опубликован» с окном отправки', () => {
   assert.match(panels, /data-confluence-link>открыть</)
   assert.match(panels, /Не опубликован/)
-  assert.match(panels, /data-confluence-send onClick=\{\(\) => openConfluence\(sessionId\)\}/)
+  // «Опубликовать в Confluence» — client/info-publish.tsx (кнопка зовёт openConfluence).
+  assert.match(panels, /<ConfluencePublish sessionId=\{sessionId\} info=\{info\} openConfluence=\{openConfluence\} \/>/)
   assert.match(client, /bumpBft\(sessionId, 'confluence'\)/)
   assert.match(client, /bftWatch\.openConfluence = openConfluence/)
   assert.match(client, /bftWatch\.saveJira = saveJira/)
@@ -111,7 +112,7 @@ test('InfoView: Confluence — ссылка или «Не опубликован
   // Страница полного БФТ с #confluence сама открывает окно.
   const page = withConfluence('<html><body><h1>БФТ</h1></body></html>', 's1')
   assert.match(page, /var want=location\.hash==="#confluence"/)
-  assert.match(page, /if\(want\)\{ open\(\); load\(\); \}/)
+  assert.match(page, /if\(want\)\{ open\(\); show\("cf"\); \}/)
 })
 
 test('InfoTab по-прежнему передаёт новые действия', () => {

@@ -2,7 +2,15 @@
 # Шлюз источников портала — Jira и Confluence только на чтение (ADR-0015).
 # Запускать НА сервере под пользователем сервера (не root, без sudo), из выложенного
 # портала:
-#   bash ~/<DEPLOY_DIR>/harness/deploy/install-sources-gateway.sh [--rotate-token] [--relaxed-sandbox]
+#   bash ~/<DEPLOY_DIR>/harness/deploy/install-sources-gateway.sh [--rotate-token] [--relaxed-sandbox] [--jira-write]
+#
+# --jira-write — второй экземпляр шлюза, «JIRA (запись)» для «Отгрузить в прод → JIRA»
+# (ADR-0031): профиль jira-write (семь инструментов заведения эпика), сервис
+# bft-jira-gateway на 127.0.0.1:3087/mcp — только в сети хоста, наружу nginx его не отдаёт;
+# им пользуется исполнитель публикации (сеть хоста). Свой токен: sha256 —
+# ~/.config/bft-sources-gateway/jira-write.token.sha256, сам токен — JIRA_MCP_TOKEN в
+# harness/.env (в «Ключи и доступы» — «окружение сервера»; адрес JIRA_MCP_URL портал берёт
+# по умолчанию http://127.0.0.1:3087/mcp). Ключи Jira — из той же конфигурации MCP-клиента.
 #
 # Что делает (идемпотентно):
 #   1. окружения ~/.local/share/bft-sources-gateway/{venv,atlassian-venv} (uv, иначе
@@ -35,11 +43,13 @@ set -euo pipefail
 
 ROTATE=0
 RELAXED=0
+JIRA_WRITE=0
 for arg in "$@"; do
   case "$arg" in
     --rotate-token) ROTATE=1 ;;
     --relaxed-sandbox) RELAXED=1 ;;
-    -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+    --jira-write) JIRA_WRITE=1 ;;
+    -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
     *) echo "Неизвестный аргумент: $arg" >&2; exit 2 ;;
   esac
 done
@@ -58,6 +68,20 @@ UNIT=bft-sources-gateway.service
 UNIT_DIR=$HOME/.config/systemd/user
 GW_PORT=${BFT_GW_PORT:-3086}
 GW_PATH=${BFT_GW_PATH:-/mcp}
+GW_ENV=$GW_CONF/env
+WANT="jira_search jira_get_issue confluence_search confluence_get_page"
+PROFILE=read
+if [ "$JIRA_WRITE" = 1 ]; then
+  # Второй экземпляр: свой порт, токен, окружение (порт в нём свой), каталог состояния и сервис.
+  PROFILE=jira-write
+  KEY=JIRA_MCP_TOKEN
+  GW_PORT=${BFT_JIRA_GW_PORT:-3087}
+  GW_STATE=$HOME/.local/state/bft-jira-gateway
+  HASH_FILE=$GW_CONF/jira-write.token.sha256
+  GW_ENV=$GW_CONF/jira-write.env
+  UNIT=bft-jira-gateway.service
+  WANT="jira_get_all_projects jira_get_issue jira_create_issue jira_create_remote_issue_link jira_link_to_epic jira_get_transitions jira_transition_issue"
+fi
 URL=http://127.0.0.1:$GW_PORT$GW_PATH
 
 [ -f "$SRC/bft_sources_gateway.py" ] || { echo "Нет $SRC — сначала harness/deploy-server.sh" >&2; exit 1; }
@@ -99,7 +123,7 @@ echo "✓ окружения: $GW_HOME"
 
 # --- 2. окружение шлюза из конфигурации MCP-клиента ---------------------------------
 BFT_GW_PORT=$GW_PORT BFT_GW_PATH=$GW_PATH \
-  "$PY" "$SRC/build_env.py" "$CONFIG" "$SOURCES_MCP_SERVER" "$GW_CONF/env"
+  "$PY" "$SRC/build_env.py" "$CONFIG" "$SOURCES_MCP_SERVER" "$GW_ENV"
 
 # --- 3. токен портала -------------------------------------------------------------
 sha256_stdin() { "$PY" -c 'import sys,hashlib; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }
@@ -149,12 +173,25 @@ for venv in "$GW_HOME/venv" "$GW_HOME/atlassian-venv"; do
   esac
 done
 UNIT_TMP=$(mktemp)
+UNIT_SRC=$(mktemp)
+if [ "$JIRA_WRITE" = 1 ]; then
+  # Тот же шаблон: своё окружение, свой файл хэша, свой каталог состояния, профиль jira-write.
+  sed -e 's|^Description=.*|Description=BFT portal JIRA write gateway (epic + story MCP, ADR-0031)|' \
+      -e 's|%h/.config/bft-sources-gateway/env|%h/.config/bft-sources-gateway/jira-write.env|' \
+      -e 's|bft-sources-gateway/token.sha256|bft-sources-gateway/jira-write.token.sha256|' \
+      -e 's|.local/state/bft-sources-gateway|.local/state/bft-jira-gateway|g' \
+      -e 's|^EnvironmentFile=.*|&\nEnvironment=BFT_GW_PROFILE=jira-write|' \
+      "$SRC/bft-sources-gateway.service" > "$UNIT_SRC"
+else
+  cp "$SRC/bft-sources-gateway.service" "$UNIT_SRC"
+fi
 if [ "$RELAXED" = 1 ]; then
-  sed '/# sandbox:begin/,/# sandbox:end/d' "$SRC/bft-sources-gateway.service" > "$UNIT_TMP"
+  sed '/# sandbox:begin/,/# sandbox:end/d' "$UNIT_SRC" > "$UNIT_TMP"
   echo "⚠ --relaxed-sandbox: сервис без ProtectSystem/ProtectHome/PrivateTmp"
 else
-  sed "s|@PYTHON_RO_PATHS@|${RO_PATHS# }|" "$SRC/bft-sources-gateway.service" > "$UNIT_TMP"
+  sed "s|@PYTHON_RO_PATHS@|${RO_PATHS# }|" "$UNIT_SRC" > "$UNIT_TMP"
 fi
+rm -f "$UNIT_SRC"
 install -m 644 "$UNIT_TMP" "$UNIT_DIR/$UNIT"
 rm -f "$UNIT_TMP"
 
@@ -186,14 +223,14 @@ if [ "$CODE" != 401 ]; then
 fi
 echo "✓ без токена — 401"
 
-# С токеном: ровно четыре инструмента. Токен передаётся через окружение процесса
+# С токеном: ровно инструменты профиля. Токен передаётся через окружение процесса
 # (видно только этому пользователю), не через аргументы.
-BFT_GW_CHECK_TOKEN=$TOKEN BFT_GW_CHECK_URL=$URL "$PY" - <<'PYEOF'
+BFT_GW_CHECK_TOKEN=$TOKEN BFT_GW_CHECK_URL=$URL BFT_GW_CHECK_WANT=$WANT "$PY" - <<'PYEOF'
 import asyncio, os, sys
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
-want = {"jira_search", "jira_get_issue", "confluence_search", "confluence_get_page"}
+want = set(os.environ["BFT_GW_CHECK_WANT"].split())
 
 async def main():
     t = StreamableHttpTransport(os.environ["BFT_GW_CHECK_URL"],
@@ -214,11 +251,19 @@ unset TOKEN
 
 # --- 5. портал подхватывает токен ---------------------------------------------------
 cd "$PORTAL/harness"
-COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml COMPOSE_PROJECT_NAME=poh-bft-portal \
-  docker compose up -d --force-recreate customer-web
-echo "✓ customer-web пересоздан: «Настройки → Источники данных» — Jira и Confluence (только чтение)"
+if [ "$JIRA_WRITE" = 1 ]; then
+  # Токен читает исполнитель публикации (сеть хоста); статус — «Настройки → Ключи и доступы».
+  COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml COMPOSE_PROJECT_NAME=poh-bft-portal \
+    docker compose up -d --force-recreate customer-web confluence-publisher
+  echo "✓ customer-web и confluence-publisher пересозданы: «Настройки → JIRA» — подключение задано"
+else
+  COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml COMPOSE_PROJECT_NAME=poh-bft-portal \
+    docker compose up -d --force-recreate customer-web
+  echo "✓ customer-web пересоздан: «Настройки → Источники данных» — Jira и Confluence (только чтение)"
+fi
 if [ "$TOKEN_CHANGED" = 1 ]; then echo "  токен новый — прежний (если был) больше не принимается"; fi
-echo "  снаружи шлюз доступен после install-nginx-bft.sh (location = /bft-sources/mcp)"
+[ "$JIRA_WRITE" = 1 ] && echo "  шлюз записи JIRA — только 127.0.0.1:$GW_PORT (сеть хоста), наружу не отдаётся" \
+  || echo "  снаружи шлюз доступен после install-nginx-bft.sh (location = /bft-sources/mcp)"
 if [ "$LINGER" != yes ]; then
   echo "⚠ НЕ ГОТОВО до шага владельца: sudo loginctl enable-linger $(id -un)" >&2
   echo "  без него шлюз остановится после выхода из ssh-сессии, портал получит отказ соединения." >&2

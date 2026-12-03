@@ -373,3 +373,25 @@ def test_child_args_filter_unit():
     assert "shell" not in out and "sse" not in out and "/home/x/.env" not in out
     assert out.count("--enabled-tools") == 1 and "--read-only" in out
     assert not g.is_allowed_tool("JIRA_SEARCH") and g.is_allowed_tool("jira_search")
+
+
+def test_jira_write_profile_unit():
+    """Профиль jira-write (ADR-0031): семь инструментов JIRA, ребёнок без --read-only, Confluence закрыт."""
+    sys.path.insert(0, str(GATEWAY.parent))
+    import bft_sources_gateway as g
+
+    try:
+        g.set_profile("jira-write")
+        assert g.is_allowed_tool("jira_create_issue") and g.is_allowed_tool("jira_transition_issue")
+        assert not g.is_allowed_tool("confluence_get_page") and not g.is_allowed_tool("jira_search")
+        assert not g.is_allowed_tool("jira_delete_issue") and not g.is_allowed_tool("confluence_create_page")
+        out = g.child_args(["--read-only", "--enabled-tools", "jira_delete_issue"])
+        assert "--read-only" not in out and "jira_delete_issue" not in ",".join(out)
+        assert out[out.index("--enabled-tools") + 1] == g.ALLOWED_TOOLS_CSV
+        env = g.child_env({"JIRA_URL": "https://j", "OTHER": "x"})
+        assert env["READ_ONLY_MODE"] == "false" and env["ENABLED_TOOLS"] == g.ALLOWED_TOOLS_CSV and "OTHER" not in env
+        with pytest.raises(ValueError):
+            g.set_profile("all")
+    finally:
+        g.set_profile("read")
+    assert g.is_allowed_tool("jira_search") and not g.is_allowed_tool("jira_create_issue")
