@@ -16,6 +16,7 @@
  */
 import { useEffect, useState, type ReactElement, useSyncExternalStore } from 'react'
 import { portalHref } from './url.js'
+import { FormCard } from './info-form.js'
 import { ConfluencePublish, JiraPublish } from './info-publish.js'
 
 export const ACCEPTANCE_TAB = 'customer-form/acceptance'
@@ -375,6 +376,7 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
           : <div style={{ marginTop: 4 }}>Файлов и ссылок пока нет.</div>}
         {info?.ticket && info.files.length ? <div style={{ ...muted, marginTop: 8 }}>Исходные файлы и расшифровки лежат в заявке — по ссылке выше.</div> : null}
       </div>
+      <FormCard sessionId={sessionId} form={info?.form} loaded={!!info} openBft={openBft} />
     </div>
   )
 }

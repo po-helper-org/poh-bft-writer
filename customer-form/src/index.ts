@@ -60,6 +60,7 @@ import { AUTO_COLUMNS, startPortalWorker, type MoveTicketRequest, type MoveTicke
 import { historyEvents, isoUtc, trackerObservedEvent, type RequestSnapshot } from './lifecycle-history.js'
 import { lifecyclePage } from './lifecycle-page.js'
 import { inboxView } from './form-inbox.js'
+import { formInfo, type FormInfo } from './info-form.js'
 import { withPageTheme } from './page-theme.js'
 import { bftFastPage } from './bft-fast-route.js'
 import { withAgent } from './agent-page.js'
@@ -726,6 +727,19 @@ export function apply(ctx: HarnessContext): void {
         api: { create: siblingHref(FORM_CREATE), revoke: siblingHref(FORM_REVOKE), edit: siblingHref(FORM_EDIT), inbox: siblingHref(FORM_INBOX) },
       }
     })
+  }
+  /**
+   * «Информация» → «Форма запросов»: та же форма, что у панели «Вопросы» (не сохраняем —
+   * сводка с БФТ только в памяти), и те же входящие, что в сайдбаре. Процесс заявки
+   * спрашиваем, только когда ответы уже приходили.
+   */
+  const formInfoOf = async (taskId: number, sessionId: string): Promise<FormInfo> => {
+    const slug = fastSlug(taskId)
+    const doc = await deepDocOf(slug)
+    const { form, stored } = await formFor(slug, sessionId, doc)
+    syncForm(form, doc)
+    const cycle = stored && form.lastSubmitAt && lifecycle.enabled ? await lifecycle.inbox(taskId).catch(() => undefined) : undefined
+    return formInfo({ form, stored, deepReady: doc.deep?.stage === 'ready' && !!doc.md, link: formUrl(form.id), cycle })
   }
   /**
    * Пересборка по ответам формы (ADR-0022, шаг 2): паузу после ответов отсчитывает цикл
@@ -2012,6 +2026,7 @@ export function apply(ctx: HarnessContext): void {
           jiraBase: !!jiraBase(),
           manage,
           board: ticket && manage ? { hash: requestBoardHash(ticket.taskId) } : null,
+          form: ticket ? await formInfoOf(ticket.taskId, sessionId).catch((e) => { console.error('[customer-form] «Информация»: форма запросов:', e); return null }) : null,
         }
         return Response.json({ type: 'server-response', rpcId, result: { ok: true, value } })
       },
