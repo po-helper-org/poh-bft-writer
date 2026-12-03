@@ -111,7 +111,7 @@ test('InfoView: Confluence — ссылка или «Не опубликован
   // Страница полного БФТ с #confluence сама открывает окно.
   const page = withConfluence('<html><body><h1>БФТ</h1></body></html>', 's1')
   assert.match(page, /var want=location\.hash==="#confluence"/)
-  assert.match(page, /if\(want\)\{ open\(\); load\(\); \}/)
+  assert.match(page, /if\(want\)\{ open\(\); (load\(\)|show\("cf"\)); \}/)
 })
 
 test('InfoTab по-прежнему передаёт новые действия', () => {

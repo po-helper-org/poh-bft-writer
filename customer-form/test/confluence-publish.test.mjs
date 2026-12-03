@@ -346,12 +346,16 @@ test('документ ещё не собран — преобразование
   await assert.rejects(acts.confluenceRender({ taskId: 1, slug: 'zayavka-1', sessionId: 's', run: 1, parent: { id: '1', title: 'x' } }), (e) => e.nonRetryable && /не собран/.test(e.message))
 })
 
-test('страница БФТ: вкладка в рейке боковых панелей, без рейки — кнопка под «Скачать»', () => {
+test('страница БФТ: вкладка «Отгрузить в прод» в рейке, без рейки — кнопка под «Скачать»', () => {
   const withRail = withConfluence('<html><body><main><h1>T</h1></main><nav class="cs-rail" aria-label="Панели БФТ"><button>Вопросы</button><a class="cs-rail-tab plan">Планирование</a></nav></body></html>', 's/1')
-  assert.match(withRail, /Планирование<\/a><button type="button" class="cs-rail-tab cf" data-cs-cf[^>]*>⇪ В Confluence<\/button><\/nav>/)
+  assert.match(withRail, /Планирование<\/a><button type="button" class="cs-rail-tab cf" data-cs-cf[^>]*>⇪ Отгрузить в прод<\/button><\/nav>/)
+  assert.match(withRail, /data-ship-tab="cf" aria-selected="true">Confluence<\/button><button type="button" role="tab" data-ship-tab="jira"[^>]*>JIRA</)
+  const js = /<script id="cs-cf-script">([\s\S]*?)<\/script>/.exec(withRail)[1]
+  assert.doesNotThrow(() => new Function(js), 'скрипт панели синтаксически цел')
+  assert.ok(js.includes('t.replace(/\\{\\{\\s*project\\s*\\}\\}/g'), 'регулярка подстановок не потеряла обратные косые в шаблоне')
   assert.match(withRail, /<aside class="cs-cf" id="csCf"/)
   assert.match(withRail, /var S="s%2F1"/, 'сессия в скрипте — закодирована')
   assert.ok(withRail.indexOf('id="cs-cf-script"') < withRail.indexOf('</body>'))
   const noRail = withConfluence('<body><h1>T</h1><div class="cs-download" id="customer-download-deep"><span>Скачать:</span><a>docx</a></div><p>x</p></body>', 's')
-  assert.match(noRail, /<a>docx<\/a><\/div><button type="button" class="cs-cf-btn" data-cs-cf>⇪ Отправить в Confluence<\/button><p>x<\/p>/)
+  assert.match(noRail, /<a>docx<\/a><\/div><button type="button" class="cs-cf-btn" data-cs-cf>⇪ Отгрузить в прод<\/button><p>x<\/p>/)
 })
