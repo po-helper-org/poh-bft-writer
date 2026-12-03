@@ -2,7 +2,8 @@
  * «Отгрузить в прод → JIRA» (ADR-0031): маршруты портала.
  *
  *  GET  customer-form.jiraShip?session=        — что настроено, проекты, документ Confluence, итог и ход
- *  POST customer-form.jiraShip {session, project} — старт workflow JiraShip («Соединить»)
+ *  POST customer-form.jiraShip {session, project, once?} — старт workflow JiraShip («Соединить»);
+ *       `once` — «Опубликовать в JIRA» во «Информации»: эпик уже есть — ссылка на него, второго нет
  *  GET  customer-form.jiraSettings             — настройки JIRA (администратору) + шаблон по умолчанию
  *  POST customer-form.jiraSettings {…}         — сохранить настройки целиком (администратору)
  *  POST customer-form.jiraProjects             — проекты, видные подключению (администратору; через Temporal)
@@ -13,6 +14,8 @@
  */
 import type { PublishFlow } from './confluence-publish-routes.js'
 import { readPublishState } from './confluence-publish.js'
+import { epicKeyOf, linkShippedEpic } from './info-publish.js'
+import { readJiraLink } from './request-links.js'
 import {
   defaultSettings, readShipState, resolveVars, updateShipState, validateSettings,
   type JiraProject, type JiraSettingsStore, type JiraShipState, type JiraStepSpec,
@@ -46,6 +49,8 @@ export interface JiraRouteDeps {
   who?(request: Request): string | undefined
   /** Ссылка на «Настройки → JIRA» (вход администратора). */
   settingsUrl: string
+  /** Базовый адрес JIRA для ссылки на эпик (JIRA_BASE_URL), если в ходе её нет. */
+  jiraBase?(): string | undefined
   /** Заведение началось — запись в хронику цикла. */
   started?(req: JiraShipRequest): Promise<void>
   now?(): string
@@ -106,19 +111,33 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
             progress: (await progressOf(state)) ?? null,
           })
         }
-        const body = (await request.json().catch(() => ({}))) as { session?: unknown; project?: unknown }
+        // Заводит эпик PO (он же администратор портала, ADR-0012); заказчик видит только ссылки.
+        if (!deps.isAdmin(request)) return json({ error: 'Заводить эпик в JIRA может PO или администратор портала.' }, 403)
+        const body = (await request.json().catch(() => ({}))) as { session?: unknown; project?: unknown; once?: unknown }
         const sessionId = typeof body.session === 'string' ? body.session : ''
+        const once = body.once === true
         const req = await deps.request(sessionId)
         if (!req) return json({ error: 'Заявка не найдена' }, 404)
+        if (once) {
+          const linked = await readJiraLink(req.dir)
+          if (linked) return json({ already: true, jira: linked })
+        }
         const settings = deps.store.read()
         const pub = await readPublishState(req.dir)
         const lack = missing(settings, !!(pub.url && pub.publishedAt))
         if (lack.length) return json({ error: `Заведение в JIRA не настроено: ${lack.join('; ')}.` }, 409)
-        const project = settings.projects.find((p) => p.key === String(body.project ?? '').trim().toUpperCase())
-        if (!project) return json({ error: 'Выберите проект из списка настроек.' }, 400)
         const state = await readShipState(req.dir)
+        // Без проекта во «Информации» — прошлый проект заявки или единственный в настройках.
+        const wanted = String(body.project ?? '').trim().toUpperCase() || (once ? (state.project?.key ?? (settings.projects.length === 1 ? settings.projects[0]!.key : '')) : '')
+        const project = settings.projects.find((p) => p.key === wanted)
+        if (!project) return json({ error: 'Выберите проект из списка настроек.' }, 400)
         const current = await progressOf(state)
         if (current && current.status === 'running') return json({ workflowId: state.workflowId, already: true })
+        if (once) {
+          // Эпик уже заведён (в т. ч. попыткой, упавшей на следующих шагах) — второй не заводим.
+          const epic = epicKeyOf(state, current)
+          if (epic) return json({ already: true, jira: await linkShippedEpic(req.dir, epic, state.links ?? (current as { links?: [] } | undefined)?.links, deps.jiraBase?.(), deps.who?.(request)) })
+        }
         const run = state.runs + 1
         const by = deps.who?.(request)
         const ship: JiraShipRequest = {

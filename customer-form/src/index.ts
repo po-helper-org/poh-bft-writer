@@ -52,6 +52,7 @@ import { withConfluence } from './confluence-publish-page.js'
 import { PinnedStore, registerConfluencePinned } from './confluence-pinned.js'
 import { JiraSettingsStore, updateShipState } from './jira-ship.js'
 import { registerJiraShip, type JiraShipRequest } from './jira-ship-routes.js'
+import { infoJiraLink, linkShippedEpic } from './info-publish.js'
 import { applyKeys, KeyStore } from './keys.js'
 import { checkGoogleKey, registerKeys } from './keys-routes.js'
 import { registeredEvent, sharedLifecycle } from './lifecycle.js'
@@ -71,7 +72,7 @@ import { formGonePage, formPage, previewPage, type DeepFormLayer } from './form-
 import { mirrorAll, mirrorRequest } from './workspace-mirror.js'
 import { approveFastRequest, portalHooks, releaseFastAsk } from './fast-approval.js'
 import { titleSession, useSessionTitles } from './session-title.js'
-import { jiraBase, parseJiraLink, readConfluenceLink, readJiraLink, requestBoardHash, writeJiraLink } from './request-links.js'
+import { jiraBase, parseJiraLink, readConfluenceLink, requestBoardHash, writeJiraLink } from './request-links.js'
 
 export const name = 'customer-form'
 
@@ -778,6 +779,8 @@ export function apply(ctx: HarnessContext): void {
       shippedAt: at, project: req.project, links: result.links,
       ...(result.vars.epicKey ? { epicKey: result.vars.epicKey } : {}), ...(result.vars.storyKey ? { storyKey: result.vars.storyKey } : {}),
     })
+    // Эпик — в «Ссылку на JIRA» карточки «Обращение» («Информация»), если PO не поставил свою.
+    if (result.vars.epicKey) await linkShippedEpic(fastFiles(FAST_ROOT, req.slug).dir, result.vars.epicKey, result.links, jiraBase(), req.by)
     const list = result.links.map((l) => (l.url ? `${esc(l.label)} <a href="${esc(l.url)}">${esc(l.key)}</a>` : `${esc(l.label)} ${esc(l.key)}`)).join(', ')
     const ticket = await backlog.find(req.sessionId).catch(() => undefined)
     if (ticket) await backlog.comment(ticket, `<p><strong>🚀 Отгружено в JIRA</strong>, проект ${esc(req.project.key)}: ${list || 'задачи заведены'}; история закрыта (портал${req.by ? `, ${esc(req.by)}` : ''})</p>`)
@@ -1486,7 +1489,7 @@ export function apply(ctx: HarnessContext): void {
     const jiraConnected = () => process.env.JIRA_MCP_TOKEN_SET === '1' || !!keyStore.values().JIRA_MCP_TOKEN
     scoped.effect(() => {
       const offs = registerJiraShip(register, {
-        store: jiraStore, flow: publishFlow, connected: jiraConnected, isAdmin,
+        store: jiraStore, flow: publishFlow, connected: jiraConnected, isAdmin, jiraBase: () => jiraBase(),
         who: (request) => whoIs(request, users, mode),
         settingsUrl: `${siblingHref(ADMIN_PAGE)}?to=settings&section=jira`,
         request: async (sessionId) => {
@@ -2005,7 +2008,7 @@ export function apply(ctx: HarnessContext): void {
             : fast ? { url: fastPagePath(sessionId), rev: fast.rev, approvedAt: fast.approvedAt ?? null, building: false } : null,
           bftDeep: deep ? { stage: deep.stage, startedAt: deep.startedAt, finishedAt: deep.finishedAt ?? null } : null,
           confluence: dir ? await readConfluenceLink(dir) : null,
-          jira: dir ? await readJiraLink(dir) : null,
+          jira: dir ? await infoJiraLink(dir, jiraBase()) : null,
           jiraBase: !!jiraBase(),
           manage,
           board: ticket && manage ? { hash: requestBoardHash(ticket.taskId) } : null,

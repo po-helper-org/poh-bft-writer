@@ -114,7 +114,7 @@ const call = (r, method, path, body) => r.fetch(new Request(`http://p/api/x${pat
 test('маршрут: не настроено — что не хватает и без старта; всё есть — старт с проектом, документом и шагами', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'jira-req-'))
   const store = new JiraSettingsStore(await mkdtemp(join(tmpdir(), 'jira-st-')))
-  let t = routes({ dir, store, connected: false })
+  let t = routes({ dir, store, connected: false, admin: true })
   registerJiraShip(t.register, t.deps)
   let ship = t.map.get('/api/customer-form.jiraShip')
   let got = await call(ship, 'GET', '?session=s1')
@@ -128,7 +128,7 @@ test('маршрут: не настроено — что не хватает и 
 
   store.write({ ...defaultSettings(), projects: [{ key: 'DEMO', name: 'Демо' }], vars: { ...DEFAULT_VARS, jiraBrowse: 'https://jira.example.test' } })
   await writeFile(join(dir, 'confluence-publish.json'), JSON.stringify({ runs: 1, url: 'https://wiki.example.test/p/1', title: '[БФТ] Поток', publishedAt: '2026-12-01T10:00:00Z' }))
-  t = routes({ dir, store, connected: true })
+  t = routes({ dir, store, connected: true, admin: true })
   registerJiraShip(t.register, t.deps)
   ship = t.map.get('/api/customer-form.jiraShip')
   got = await call(ship, 'GET', '?session=s1')
