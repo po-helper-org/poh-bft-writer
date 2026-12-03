@@ -1,0 +1,120 @@
+// «Информация»: ссылка на Confluence, «Ссылка на JIRA», «Заявка #N» → доска «Управление БФТ».
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { jiraBase, parseJiraLink, readConfluenceLink, readJiraLink, requestBoardHash, writeJiraLink } from '../lib-test/request-links.js'
+import { withConfluence } from '../lib-test/confluence-publish-page.js'
+
+const index = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')
+const client = readFileSync(new URL('../src/client/index.ts', import.meta.url), 'utf8')
+const panels = readFileSync(new URL('../src/client/panels.tsx', import.meta.url), 'utf8')
+const boardModel = readFileSync(new URL('../../bft-manager/src/model.ts', import.meta.url), 'utf8')
+
+const BASE = 'https://jira.example.org'
+
+test('Confluence: запись отправки — адрес, название, когда', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'info-cf-'))
+  assert.equal(await readConfluenceLink(dir), null, 'не публиковали')
+  await writeFile(join(dir, 'confluence-publish.json'), JSON.stringify({ runs: 1, workflowId: 'bft-12-confluence-1' }))
+  assert.equal(await readConfluenceLink(dir), null, 'отправка начата, страницы ещё нет')
+  await writeFile(join(dir, 'confluence-publish.json'), JSON.stringify({ runs: 1, url: 'https://wiki.example.org/pages/viewpage.action?pageId=42', title: '[БФТ] Пример', publishedAt: '2026-12-01T13:43:00.000Z' }))
+  assert.deepEqual(await readConfluenceLink(dir), { url: 'https://wiki.example.org/pages/viewpage.action?pageId=42', title: '[БФТ] Пример', publishedAt: '2026-12-01T13:43:00.000Z' })
+})
+
+test('Confluence: запись агента (MCP) — без названия', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'info-cf-'))
+  await writeFile(join(dir, 'confluence.json'), JSON.stringify({ url: 'https://wiki.example.org/x', at: '2026-12-02T10:00:00.000Z', by: 'agent' }))
+  assert.deepEqual(await readConfluenceLink(dir), { url: 'https://wiki.example.org/x', title: null, publishedAt: '2026-12-02T10:00:00.000Z' })
+  await writeFile(join(dir, 'confluence.json'), JSON.stringify({ url: 'javascript:alert(1)' }))
+  assert.equal(await readConfluenceLink(dir), null, 'не http(s) — не ссылка')
+})
+
+test('Jira: базовый адрес — только из окружения', () => {
+  assert.equal(jiraBase({}), undefined)
+  assert.equal(jiraBase({ JIRA_BASE_URL: 'https://jira.example.org/' }), BASE)
+  assert.equal(jiraBase({ JIRA_BASE_URL: 'jira.example.org' }), undefined)
+})
+
+test('Jira: ссылка …/browse/KEY-123 и ключ', () => {
+  assert.deepEqual(parseJiraLink(`${BASE}/browse/ABC-123`, BASE), { url: `${BASE}/browse/ABC-123`, key: 'ABC-123' })
+  assert.deepEqual(parseJiraLink(`  ${BASE}/browse/abc-7?focusedId=1#c  `, BASE), { url: `${BASE}/browse/ABC-7`, key: 'ABC-7' })
+  assert.deepEqual(parseJiraLink('abc-42', BASE), { url: `${BASE}/browse/ABC-42`, key: 'ABC-42' })
+  assert.deepEqual(parseJiraLink(`${BASE}/jira/browse/X1-5`), { url: `${BASE}/jira/browse/X1-5`, key: 'X1-5' }, 'без базового адреса — любая Jira')
+  assert.deepEqual(parseJiraLink('https://jira.example.org/jira/browse/X1-5', 'https://jira.example.org/jira'), { url: 'https://jira.example.org/jira/browse/X1-5', key: 'X1-5' })
+})
+
+test('Jira: не адрес Jira — ошибка текстом', () => {
+  for (const [input, base] of [
+    ['', BASE],
+    ['ABC-1', undefined],
+    ['просто текст', BASE],
+    ['https://wiki.example.org/pages/viewpage.action?pageId=1', BASE],
+    ['https://other.example.org/browse/ABC-1', BASE],
+    ['ftp://jira.example.org/browse/ABC-1', undefined],
+    ['https://u:p@jira.example.org/browse/ABC-1', undefined],
+    [`${BASE}/browse/ABC`, BASE],
+  ]) {
+    const got = parseJiraLink(input, base)
+    assert.ok('error' in got, `${input} → ошибка`)
+  }
+})
+
+test('Jira: хранится в папке заявки, «убрать» — пусто', async () => {
+  const dir = join(await mkdtemp(join(tmpdir(), 'info-jira-')), 'bft-12')
+  assert.equal(await readJiraLink(dir), null)
+  await writeJiraLink(dir, { url: `${BASE}/browse/ABC-1`, key: 'ABC-1', setAt: '2026-12-03T09:00:00.000Z', by: 'po' })
+  assert.deepEqual(await readJiraLink(dir), { url: `${BASE}/browse/ABC-1`, key: 'ABC-1', setAt: '2026-12-03T09:00:00.000Z', by: 'po' })
+  assert.ok(JSON.parse(await readFile(join(dir, 'jira-link.json'), 'utf8')).key)
+  await writeJiraLink(dir, null)
+  assert.equal(await readJiraLink(dir), null)
+})
+
+test('доска: адрес карточки заявки разбирает parseRoute bft-manager', () => {
+  assert.equal(requestBoardHash(12), '#bft/requests/12')
+  const re = /export function parseRoute[\s\S]*?const m = (\/.+\/)\.exec\(hash\)/.exec(boardModel)
+  assert.ok(re, 'parseRoute в bft-manager/src/model.ts')
+  const parse = new Function(`return ${re[1]}`)()
+  const m = parse.exec(requestBoardHash(12))
+  assert.ok(m)
+  assert.equal(m[1], 'requests')
+  assert.equal(m[2], '12')
+})
+
+test('sessionInfo: Confluence, Jira, доска — доска и правка только PO', () => {
+  const route = index.slice(index.indexOf("path: '/api/customer-form.sessionInfo'"), index.indexOf("'customer-form: /api/customer-form.sessionInfo'"))
+  assert.match(route, /const manage = isAdmin\(request\)/)
+  assert.match(route, /confluence: dir \? await readConfluenceLink\(dir\)/)
+  assert.match(route, /jira: dir \? await readJiraLink\(dir\)/)
+  assert.match(route, /board: ticket && manage \? \{ hash: requestBoardHash\(ticket\.taskId\) \}/)
+  const save = index.slice(index.indexOf("path: '/api/customer-form.jiraLink'"), index.indexOf("'customer-form: /api/customer-form.jiraLink'"))
+  assert.match(save, /if \(!isAdmin\(request\)\) return fail/, 'ставит только PO/администратор')
+  assert.match(save, /parseJiraLink\(input, jiraBase\(\)\)/)
+})
+
+test('InfoView: «Заявка #N» ведёт на доску в том же окне, заказчику — номер', () => {
+  assert.match(panels, /info\.board\s*\? <a href=\{location\.pathname \+ location\.search \+ info\.board\.hash\} data-board-link onClick=\{\(e\) => \{ e\.preventDefault\(\); openBoard\(info\.board!\.hash\) \}\}/)
+  assert.match(panels, /export function openBoard\(hash: string\): void \{\s*if \(location\.hash !== hash\) location\.hash = hash/)
+  assert.doesNotMatch(panels, /data-board-link[^>]*target=/, 'не новое окно')
+})
+
+test('InfoView: Confluence — ссылка или «Не опубликован» с окном отправки', () => {
+  assert.match(panels, /data-confluence-link>открыть</)
+  assert.match(panels, /Не опубликован/)
+  assert.match(panels, /data-confluence-send onClick=\{\(\) => openConfluence\(sessionId\)\}/)
+  assert.match(client, /bumpBft\(sessionId, 'confluence'\)/)
+  assert.match(client, /bftWatch\.openConfluence = openConfluence/)
+  assert.match(client, /bftWatch\.saveJira = saveJira/)
+  assert.match(panels, /bftConfluence\.get\(sessionId\) === version \? '#confluence' : ''/)
+  // Страница полного БФТ с #confluence сама открывает окно.
+  const page = withConfluence('<html><body><h1>БФТ</h1></body></html>', 's1')
+  assert.match(page, /var want=location\.hash==="#confluence"/)
+  assert.match(page, /if\(want\)\{ open\(\); load\(\); \}/)
+})
+
+test('InfoTab по-прежнему передаёт новые действия', () => {
+  assert.match(panels, /const \{ loadInfo, openAcceptance, openBft, openConfluence, saveJira \} = bftWatch/)
+  assert.match(client, /inject: \(sessionId: string\) => \(\{ sessionId, loadInfo, openAcceptance, openBft, openConfluence, saveJira \}\)/)
+})
