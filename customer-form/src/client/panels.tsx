@@ -122,6 +122,8 @@ export const bftWatch: {
   openAcceptance?: (sessionId: string) => void
   openConfluence?: (sessionId: string) => void
   saveJira?: (sessionId: string, url: string) => Promise<JiraSave>
+  loadStatuses?: (taskId: number) => Promise<TicketStatuses | undefined>
+  moveStatus?: (kind: 'requests' | 'bft', taskId: number, status: string) => Promise<StatusMove>
 } = {}
 
 /**
@@ -206,6 +208,9 @@ export interface SessionInfo {
 
 export type JiraSave = { ok: true; jira: SessionInfo['jira'] } | { ok: false; error: string }
 
+export { statusesOf, type StatusMove, type TicketStatuses } from './statuses.js'
+import type { StatusMove, TicketStatuses } from './statuses.js'
+
 interface InfoProps {
   sessionId: string
   loadInfo(sessionId: string): Promise<SessionInfo | undefined>
@@ -214,6 +219,8 @@ interface InfoProps {
   /** Документ БФТ в панели с открытым окном «Отправить в Confluence». */
   openConfluence?(sessionId: string): void
   saveJira?(sessionId: string, url: string): Promise<JiraSave>
+  loadStatuses?(taskId: number): Promise<TicketStatuses | undefined>
+  moveStatus?(kind: 'requests' | 'bft', taskId: number, status: string): Promise<StatusMove>
 }
 
 const muted = { opacity: 0.65, fontSize: 13 }
@@ -280,9 +287,65 @@ function JiraField({ sessionId, info, saveJira, onSaved }: { sessionId: string; 
     </div>
   )
 }
+/**
+ * Статусы в карточке «Обращение» (только PO): запрос и его БФТ — теми же колонками и тем же
+ * bft-manager.move, что на доске. «Ожидает PO» требует ответственного — тогда подсказка открыть доску.
+ */
+function StatusField({ taskId, board, loadStatuses, moveStatus }: { taskId: number; board?: { hash: string } | null; loadStatuses: NonNullable<InfoProps['loadStatuses']>; moveStatus: NonNullable<InfoProps['moveStatus']> }): ReactElement | null {
+  const [st, setSt] = useState<TicketStatuses | undefined | null>(null)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [done, setDone] = useState('')
+  const reload = () => loadStatuses(taskId).then((v) => setSt(v)).catch(() => setSt(undefined))
+  useEffect(() => { void reload() }, [taskId]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (st === null) return <div style={{ ...muted, marginTop: 10 }}>Статус: загружаю…</div>
+  if (!st) return <div style={{ ...muted, marginTop: 10 }}>Статус: заявки нет на доске «Управление БФТ».</div>
+  const change = (kind: 'requests' | 'bft', id: number, status: string) => {
+    setBusy(kind); setError(''); setDone('')
+    void moveStatus(kind, id, status).then((res) => {
+      setBusy('')
+      if (!res.ok) { setError(res.error); return }
+      setDone(kind === 'bft' ? `БФТ → «${status}»` : `Запрос → «${status}»`)
+      void reload()
+    }, (e: unknown) => { setBusy(''); setError(e instanceof Error ? e.message : String(e)) })
+  }
+  const select = (kind: 'requests' | 'bft', id: number, value: string, options: string[], label: string) => (
+    <select
+      data-status={kind}
+      aria-label={label}
+      value={value}
+      disabled={!!busy}
+      onChange={(e) => change(kind, id, e.target.value)}
+      style={{ font: 'inherit', fontSize: 14, padding: '3px 8px', borderRadius: 8, border: '1px solid rgba(127,127,127,.4)', background: 'transparent', color: 'inherit', maxWidth: '100%' }}
+    >
+      {(options.includes(value) ? options : [value, ...options]).map((o) => <option key={o} value={o}>{o}</option>)}
+    </select>
+  )
+  return (
+    <div style={{ marginTop: 10 }} data-status-field>
+      <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '6px 12px', alignItems: 'center' }}>
+        <span style={muted}>Статус запроса</span>
+        <span>{select('requests', st.request.id, st.request.status, st.request.options, 'Статус запроса')}</span>
+        <span style={muted}>Статус БФТ</span>
+        <span>{st.bft
+          ? <>{select('bft', st.bft.id, st.bft.status, st.bft.options, 'Статус БФТ')}<span style={{ ...muted, marginLeft: 8 }}>#{st.bft.id}</span></>
+          : <span style={muted}>проработки БФТ ещё нет — появится при «Ожидает PO»</span>}</span>
+      </div>
+      {busy ? <div style={{ ...muted, marginTop: 4 }}>Меняю статус…</div> : null}
+      {done && !busy && !error ? <div style={{ ...muted, marginTop: 4 }} role="status">{done}</div> : null}
+      {error
+        ? <div role="alert" style={{ ...muted, opacity: 1, color: '#d33', marginTop: 4 }}>
+            {error}
+            {board ? <> <a href={location.pathname + location.search + board.hash} onClick={(e) => { e.preventDefault(); openBoard(board.hash) }} style={{ color: 'inherit', fontWeight: 600 }}>Открыть на доске</a></> : null}
+          </div>
+        : null}
+    </div>
+  )
+}
+
 const card = { border: '1px solid rgba(127,127,127,.28)', borderRadius: 12, padding: '12px 14px', margin: '0 0 14px' }
 
-export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openConfluence, saveJira }: InfoProps): ReactElement {
+export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openConfluence, saveJira, loadStatuses, moveStatus }: InfoProps): ReactElement {
   const [info, setInfo] = useState<SessionInfo | undefined>()
   useEffect(() => {
     let alive = true
@@ -307,6 +370,9 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
                     : <span style={{ fontWeight: 600 }}>Заявка #{info.ticket.taskId}</span>}
                 {info.board ? <span style={{ ...muted, marginLeft: 8 }}>на доске «Управление БФТ»</span> : info.ticket.url ? <span style={{ ...muted, marginLeft: 8 }}>{info.ticket.url}</span> : null}
               </div>
+              {info.manage && loadStatuses && moveStatus
+                ? <StatusField taskId={info.ticket.taskId} board={info.board} loadStatuses={loadStatuses} moveStatus={moveStatus} />
+                : null}
               <JiraField sessionId={sessionId} info={info} saveJira={saveJira} onSaved={(jira) => setInfo((cur) => (cur ? { ...cur, jira } : cur))} />
             </>
           : <div style={{ marginTop: 4 }}>{info ? 'Заявка появится после первого сообщения.' : 'Загружаю…'}</div>}
@@ -383,9 +449,9 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
 /** «Информация» вкладкой правой панели: сессия — чата на экране, загрузчик — от клиента. */
 export function InfoTab(): ReactElement {
   const sessionId = useScreenSession()
-  const { loadInfo, openAcceptance, openBft, openConfluence, saveJira } = bftWatch
+  const { loadInfo, openAcceptance, openBft, openConfluence, saveJira, loadStatuses, moveStatus } = bftWatch
   if (!sessionId || !loadInfo || !openAcceptance || !openBft) {
     return <div style={{ padding: '20px 24px', opacity: 0.7 }} data-customer-info="">Откройте чат заявки — здесь появятся заявка, сценарий приёмки и документы БФТ.</div>
   }
-  return <InfoView sessionId={sessionId} loadInfo={loadInfo} openAcceptance={openAcceptance} openBft={openBft} openConfluence={openConfluence} saveJira={saveJira} />
+  return <InfoView sessionId={sessionId} loadInfo={loadInfo} openAcceptance={openAcceptance} openBft={openBft} openConfluence={openConfluence} saveJira={saveJira} loadStatuses={loadStatuses} moveStatus={moveStatus} />
 }
