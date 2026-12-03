@@ -50,6 +50,8 @@ import type { PublishRequest } from './confluence-publish.js'
 import { PublishFlow, registerConfluencePublish } from './confluence-publish-routes.js'
 import { withConfluence } from './confluence-publish-page.js'
 import { PinnedStore, registerConfluencePinned } from './confluence-pinned.js'
+import { JiraSettingsStore, updateShipState } from './jira-ship.js'
+import { registerJiraShip, type JiraShipRequest } from './jira-ship-routes.js'
 import { applyKeys, KeyStore } from './keys.js'
 import { checkGoogleKey, registerKeys } from './keys-routes.js'
 import { registeredEvent, sharedLifecycle } from './lifecycle.js'
@@ -764,8 +766,25 @@ export function apply(ctx: HarnessContext): void {
     if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: at },
       { eventId: `confluence:published:${req.run}`, at, actor: { kind: 'system' }, kind: 'note', summary: `БФТ опубликован в Confluence: ${page.url}`, data: { url: page.url, run: req.run } })
   }
+  /**
+   * «Отгрузить в прод → JIRA» (ADR-0031): эпик и историю заводит исполнитель публикации (шлюз записи
+   * JIRA — в сети хоста); портал — итог: комментарий в задачу, хроника цикла и состояние заявки.
+   */
+  const jiraAnnounce = async (req: JiraShipRequest, result: { vars: Record<string, string>; links: Array<{ key: string; url: string; label: string }> }): Promise<void> => {
+    const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
+    const at = new Date().toISOString()
+    await updateShipState(fastFiles(FAST_ROOT, req.slug).dir, {
+      shippedAt: at, project: req.project, links: result.links,
+      ...(result.vars.epicKey ? { epicKey: result.vars.epicKey } : {}), ...(result.vars.storyKey ? { storyKey: result.vars.storyKey } : {}),
+    })
+    const list = result.links.map((l) => (l.url ? `${esc(l.label)} <a href="${esc(l.url)}">${esc(l.key)}</a>` : `${esc(l.label)} ${esc(l.key)}`)).join(', ')
+    const ticket = await backlog.find(req.sessionId).catch(() => undefined)
+    if (ticket) await backlog.comment(ticket, `<p><strong>🚀 Отгружено в JIRA</strong>, проект ${esc(req.project.key)}: ${list || 'задачи заведены'}; история закрыта (портал${req.by ? `, ${esc(req.by)}` : ''})</p>`)
+    if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: at },
+      { eventId: `jira:shipped:${req.run}`, at, actor: { kind: 'system' }, kind: 'note', summary: `Заведено в JIRA (${req.project.key}): ${result.links.map((l) => `${l.label} ${l.key}`).join(', ')}`, data: { project: req.project.key, run: req.run, links: result.links } })
+  }
   if (lifecycle.enabled) {
-    const stopWorker = startPortalWorker({ rebuildFromAnswers, buildDeep: buildDeepActivity, moveTicket, ...{ confluenceAnnounce } })
+    const stopWorker = startPortalWorker({ rebuildFromAnswers, buildDeep: buildDeepActivity, moveTicket, ...{ confluenceAnnounce, jiraAnnounce } })
     ctx.effect(() => () => void stopWorker(), 'customer-form: активности жизненного цикла (bft-portal)')
   }
 
@@ -1437,7 +1456,8 @@ export function apply(ctx: HarnessContext): void {
         root: FAST_ROOT,
         pinned: () => pinnedStore.read().pages,
         confluence: () => materials.confluence,
-        configured: () => !!(process.env.CONFLUENCE_PUBLISH_URL ?? '').trim(),
+        // Настроено — адрес и ключ записи (ключ — у исполнителя: порталу признак или «Ключи и доступы»).
+        configured: () => !!(process.env.CONFLUENCE_PUBLISH_URL ?? '').trim() && (process.env.CONFLUENCE_PUBLISH_TOKEN_SET === '1' || !!keyStore.values().CONFLUENCE_PUBLISH_TOKEN),
         flow: publishFlow,
         who: (request) => whoIs(request, users, mode),
         request: async (sessionId) => {
@@ -1460,6 +1480,33 @@ export function apply(ctx: HarnessContext): void {
       })
       return () => offs.forEach((off) => off())
     }, 'customer-form: отправка в Confluence')
+    // «Отгрузить в прод → JIRA» (ADR-0031): эпик, связь с Confluence, история, закрытие — через Temporal.
+    const jiraStore = new JiraSettingsStore()
+    const jiraConnected = () => process.env.JIRA_MCP_TOKEN_SET === '1' || !!keyStore.values().JIRA_MCP_TOKEN
+    scoped.effect(() => {
+      const offs = registerJiraShip(register, {
+        store: jiraStore, flow: publishFlow, connected: jiraConnected, isAdmin,
+        who: (request) => whoIs(request, users, mode),
+        settingsUrl: `${siblingHref(ADMIN_PAGE)}?to=settings&section=jira`,
+        request: async (sessionId) => {
+          const ticket = sessionId ? await backlog.find(sessionId).catch(() => undefined) : undefined
+          if (!ticket) return undefined
+          const slug = fastSlug(ticket.taskId)
+          const files = fastFiles(FAST_ROOT, slug)
+          const deep = deepFiles(files, slug)
+          const ready = (await readDeepState(deep))?.stage === 'ready'
+          const md = await readFile(deep.md, 'utf8').catch(() => '')
+          const title = /^# (.+)$/m.exec(md.replace(/^---\n[\s\S]*?\n---\n/, ''))?.[1]?.trim() ?? `Заявка #${ticket.taskId}`
+          return { taskId: ticket.taskId, slug, dir: files.dir, ready, title }
+        },
+        started: async (req) => {
+          const at = new Date().toISOString()
+          if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: at },
+            { eventId: `jira:started:${req.run}`, at, actor: { kind: 'po', ...(req.by ? { name: req.by } : {}) }, kind: 'note', summary: `Заведение в JIRA, проект ${req.project.key} (Temporal: bft-${req.taskId}-jira-${req.run})` })
+        },
+      })
+      return () => offs.forEach((off) => off())
+    }, 'customer-form: отгрузка в JIRA')
     // «Настройки → Confluence»: рекомендуемые страницы-родители — первыми в окне отправки.
     scoped.effect(() => {
       const offs = registerConfluencePinned(register, { store: pinnedStore, isAdmin, who: (request) => whoIs(request, users, mode), confluence: () => materials.confluence })
@@ -1474,10 +1521,12 @@ export function apply(ctx: HarnessContext): void {
           ...(portalModels.agent?.key ? { BFT_REVIEW_AGENT_KEY: '«Настройки → Портал»' } : {}),
           // Ключ записи из окружения сервера есть только у исполнителя публикации; порталу — признак.
           ...(process.env.CONFLUENCE_PUBLISH_TOKEN_SET === '1' ? { CONFLUENCE_PUBLISH_TOKEN: 'окружении сервера (harness/.env) — только у исполнителя публикации' } : {}),
+          ...(process.env.JIRA_MCP_TOKEN_SET === '1' ? { JIRA_MCP_TOKEN: 'окружении сервера (harness/.env) — только у исполнителя публикации' } : {}),
         }),
         who: (request) => whoIs(request, users, mode),
         checks: {
           'confluence-write': () => publishFlow.check(),
+          'jira-mcp': () => publishFlow.jiraCheck(),
           'data-sources': async () => {
             const sources = dataSources
             if (!sources) return { ok: false, text: 'плагин источников данных не подключён' }

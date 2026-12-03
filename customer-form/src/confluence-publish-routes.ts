@@ -84,12 +84,38 @@ export class PublishFlow {
     })
   }
 
+  /** «Отгрузить в прод → JIRA» (ADR-0031): старт JiraShip. */
+  async startJira(req: { taskId: number; run: number }): Promise<string> {
+    const client = await this.connect()
+    const workflowId = `bft-${req.taskId}-jira-${req.run}`
+    await client.workflow.start('JiraShip', { workflowId, taskQueue: PUBLISH_TASK_QUEUE, args: [req], workflowIdReusePolicy: 'REJECT_DUPLICATE' })
+    return workflowId
+  }
+
+  /** Проекты, видные подключению JIRA MCP (у исполнителя публикации). */
+  async jiraProjects(): Promise<Array<{ key: string; name: string }>> {
+    const client = await this.connect()
+    return client.workflow.execute<() => Promise<Array<{ key: string; name: string }>>>('JiraProjects', {
+      workflowId: `jira-projects-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      taskQueue: PUBLISH_TASK_QUEUE, args: [], workflowExecutionTimeout: '45 seconds',
+    })
+  }
+
+  /** Проверка подключения к JIRA MCP для «Ключи и доступы». */
+  async jiraCheck(): Promise<{ ok: boolean; text: string }> {
+    const client = await this.connect()
+    return client.workflow.execute<() => Promise<{ ok: boolean; text: string }>>('JiraCheck', {
+      workflowId: `jira-check-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      taskQueue: PUBLISH_TASK_QUEUE, args: [], workflowExecutionTimeout: '45 seconds',
+    })
+  }
+
   /** Ход: query `progress`; workflow ещё не начал шаг или воркер bft-flow недоступен — по describe. */
-  async progress(workflowId: string): Promise<PublishProgress | { status: 'running' | 'failed' | 'done'; error?: string } | undefined> {
+  async progress<P = PublishProgress>(workflowId: string): Promise<P | { status: 'running' | 'failed' | 'done'; error?: string } | undefined> {
     const client = await this.connect()
     const handle = client.workflow.getHandle(workflowId)
     try {
-      return await handle.query<PublishProgress>('progress')
+      return await handle.query<P>('progress')
     } catch (e) {
       const desc = await handle.describe().catch(() => undefined)
       if (!desc) return undefined
