@@ -16,6 +16,8 @@
  */
 import { useEffect, useState, type ReactElement, useSyncExternalStore } from 'react'
 import { portalHref } from './url.js'
+import { FormCard } from './info-form.js'
+import { ConfluencePublish, JiraPublish } from './info-publish.js'
 
 export const ACCEPTANCE_TAB = 'customer-form/acceptance'
 export const ACCEPTANCE_PREFIX = 'dsh-resource://customer-acceptance/'
@@ -230,7 +232,7 @@ export function openBoard(hash: string): void {
 }
 
 /** «Ссылка на JIRA» в карточке «Обращение»: показать ключ, PO — поставить или поменять. */
-function JiraField({ sessionId, info, saveJira, onSaved }: { sessionId: string; info: SessionInfo; saveJira?: InfoProps['saveJira']; onSaved(jira: SessionInfo['jira']): void }): ReactElement {
+function JiraField({ sessionId, info, saveJira, onSaved, reload }: { sessionId: string; info: SessionInfo; saveJira?: InfoProps['saveJira']; onSaved(jira: SessionInfo['jira']): void; reload(): void }): ReactElement {
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState('')
   const [error, setError] = useState('')
@@ -267,7 +269,7 @@ function JiraField({ sessionId, info, saveJira, onSaved }: { sessionId: string; 
       <div style={muted}>Ссылка на JIRA</div>
       {jira && !editing
         ? <div style={{ marginTop: 2 }}>
-            <a href={jira.url} target="_blank" rel="noreferrer" style={linkStyle} data-jira-key>{jira.key}</a>
+            {jira.url ? <a href={jira.url} target="_blank" rel="noreferrer" style={linkStyle} data-jira-key>{jira.key}</a> : <b data-jira-key>{jira.key}</b>}
             {canEdit
               ? <>
                   <button type="button" onClick={() => { setValue(jira.url); setEditing(true) }} style={button}>Изменить</button>
@@ -275,7 +277,7 @@ function JiraField({ sessionId, info, saveJira, onSaved }: { sessionId: string; 
                 </>
               : null}
           </div>
-        : canEdit ? form : <div style={{ marginTop: 2 }}>не указана</div>}
+        : canEdit ? <>{form}<JiraPublish sessionId={sessionId} info={info} onLinked={reload} /></> : <div style={{ marginTop: 2 }}>не указана</div>}
       {error ? <div role="alert" style={{ ...muted, opacity: 1, color: '#d33', marginTop: 4 }}>{error}</div> : null}
     </div>
   )
@@ -284,6 +286,7 @@ const card = { border: '1px solid rgba(127,127,127,.28)', borderRadius: 12, padd
 
 export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openConfluence, saveJira }: InfoProps): ReactElement {
   const [info, setInfo] = useState<SessionInfo | undefined>()
+  const reload = () => { void loadInfo(sessionId).then((value) => { if (value) setInfo(value) }).catch(() => undefined) }
   useEffect(() => {
     let alive = true
     const tick = () => { void loadInfo(sessionId).then((value) => { if (alive && value) setInfo(value) }).catch(() => undefined) }
@@ -307,7 +310,7 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
                     : <span style={{ fontWeight: 600 }}>Заявка #{info.ticket.taskId}</span>}
                 {info.board ? <span style={{ ...muted, marginLeft: 8 }}>на доске «Управление БФТ»</span> : info.ticket.url ? <span style={{ ...muted, marginLeft: 8 }}>{info.ticket.url}</span> : null}
               </div>
-              <JiraField sessionId={sessionId} info={info} saveJira={saveJira} onSaved={(jira) => setInfo((cur) => (cur ? { ...cur, jira } : cur))} />
+              <JiraField sessionId={sessionId} info={info} saveJira={saveJira} onSaved={(jira) => setInfo((cur) => (cur ? { ...cur, jira } : cur))} reload={reload} />
             </>
           : <div style={{ marginTop: 4 }}>{info ? 'Заявка появится после первого сообщения.' : 'Загружаю…'}</div>}
       </div>
@@ -356,10 +359,7 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
             </div>
           : <div style={{ marginTop: 4 }}>
               Не опубликован
-              {info?.bftDeep?.stage === 'ready' && openConfluence
-                ? <button type="button" data-confluence-send onClick={() => openConfluence(sessionId)} style={button}>Отправить в Confluence</button>
-                : null}
-              {info && info.bftDeep?.stage !== 'ready' ? <div style={muted}>Отправить можно, когда соберётся полный БФТ.</div> : null}
+              {info ? <ConfluencePublish sessionId={sessionId} info={info} openConfluence={openConfluence} /> : null}
             </div>}
       </div>
       <div style={card}>
@@ -376,6 +376,7 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
           : <div style={{ marginTop: 4 }}>Файлов и ссылок пока нет.</div>}
         {info?.ticket && info.files.length ? <div style={{ ...muted, marginTop: 8 }}>Исходные файлы и расшифровки лежат в заявке — по ссылке выше.</div> : null}
       </div>
+      <FormCard sessionId={sessionId} form={info?.form} loaded={!!info} openBft={openBft} />
     </div>
   )
 }

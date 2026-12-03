@@ -292,7 +292,8 @@ function connect(){
     .catch(function(e){ if(b) b.disabled=false; var err=el("div","cs-cf-err",e.message); err.id="csJiraErr"; body.insertBefore(err, body.firstChild); });
 }
 // Отправка или заведение идёт (или только что прошло) — панель открыта сразу: после перезагрузки ход виден.
-// «#confluence» в адресе — кнопка «Отправить в Confluence» во вкладке «Информация»: окно открыто сразу.
+// «#confluence» в адресе — кнопка «Опубликовать в Confluence» во вкладке «Информация»: окно открыто
+// сразу, раздел «Confluence» (тот же выбор родителя, тот же ход и та же отправка, что по кнопке здесь).
 var want=location.hash==="#confluence";
 get("customer-form.confluenceProgress?session="+S).then(function(r){ last=r; var st=r.progress&&r.progress.status;
   if(st==="running"){ open(); label("◌ Отгрузка…"); show("cf"); } else { if(r.published) label("✓ Отгрузить в прод"); if(want){ open(); show("cf"); } } })
