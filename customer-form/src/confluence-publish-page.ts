@@ -59,6 +59,34 @@ const STYLE = `<style id="cs-cf-style">
 @media print{ .cs-cf, .cs-cf-btn{ display:none !important; } }
 </style>`
 
+/**
+ * Разбор ответа портала в браузере — строкой JS, чтобы её же гонять в тестах (`new Function`).
+ * Не-JSON вместо данных (502 nginx во время выкладки, страница входа после истёкшей сессии,
+ * 404) — не сырой `Unexpected token '<'`, а понятная ошибка: `status` — код HTTP (0 — нет связи),
+ * `transient` — временная, опрос можно продолжать.
+ */
+export const READ_JSON_JS = `function cfHttpError(status, redirected){
+  var m, t=false;
+  if(status===401||status===403||redirected||(status>=200&&status<400)) m="Сессия истекла — обновите страницу и войдите снова.";
+  else if(status===502||status===503||status===504){ m="Портал перезапускается или временно недоступен (HTTP "+status+"). Повторите через минуту."; t=true; }
+  else if(status===404) m="Портал не нашёл адрес (HTTP 404) — обновите страницу.";
+  else m="Портал ответил не данными, а страницей (HTTP "+status+"). Обновите страницу и повторите.";
+  var e=new Error(m); e.status=status; e.transient=t; return e;
+}
+function cfNetError(e){ if(e&&typeof e.status==="number") return e; var x=new Error("Нет связи с порталом — проверьте сеть и повторите через минуту."); x.status=0; x.transient=true; return x; }
+function cfReadJson(r){
+  var ct=((r.headers&&r.headers.get("content-type"))||"").toLowerCase();
+  if(ct.indexOf("json")<0) return r.text().catch(function(){ return ""; }).then(function(){ throw cfHttpError(r.status, r.redirected); });
+  return r.json().then(function(j){
+    if(!r.ok){ var e=new Error((j&&j.error)||("Ошибка портала (HTTP "+r.status+")")); e.status=r.status; e.transient=false; throw e; }
+    return j;
+  }, function(){ throw cfHttpError(r.status, r.redirected); });
+}
+function cfFetch(path, init){ return fetch(path, init).catch(function(e){ throw cfNetError(e); }).then(cfReadJson); }`
+
+/** Сколько опросов подряд (по 2 с) переживаем без связи — перезапуск портала занимает ~30–60 с. */
+const POLL_LOST_LIMIT = 45
+
 function drawer(sessionId: string): string {
   const s = JSON.stringify(encodeURIComponent(sessionId))
   return `<aside class="cs-cf" id="csCf" aria-label="Отгрузить в прод" aria-hidden="true">
@@ -68,10 +96,11 @@ function drawer(sessionId: string): string {
 <div class="cs-cf-foot" id="csCfFoot"></div>
 </aside>
 <script id="cs-cf-script">(function(){
+${READ_JSON_JS}
 var S=${s}, box=document.getElementById("csCf"), body=document.getElementById("csCfBody"), foot=document.getElementById("csCfFoot");
-var chosen=null, data=null, poll=null, timer=null, last=null, mode="cf", info=null, project=null, jlast=null;
+var chosen=null, data=null, poll=null, timer=null, last=null, attempt=null, mode="cf", info=null, project=null, jlast=null;
 function el(tag, cls, text){ var e=document.createElement(tag); if(cls) e.className=cls; if(text!=null) e.textContent=text; return e; }
-function get(path){ return fetch(path, {headers:{accept:"application/json"}, credentials:"same-origin"}).then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error||("ошибка "+r.status)); return j; }); }); }
+function get(path){ return cfFetch(path, {headers:{accept:"application/json"}, credentials:"same-origin"}); }
 function open(){ box.classList.add("open"); box.setAttribute("aria-hidden","false"); }
 function close(){ box.classList.remove("open"); box.setAttribute("aria-hidden","true"); }
 document.getElementById("csCfX").addEventListener("click", close);
@@ -138,7 +167,7 @@ var ICON={pending:"○", running:"◌", done:"✓", failed:"✕"};
 function renderProgress(r){
   body.textContent=""; foot.textContent="";
   var p=r.progress||{status:"running"};
-  body.appendChild(el("p","cs-cf-note", r.parent?("Подстраница «"+r.parent.title+"»"):"Отправка"));
+  var par=r.parent||p.parent; body.appendChild(el("p","cs-cf-note", par?("Подстраница «"+par.title+"»"):"Отправка"));
   var steps=p.steps||[{key:"start",label:"Отправка запущена — ждём исполнителя",status:"running"}];
   var ul=el("ol","cs-cf-steps"); ul.id="csCfSteps";
   steps.forEach(function(s){ var li=el("li","cs-cf-step "+s.status); li.dataset.step=s.key; li.appendChild(el("i",null,ICON[s.status]||"○")); var t=el("div"); t.appendChild(el("span",null,s.label)); if(s.detail) t.appendChild(el("small",null,s.detail)); li.appendChild(t); ul.appendChild(li); });
@@ -152,14 +181,26 @@ function renderProgress(r){
   } else if(p.status==="failed" || p.status==="unknown"){
     var err=el("div","cs-cf-err", p.error||"Отправка не удалась."); err.id="csCfErr"; body.appendChild(err);
     var retry=el("button","cs-cf-main","Повторить"); retry.type="button"; retry.id="csCfRetry";
-    retry.addEventListener("click", function(){ chosen=r.parent; send(); }); foot.appendChild(retry);
+    // «unknown» — портал не достучался до Temporal: отправка, возможно, идёт — повтор только следит.
+    retry.addEventListener("click", function(){ if(p.status==="unknown") watch(); else { chosen=r.parent||p.parent||chosen; attempt=null; send(); } }); foot.appendChild(retry);
     var other=el("button","cs-cf-alt","Выбрать другую страницу"); other.type="button"; other.addEventListener("click", function(){ load(); }); foot.appendChild(other);
   } else {
     foot.appendChild(el("p","cs-cf-note","Можно закрыть панель или перезагрузить страницу — отправка продолжится, ход сохранится."));
   }
 }
 function stopPoll(){ if(poll){ clearInterval(poll); poll=null; } }
-function watch(){ stopPoll(); var tick=function(){ get("customer-form.confluenceProgress?session="+S).then(function(r){ last=r; renderProgress(r); var st=r.progress&&r.progress.status; if(st==="done"||st==="failed"||st==="unknown") stopPoll(); }).catch(function(e){ body.appendChild(el("p","cs-cf-err",e.message)); stopPoll(); }); }; tick(); poll=setInterval(tick, 2000); }
+function lost(e){
+  // Опрос хода сорвался: сама отправка идёт в Temporal и от окна не зависит — повтор только следит дальше.
+  stopPoll(); var old=document.getElementById("csCfLost"); if(old) old.remove();
+  var err=el("div","cs-cf-err",e.message); err.id="csCfErr"; body.appendChild(err); foot.textContent="";
+  var retry=el("button","cs-cf-main","Повторить"); retry.type="button"; retry.id="csCfRetry"; retry.addEventListener("click", function(){ err.remove(); watch(); }); foot.appendChild(retry);
+  if(!e.transient){ var re=el("button","cs-cf-alt","Обновить страницу"); re.type="button"; re.addEventListener("click", function(){ location.reload(); }); foot.appendChild(re); }
+  foot.appendChild(el("p","cs-cf-note","Отправка на сервере от этого не прерывается — повтор не опубликует второй раз."));
+}
+function watch(){ stopPoll(); var fails=0; var tick=function(){ get("customer-form.confluenceProgress?session="+S).then(function(r){ fails=0; last=r; renderProgress(r); var st=r.progress&&r.progress.status; if(st==="done"||st==="failed"||st==="unknown") stopPoll(); }).catch(function(e){
+    if(!poll) return; fails++;
+    if(e.transient && fails<${POLL_LOST_LIMIT}){ var n=document.getElementById("csCfLost"); if(!n){ n=el("p","cs-cf-note"); n.id="csCfLost"; body.appendChild(n); } n.textContent="⚠ "+e.message+" Продолжаю следить за отправкой…"; return; }
+    lost(e); }); }; poll=setInterval(tick, 2000); tick(); }
 function load(){
   stopPoll(); body.textContent=""; foot.textContent=""; body.appendChild(el("p","cs-cf-note","Подбираю, куда лучше положить БФТ…"));
   getInfo().then(function(){ return get("customer-form.confluenceParents?session="+S); }).then(function(d){ data=d;
@@ -169,10 +210,16 @@ function load(){
 }
 function send(){
   if(!chosen) return; var b=document.getElementById("csCfSend")||document.getElementById("csCfRetry"); if(b) b.disabled=true;
-  fetch("customer-form.confluencePublish", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json"}, body:JSON.stringify({session:decodeURIComponent(S), parent:chosen})})
-    .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error||("ошибка "+r.status)); return j; }); })
-    .then(function(){ label("◌ Отгрузка…"); watch(); })
-    .catch(function(e){ if(b) b.disabled=false; var err=el("div","cs-cf-err",e.message); err.id="csCfErr"; body.insertBefore(err, body.firstChild); });
+  // Ключ попытки: ответ на POST потерялся (502, обрыв), а workflow уже начат — повтор с тем же ключом
+  // сервер узнаёт и не запускает вторую публикацию. Новый ключ — только на новое нажатие «Отправить».
+  attempt=attempt||(Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,10));
+  var old=document.getElementById("csCfErr"); if(old) old.remove();
+  cfFetch("customer-form.confluencePublish", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", accept:"application/json"}, body:JSON.stringify({session:decodeURIComponent(S), parent:chosen, attempt:attempt})})
+    .then(function(){ attempt=null; label("◌ Отгрузка…"); watch(); })
+    .catch(function(e){
+      if(b) b.disabled=false; var err=el("div","cs-cf-err",e.message); err.id="csCfErr"; body.insertBefore(err, body.firstChild);
+      if(e.status===0||e.transient){ var go=document.getElementById("csCfSend"); if(go) go.textContent="Повторить"; } else attempt=null;
+    });
 }
 function start(){ if(last && last.progress && last.progress.status==="running") watch(); else load(); }
 
@@ -240,8 +287,7 @@ function jira(pick){
 }
 function connect(){
   if(!project) return; var b=document.getElementById("csJiraGo")||document.getElementById("csJiraRetry"); if(b) b.disabled=true;
-  fetch("customer-form.jiraShip", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json"}, body:JSON.stringify({session:decodeURIComponent(S), project:project})})
-    .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error||("ошибка "+r.status)); return j; }); })
+  cfFetch("customer-form.jiraShip", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", accept:"application/json"}, body:JSON.stringify({session:decodeURIComponent(S), project:project})})
     .then(function(){ label("◌ Отгрузка…"); jwatch(); })
     .catch(function(e){ if(b) b.disabled=false; var err=el("div","cs-cf-err",e.message); err.id="csJiraErr"; body.insertBefore(err, body.firstChild); });
 }
