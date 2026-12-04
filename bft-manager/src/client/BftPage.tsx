@@ -7,6 +7,7 @@
  *    перенос карточки перетаскиванием или меню «⋯».
  *  - Клик по карточке — детальная страница задачи (Detail.tsx) со своим адресом.
  *  - Адреса: #bft, #bft/board — разделы; #bft/requests/12, #bft/board/40 — карточка (parseRoute).
+ *  - «Классификация» (#bft/classify, ADR-0033) — воронка инициатив из источников (Classify.tsx).
  *
  * Компоненты — примитивы DSH UI; данные — узел bft-manager поверх REST Vikunja
  * и маршруты портала customer-form (заявки, хроника, входящие).
@@ -17,6 +18,7 @@ import {
   ACCESS_PATH, boardStats, findCard, menuAlign, openTarget, parseRoute, portalItemOf, portalItemsOf, routeHash, STATUS_NEEDS_ASSIGNEE,
   type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person, type PortalItem, type RoleRequest, type Route, type Tab,
 } from '../model.js'
+import { Classify } from './Classify.js'
 import { Detail } from './Detail.js'
 import { IconBack, IconBoard, IconChat, IconExternal, IconLink, IconMenu, IconRefresh, IconSearch, IconUser } from './icons.js'
 import { Kanban } from './Kanban.js'
@@ -179,7 +181,9 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
   const tabs = [
     { value: 'requests' as const, label: `Входящие запросы${data ? ` · ${countOf(data.requests)}` : ''}`, id: 'bm-tab-requests', panelId: 'bm-panel-requests' },
     { value: 'board' as const, label: `Доска БФТ${data ? ` · ${countOf(data.bft)}` : ''}`, id: 'bm-tab-board', panelId: 'bm-panel-board' },
+    { value: 'classify' as const, label: 'Классификация', id: 'bm-tab-classify', panelId: 'bm-panel-classify' },
   ] as const
+  const classify = tab === 'classify'
   const stats = data ? boardStats(data[kind]) : undefined
   const viewUrl = data?.[kind].viewUrl
 
@@ -193,9 +197,9 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
         {route.taskId === undefined ? (
           <div className="bm-tools">
             <Input className="bm-search" icon={<IconSearch size={14} />} placeholder="Название или #номер" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Поиск" />
-            <OwnerFilter people={data?.people ?? []} value={owner} label={ownerLabel} onChange={setOwner} />
-            <Button variant="outline" size="sm" icon={<IconRefresh size={14} />} onClick={() => { void refresh() }} title="Обновить из Vikunja">Обновить</Button>
-            {viewUrl ? <Button variant="ghost" size="sm" icon={<IconExternal size={14} />} onClick={() => window.open(viewUrl, '_blank', 'noopener')}>Vikunja</Button> : null}
+            {classify ? null : <OwnerFilter people={data?.people ?? []} value={owner} label={ownerLabel} onChange={setOwner} />}
+            {classify ? null : <Button variant="outline" size="sm" icon={<IconRefresh size={14} />} onClick={() => { void refresh() }} title="Обновить из Vikunja">Обновить</Button>}
+            {viewUrl && !classify ? <Button variant="ghost" size="sm" icon={<IconExternal size={14} />} onClick={() => window.open(viewUrl, '_blank', 'noopener')}>Vikunja</Button> : null}
           </div>
         ) : (
           <div className="bm-tools">
@@ -204,9 +208,10 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
         )}
       </header>
       {banner ? <div className="bm-banner" role="alert">{banner}<button type="button" className="bm-banner-x" onClick={() => setBanner('')} aria-label="Скрыть">×</button></div> : null}
-      <div className="bm-body" id={tab === 'board' ? 'bm-panel-board' : 'bm-panel-requests'} role="tabpanel">
-        {load.phase === 'loading' ? <BoardSkeleton /> : null}
-        {load.phase === 'error' ? <div className="bm-empty"><b>Не удалось загрузить доски</b><span>{load.message}</span><Button variant="outline" size="sm" onClick={() => { void refresh() }}>Повторить</Button></div> : null}
+      <div className="bm-body" id={classify ? 'bm-panel-classify' : tab === 'board' ? 'bm-panel-board' : 'bm-panel-requests'} role="tabpanel">
+        {classify ? <Classify query={query} onOpenTask={(id) => openCard('requests', id)} /> : null}
+        {load.phase === 'loading' && !classify ? <BoardSkeleton /> : null}
+        {load.phase === 'error' && !classify ? <div className="bm-empty"><b>Не удалось загрузить доски</b><span>{load.message}</span><Button variant="outline" size="sm" onClick={() => { void refresh() }}>Повторить</Button></div> : null}
         {data && route.taskId !== undefined && !found ? (
           <div className="bm-empty"><b>Задача #{route.taskId} не найдена</b><span>Её могли перенести в другой проект или удалить.</span><Button variant="outline" size="sm" onClick={() => go({ tab })}>К доске</Button></div>
         ) : null}
@@ -224,7 +229,7 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
             onRole={(role, personId) => { void setRole({ kind: found.kind, taskId: found.card.id, role, personId }) }}
           />
         ) : null}
-        {data && route.taskId === undefined ? (
+        {data && route.taskId === undefined && !classify ? (
           <div className="bm-boardwrap">
             {stats ? (
               <div className="bm-stats" aria-label="Сводка">

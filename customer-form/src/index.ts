@@ -51,6 +51,7 @@ import type { PublishRequest } from './confluence-publish.js'
 import { PublishFlow, registerConfluencePublish } from './confluence-publish-routes.js'
 import { withConfluence } from './confluence-publish-page.js'
 import { PinnedStore, registerConfluencePinned } from './confluence-pinned.js'
+import { FunnelStore, InitiativeFunnel, registerInitiatives, SourcesStore } from './initiatives.js'
 import { JiraSettingsStore, updateShipState } from './jira-ship.js'
 import { registerJiraShip, type JiraShipRequest } from './jira-ship-routes.js'
 import { infoJiraLink, linkShippedEpic } from './info-publish.js'
@@ -1544,6 +1545,27 @@ export function apply(ctx: HarnessContext): void {
       })
       return () => offs.forEach((off) => off())
     }, 'customer-form: отгрузка в JIRA')
+    // Источники инициатив и воронка (ADR-0033): таблица → классификация «моя зона» → очередь БФТ.
+    scoped.effect(() => {
+      const funnel = new InitiativeFunnel({
+        sources: new SourcesStore(),
+        funnel: new FunnelStore(),
+        fetch: (url, init) => fetch(url, init),
+        // Быстрая модель портала (локальные правки ИИ-агента), запасная — модель полного БФТ.
+        model: () => { const m = reviseModels(); return m ? { main: m.local, fallback: m.fallback } : undefined },
+        enqueue: (sessionId, text) => backlog.ensure(sessionId, text),
+        log: (line) => console.error(`[customer-form] ${line}`),
+      })
+      const offs = registerInitiatives(register, { funnel, isAdmin, who: (request) => whoIs(request, users, mode) })
+      // Раз в час — сама; первый прогон через 2 минуты после старта (модели успевают подняться).
+      const tick = () => {
+        const cfg = funnel.deps.sources.read()
+        if (!funnel.running && cfg.sources.some((x) => x.enabled) && cfg.zone.trim()) void funnel.run('по расписанию').catch(() => undefined)
+      }
+      const first = setTimeout(tick, 120_000)
+      const hourly = setInterval(tick, 3_600_000)
+      return () => { clearTimeout(first); clearInterval(hourly); offs.forEach((off) => off()) }
+    }, 'customer-form: источники инициатив')
     // «Настройки → Confluence»: рекомендуемые страницы-родители — первыми в окне отправки.
     scoped.effect(() => {
       const offs = registerConfluencePinned(register, { store: pinnedStore, isAdmin, who: (request) => whoIs(request, users, mode), confluence: () => materials.confluence })
