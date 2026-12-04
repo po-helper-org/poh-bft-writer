@@ -154,6 +154,13 @@ export interface LifecycleState {
    * в «Оценку» (активность moveTicket) и снимает отметку. Нет у циклов до этого правила.
    */
   estimate?: { at: string; target: string }
+  /**
+   * Последняя публикация (Confluence / JIRA) и сверка с колонкой: пока `settled` нет, цикл
+   * переносит в «Оценку» карточку, замеченную в колонке до неё (автопроверка). Сверено —
+   * карточка была в «Оценке» или дальше, или цикл её перенёс: возврат PO назад — его решение,
+   * до следующей публикации цикл его не трогает. Нет у циклов до этого правила.
+   */
+  published?: { target: string; at: string; url?: string; settled?: boolean }
   /** Последние записи хроники (не больше TIMELINE_MAX). */
   timeline: TimelineEntry[]
   /** Входящие события (отправки формы) со статусом пересборки, не больше INBOX_MAX. Нет у циклов до этого кода. */
@@ -243,6 +250,7 @@ export interface LifecycleStatus {
   column?: string
   handoff?: LifecycleState['handoff']
   estimate?: LifecycleState['estimate']
+  published?: LifecycleState['published']
   events: number
   createdAt: string
   updatedAt: string

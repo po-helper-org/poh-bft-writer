@@ -257,9 +257,18 @@ export function reduce(state: LifecycleState, event: BftEvent, options?: ReduceO
   const publishing = event.kind === 'published' && opts.publishToEstimate !== false && publishMoves(state)
   const observed = event.kind === 'trackerObserved' && typeof event.data?.to === 'string' ? event.data.to : undefined
   const column = observed !== undefined ? { column: observed, columnAt: event.at } : {}
+  // Факт публикации — только с правилом (patched): иначе повтор старой истории разойдётся.
+  // Более ранняя публикация, дошедшая позже, факт не перезаписывает.
+  const published = event.kind === 'published' && opts.publishToEstimate !== false && !(state.published && event.at < state.published.at)
+    ? { target: String(event.data?.target ?? ''), at: event.at, ...(typeof event.data?.url === 'string' && event.data.url ? { url: event.data.url } : {}), ...(publishing ? {} : { settled: true }) }
+    : state.published && observed !== undefined && !COLUMNS_BEFORE_ESTIMATE.includes(observed) ? { ...state.published, settled: true }
+      : state.published
+  // Автопроверка: опубликовано, не сверено, а карточку видно в колонке до «Оценки» — перенести.
+  const unsettled = !!published && !published.settled && observed !== undefined && COLUMNS_BEFORE_ESTIMATE.includes(observed)
   const estimate = publishing ? { at: event.at, target: String(event.data?.target ?? '') }
     // Карточка ушла из колонок до «Оценки» (перенёс цикл или PO) — переносить нечего.
-    : observed !== undefined && !COLUMNS_BEFORE_ESTIMATE.includes(observed) ? undefined : state.estimate
+    : observed !== undefined && !COLUMNS_BEFORE_ESTIMATE.includes(observed) ? undefined
+      : unsettled && !state.estimate ? { at: event.at, target: published!.target } : state.estimate
   const entry = { at: event.at, kind: event.kind, actor: event.actor.kind, summary: summaryOf(event, publishing), stage }
   const formOpen = event.kind === 'formPublished' ? { addressees: event.data?.addressees ?? [] }
     : event.kind === 'formRevoked' ? undefined : state.formOpen
@@ -271,6 +280,7 @@ export function reduce(state: LifecycleState, event: BftEvent, options?: ReduceO
     ...(handoff && stage !== 'handed_off' ? { handoff } : { handoff: undefined }),
     ...(formOpen ? { formOpen } : { formOpen: undefined }),
     ...(estimate ? { estimate } : { estimate: undefined }),
+    ...(published ? { published } : {}),
     rebuild,
     ...(inbox.length ? { inbox } : {}),
     stage,
@@ -286,6 +296,6 @@ export function reduce(state: LifecycleState, event: BftEvent, options?: ReduceO
 }
 
 export function statusOf(state: LifecycleState): LifecycleStatus {
-  const { taskId, slug, title, stage, waitingFor, round, questions, artifacts, rebuild, build, column, handoff, estimate, events, createdAt, updatedAt } = state
-  return { taskId, slug, title, stage, waitingFor, round, ...(questions ? { questions } : {}), artifacts, ...(rebuild ? { rebuild } : {}), ...(build ? { build } : {}), ...(column ? { column } : {}), ...(handoff ? { handoff } : {}), ...(estimate ? { estimate } : {}), events, createdAt, updatedAt }
+  const { taskId, slug, title, stage, waitingFor, round, questions, artifacts, rebuild, build, column, handoff, estimate, published, events, createdAt, updatedAt } = state
+  return { taskId, slug, title, stage, waitingFor, round, ...(questions ? { questions } : {}), artifacts, ...(rebuild ? { rebuild } : {}), ...(build ? { build } : {}), ...(column ? { column } : {}), ...(handoff ? { handoff } : {}), ...(estimate ? { estimate } : {}), ...(published ? { published } : {}), events, createdAt, updatedAt }
 }

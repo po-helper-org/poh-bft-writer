@@ -59,7 +59,7 @@ import { applyKeys, KeyStore } from './keys.js'
 import { checkGoogleKey, registerKeys } from './keys-routes.js'
 import { registeredEvent, sharedLifecycle } from './lifecycle.js'
 import { AUTO_COLUMNS, startPortalWorker, type MoveTicketRequest, type MoveTicketResult, type DeepBuildRequest, type DeepBuildResult, type RebuildRequest, type RebuildResult } from './lifecycle-worker.js'
-import { historyEvents, isoUtc, trackerObservedEvent, type RequestSnapshot } from './lifecycle-history.js'
+import { historyEvents, isoUtc, publishedEventId, trackerObservedEvent, type RequestSnapshot } from './lifecycle-history.js'
 import { lifecyclePage } from './lifecycle-page.js'
 import { inboxView } from './form-inbox.js'
 import { formInfo, type FormInfo } from './info-form.js'
@@ -306,9 +306,10 @@ export function apply(ctx: HarnessContext): void {
     const snapshotOf = async (item: { sessionId: string; taskId: number; title: string; created: string; status?: string | undefined }): Promise<RequestSnapshot> => {
       const slug = fastSlug(item.taskId)
       const files = fastFiles(FAST_ROOT, slug)
-      const [fast, deep, form, revisions, ticket] = await Promise.all([
+      const [fast, deep, form, revisions, ticket, confluence, ship] = await Promise.all([
         fastState(files), readDeepState(deepFiles(files, slug)), formOfRequest(files.dir).catch(() => undefined),
         readRevisions(files).catch(() => []), backlog.find(item.sessionId).catch(() => undefined),
+        readConfluenceLink(files.dir).catch(() => null), readShipState(files.dir).catch(() => null),
       ])
       const builtAt = fast ? await stat(files.md).then((st) => st.mtime.toISOString(), () => undefined) : undefined
       const demo = sharedDemos().get(item.sessionId)
@@ -327,6 +328,8 @@ export function apply(ctx: HarnessContext): void {
         } } : {}),
         revisions: revisions.map((r) => ({ id: r.id, kind: r.kind, at: r.at, stage: r.stage,
           ...(r.finishedAt ? { finishedAt: r.finishedAt } : {}), ...(r.edits !== undefined ? { edits: r.edits } : {}), ...(r.error ? { error: r.error } : {}) })),
+        ...(confluence?.publishedAt ? { confluence: { publishedAt: confluence.publishedAt, url: confluence.url } } : {}),
+        ...(ship?.shippedAt ? { ship: { shippedAt: ship.shippedAt, ...(ship.links?.[0]?.url ? { url: ship.links[0].url } : {}), ...(ship.project?.key ? { project: ship.project.key } : {}) } } : {}),
       }
     }
     const deliver = async (sessionIds: string[]) => {
@@ -832,10 +835,11 @@ export function apply(ctx: HarnessContext): void {
     const ticket = await backlog.find(req.sessionId).catch(() => undefined)
     const safe = page.url.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
     if (ticket) await backlog.comment(ticket, `<p><strong>📘 БФТ опубликован в Confluence</strong>${page.mode === 'update' ? ' (страница обновлена)' : ''}: <a href="${safe}">${safe}</a> (портал${req.by ? `, ${req.by}` : ''})</p>`)
-    const at = new Date().toISOString()
+    // Время публикации — из файла заявки: тот же eventId шлёт и сверка файлов (historyEvents).
+    const at = (await readConfluenceLink(fastFiles(FAST_ROOT, req.slug).dir).catch(() => null))?.publishedAt ?? new Date().toISOString()
     if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: at },
       // `published` (не note): цикл переводит заявку в «Оценку», если она ещё до неё (bft-flow, патч publish-to-estimate).
-      { eventId: `published:confluence:${req.run}`, at, actor: { kind: 'system' }, kind: 'published', summary: 'Опубликовано в Confluence', data: { target: 'confluence', url: page.url, run: req.run } })
+      { eventId: publishedEventId('confluence', at), at, actor: { kind: 'system' }, kind: 'published', summary: 'Опубликовано в Confluence', data: { target: 'confluence', url: page.url, run: req.run } })
   }
   /**
    * «Отгрузить в прод → JIRA» (ADR-0031): эпик и историю заводит исполнитель публикации (шлюз записи
@@ -854,7 +858,7 @@ export function apply(ctx: HarnessContext): void {
     const ticket = await backlog.find(req.sessionId).catch(() => undefined)
     if (ticket) await backlog.comment(ticket, `<p><strong>🚀 Отгружено в JIRA</strong>, проект ${esc(req.project.key)}: ${list || 'задачи заведены'}; история закрыта (портал${req.by ? `, ${esc(req.by)}` : ''})</p>`)
     if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: at },
-      { eventId: `published:jira:${req.run}`, at, actor: { kind: 'system' }, kind: 'published', summary: `Отгружено в JIRA (${req.project.key}${result.links.length ? `: ${result.links.map((l) => `${l.label} ${l.key}`).join(', ')}` : ''})`, data: { target: 'jira', url: result.links[0]?.url ?? '', project: req.project.key, run: req.run, links: result.links } })
+      { eventId: publishedEventId('jira', at), at, actor: { kind: 'system' }, kind: 'published', summary: `Отгружено в JIRA (${req.project.key}${result.links.length ? `: ${result.links.map((l) => `${l.label} ${l.key}`).join(', ')}` : ''})`, data: { target: 'jira', url: result.links[0]?.url ?? '', project: req.project.key, run: req.run, links: result.links } })
   }
   if (lifecycle.enabled) {
     const stopWorker = startPortalWorker({ rebuildFromAnswers, buildDeep: buildDeepActivity, moveTicket, ...{ confluenceAnnounce, jiraAnnounce } })

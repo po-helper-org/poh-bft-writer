@@ -314,9 +314,45 @@ test('истории, где `published` применил воркер без п
   assert.equal(s.timeline.at(-1).summary, 'Опубликовано в Confluence')
 })
 
-test('старые записи о публикации (note confluence:published) стадию не меняют — задним числом ничего не движется', () => {
+test('старые записи о публикации (note confluence:published) стадию не меняют — старую публикацию цикл узнаёт событием published из файлов заявки', () => {
   const note = { eventId: 'confluence:published:1', at: '2026-12-01T12:00:00.000Z', actor: { kind: 'system' }, kind: 'note', summary: 'БФТ опубликован в Confluence: https://wiki.example/page', data: { url: 'https://wiki.example/page', run: 1 } }
   const s = reduce(reduce(run(ev('briefApproved'), ev('deepReady')), seenCol('Проработка БФТ')), note)
   assert.equal(s.stage, 'agreement')
   assert.equal(s.estimate, undefined)
+})
+
+// Автопроверка: цикл помнит публикацию и сверяет её с колонкой, пока не увидит «Оценку» или дальше.
+test('автопроверка: перенос не удался — карточку снова видно до «Оценки» → цикл переносит ещё раз', () => {
+  let s = reduce(reduce(run(ev('briefApproved'), ev('deepReady')), seenCol('Проработка БФТ')), published('confluence'))
+  assert.deepEqual(s.published, { target: 'confluence', at: '2026-12-01T12:00:00.000Z', url: 'https://wiki.example/page' })
+  s = { ...s, estimate: undefined } // так цикл снимает отметку, когда перенос не удался
+  s = reduce(s, seenCol('Ожидает PO', '2026-12-01T13:00:00.000Z'))
+  assert.deepEqual(s.estimate, { at: '2026-12-01T13:00:00.000Z', target: 'confluence' })
+  assert.equal(statusOf(s).published.settled, undefined)
+})
+
+test('автопроверка: публикация сверена («Оценка») — PO вернул в «Проработку» — цикл не спорит до новой публикации', () => {
+  let s = reduce(reduce(run(ev('briefApproved'), ev('deepReady')), seenCol('Проработка БФТ')), published('confluence'))
+  s = reduce(s, seenCol('Оценка', '2026-12-01T12:00:02.000Z'))
+  assert.equal(s.published.settled, true)
+  s = reduce(s, seenCol('Проработка БФТ', '2026-12-02T09:00:00.000Z'))
+  assert.equal(s.estimate, undefined, 'возврат назад — решение PO')
+  s = reduce(s, published('confluence', '2026-12-03T09:00:00.000Z'))
+  assert.ok(s.estimate, 'новая публикация — снова в «Оценку»')
+  assert.equal(s.published.settled, undefined)
+})
+
+test('автопроверка: публикация, когда заявка уже в «Оценке» или дальше, сразу сверена', () => {
+  const s = reduce(reduce(reduce(run(ev('briefApproved'), ev('deepReady')), seenCol('Оценка')), published('jira')), seenCol('Проработка БФТ', '2026-12-02T09:00:00.000Z'))
+  assert.equal(s.published.settled, true)
+  assert.equal(s.estimate, undefined)
+})
+
+test('автопроверка: ранняя публикация, дошедшая позже, факт не перезаписывает; без правила факта нет', () => {
+  let s = reduce(reduce(run(ev('briefApproved'), ev('deepReady')), seenCol('Оценка')), published('confluence', '2026-12-03T09:00:00.000Z'))
+  s = reduce(s, published('jira', '2026-12-01T09:00:00.000Z'))
+  assert.equal(s.published.target, 'confluence')
+  const old = reduce(reduce(run(ev('briefApproved'), ev('deepReady')), seenCol('Проработка БФТ')), published('confluence'), { handoffWaitsDeep: true, publishToEstimate: false })
+  assert.equal(old.published, undefined)
+  assert.equal(reduce(old, seenCol('Создан', '2026-12-02T09:00:00.000Z')).estimate, undefined, 'старые истории автопроверка не трогает')
 })
