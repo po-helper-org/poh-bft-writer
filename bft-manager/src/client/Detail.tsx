@@ -1,23 +1,24 @@
 /**
- * Детальная страница задачи (#bft/requests/12, #bft/board/40): описание,
- * статус и история, ответственный, связанный БФТ и документы заявки, чат,
- * форма вопросов и входящие события. Раскладка — как детальный экран первой
- * версии (основная колонка + боковая сводка); данные — overview трекера и
- * маршруты портала customer-form (bftList, lifecycle, formInbox).
+ * Детальная страница задачи (#bft/requests/12, #bft/board/40). Слева — сам документ
+ * БФТ заявки (полный, если собран, иначе быстрая версия) с выгрузкой, вложения
+ * (файлы задачи, материалы диалога, Confluence, JIRA), описание, форма вопросов и
+ * входящие события. Справа — сводка: три роли (ADR-0032), статус, связанный БФТ,
+ * история. Данные — overview трекера и маршруты портала customer-form
+ * (bftList, sessionInfo, lifecycle, formInbox).
  */
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react'
 import { Button, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ageLabel, BFT_STATUSES, openTarget, plainText, REQUEST_STATUSES,
-  type BoardKind, type Card, type Overview, type PortalItem,
+  ageLabel, attachmentsOf, BFT_STATUSES, documentOf, openTarget, plainText, REQUEST_STATUSES, ROLES, roleMarkLabel, sessionInfoOf,
+  type AttachmentRow, type BoardKind, type Card, type Overview, type PortalItem, type RoleKey, type SessionInfoLite,
 } from '../model.js'
-import { IconBack, IconChat, IconDoc, IconExternal } from './icons.js'
+import { IconBack, IconChat, IconDoc, IconExternal, IconLink } from './icons.js'
 import { CardMenu, PersonPicker, SlaBadge, StatusTag } from './parts.js'
 
 interface TimelineEntry { at: string; kind?: string; actor?: string; summary?: string; stage?: string }
 interface InboxEntry { id: string; at: string; author?: string; addressees?: string[]; saved?: number; unknown?: number; rebuild?: { state?: string; label?: string } }
 
-const ACTOR: Record<string, string> = { customer: 'Заказчик', po: 'PO', model: 'Модель', system: 'Портал', team: 'Команда' }
+const ACTOR: Record<string, string> = { customer: 'Заказчик', po: 'PO', model: 'Модель', system: 'Портал', team: 'Команда', board: 'Доска' }
 const WAIT: Record<string, string> = { customer: 'заказчика', po: 'PO', model: 'модель' }
 
 const when = (iso: string) => {
@@ -57,7 +58,30 @@ function usePortalDetail(sessionId: string | undefined): { timeline?: TimelineEn
   return state
 }
 
-export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask, onMove, onAssign }: {
+/** Вкладка «Информация» портала: материалы диалога, ссылки Confluence и JIRA (RPC, как у оболочки). */
+function useSessionInfo(sessionId: string | undefined): SessionInfoLite | undefined {
+  const [info, setInfo] = useState<SessionInfoLite>()
+  useEffect(() => {
+    setInfo(undefined)
+    if (!sessionId) return
+    let alive = true
+    void (async () => {
+      try {
+        const res = await fetch(new URL('api/customer-form.sessionInfo', document.baseURI), {
+          method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ rpcId: 'bm-info', payload: { sessionId } }),
+        })
+        if (!res.ok) return
+        const body = await res.json() as { result?: { ok?: boolean; value?: unknown } }
+        if (alive && body.result?.ok) setInfo(sessionInfoOf(body.result.value))
+      } catch { /* портал не ответил — вложения только из трекера */ }
+    })()
+    return () => { alive = false }
+  }, [sessionId])
+  return info
+}
+
+export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask, onMove, onRole }: {
   kind: BoardKind
   card: Card
   data: Overview
@@ -66,19 +90,22 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
   onBack(): void
   onOpenTask(kind: BoardKind, id: number): void
   onMove(status: string): void
-  onAssign(personId: number): void
+  onRole(role: RoleKey, personId: number | null): void
 }): ReactElement {
   const target = openTarget(card, sessions)
   const sessionId = portal?.sessionId ?? (target.kind === 'chat' ? target.sessionId : undefined)
   const detail = usePortalDetail(sessionId)
+  const info = useSessionInfo(sessionId)
   const statuses = data[kind].columns.length ? data[kind].columns.map((c) => c.title) : kind === 'bft' ? BFT_STATUSES : REQUEST_STATUSES
   const title = card.title.replace(/^Проработка БФТ:\s*/, '')
   const description = plainText(card.description)
   const otherKind: BoardKind = kind === 'requests' ? 'bft' : 'requests'
   const openChat = () => { if (target.kind === 'chat') location.assign(new URL(target.href, document.baseURI).toString()) }
   const form = portal?.artifacts.find((a) => a.kind === 'form')
-  // Форма вопросов — в своём разделе с ответами; тикет трекера — кнопка «Vikunja» в шапке.
-  const docs = portal?.artifacts.filter((a) => a.kind !== 'ticket' && a.kind !== 'form') ?? []
+  const doc = documentOf(portal)
+  // Форма вопросов — в своём разделе с ответами; тикет трекера — кнопка «Vikunja» в шапке; документ — отдельно.
+  const files = attachmentsOf(card, portal, info, target.kind === 'chat' ? new URL(target.href, document.baseURI).toString() : undefined)
+  const history = historyOf(card, detail.timeline)
 
   return (
     <div className="bm-detail" data-bft-detail={card.id}>
@@ -113,33 +140,47 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
 
       <div className="bm-detail-grid">
         <main className="bm-detail-main">
+          <Section title="Документ БФТ" hint={doc ? (doc.kind === 'deep' ? 'полный' : 'быстрая версия') : portal?.stageLabel}>
+            {doc ? (
+              <div className="bm-docview" data-bft-doc={doc.kind}>
+                <div className="bm-docview-bar">
+                  <span className="bm-doc-ico"><IconDoc size={16} /></span>
+                  <span className="bm-doc-main">
+                    <b>{doc.label}</b>
+                    <span className="bm-muted">{[doc.note, doc.pendingDeep ? `${doc.pendingDeep} — показана быстрая версия` : ''].filter(Boolean).join(' · ')}</span>
+                  </span>
+                  <span className="bm-docview-actions">
+                    <Button variant="outline" size="sm" icon={<IconExternal size={14} />} onClick={() => window.open(doc.url, '_blank', 'noopener')}>Открыть во вкладке</Button>
+                    {doc.downloads.length ? (
+                      <span className="bm-doc-dl" aria-label="Скачать">
+                        {doc.downloads.map((d) => <a key={d.format} href={d.url} className="bm-chip" download title={`Скачать .${d.format}`}>.{d.format}</a>)}
+                      </span>
+                    ) : null}
+                  </span>
+                </div>
+                <iframe className="bm-docframe" src={doc.url} title={`${doc.label} — заявка #${card.id}`} loading="lazy" />
+              </div>
+            ) : (
+              <p className="bm-muted bm-p">{sessionId
+                ? `Документа БФТ ещё нет${portal?.stageLabel ? ` — ${portal.stageLabel.toLowerCase()}` : ''}. Он появится, когда модель соберёт первичные требования.`
+                : 'Задачу завели не через диалог заказчика — документа БФТ в портале у неё нет.'}</p>
+            )}
+          </Section>
+
+          <Section title="Вложения" hint={files.length ? String(files.length) : undefined}>
+            {files.length ? (
+              <ul className="bm-docs">
+                {files.map((f) => <AttachmentItem key={f.key} row={f} />)}
+              </ul>
+            ) : (
+              <p className="bm-muted bm-p">Файлов, материалов диалога и ссылок Confluence/JIRA у заявки пока нет.</p>
+            )}
+          </Section>
+
           <Section title="Описание">
             {description
               ? <div className="bm-prose">{description}</div>
               : <p className="bm-muted bm-p">Описание в трекере не заполнено{target.kind === 'chat' ? ' — суть запроса в чате заявки.' : '.'}</p>}
-          </Section>
-
-          <Section title="Документы заявки" hint={portal?.stageLabel}>
-            {docs.length ? (
-              <ul className="bm-docs">
-                {docs.map((a) => (
-                  <li key={`${a.kind}:${a.url}`} className="bm-doc">
-                    <span className="bm-doc-ico"><IconDoc size={16} /></span>
-                    <span className="bm-doc-main">
-                      <a href={a.url} target="_blank" rel="noopener">{a.label}</a>
-                      {a.note ? <span className="bm-muted">{a.note}</span> : null}
-                    </span>
-                    {a.downloads?.length ? (
-                      <span className="bm-doc-dl">
-                        {a.downloads.map((d) => <a key={d.format} href={d.url} className="bm-chip" download>{d.format}</a>)}
-                      </span>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="bm-muted bm-p">{sessionId ? 'Документов по заявке пока нет.' : 'Задачу завели не через диалог заказчика — документов портала у неё нет.'}</p>
-            )}
           </Section>
 
           {sessionId && (form || detail.inbox?.length) ? (
@@ -172,9 +213,27 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
 
         <aside className="bm-detail-side">
           <div className="bm-panel">
-            <Field label="Ответственный">
-              <PersonPicker people={data.people} value={card.assignee?.id} onChange={onAssign} placeholder="Назначить" className="bm-select" />
-            </Field>
+            {ROLES.map((r) => {
+              const person = r.key === 'analyst' ? card.assignee : card.roles[r.key]
+              return (
+                <Field key={r.key} label={r.label} hint={r.hint}>
+                  <span className="bm-role-pick" data-role={r.key}>
+                    <PersonPicker
+                      people={data.people}
+                      value={person?.id}
+                      current={person}
+                      onChange={(id) => onRole(r.key, id)}
+                      onClear={r.key === 'analyst' ? undefined : () => onRole(r.key, null)}
+                      placeholder="Назначить"
+                      className="bm-select"
+                    />
+                  </span>
+                  {r.key === 'po' && info?.jira ? (
+                    <a className="bm-chip bm-chip--bft" href={info.jira.url} target="_blank" rel="noopener" title="PO относится к эпику JIRA заявки">эпик {info.jira.key}</a>
+                  ) : null}
+                </Field>
+              )
+            })}
             <Field label="Статус"><StatusTag status={card.status} /> <span className="bm-muted">{card.sinceExact ? '' : '≥ '}{ageLabel(card.since)}</span></Field>
             {portal?.stageLabel ? <Field label="Стадия документа">{portal.stageLabel}</Field> : null}
             {portal?.lifecycle?.waitingFor.length ? <Field label="Ждём">{portal.lifecycle.waitingFor.map((w) => WAIT[w] ?? w.replace(/^team:/, '')).join(', ')}</Field> : null}
@@ -203,21 +262,15 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
           <div className="bm-panel">
             <h3 className="bm-panel-title">История</h3>
             <ol className="bm-timeline">
-              {[...(detail.timeline ?? [])].reverse().slice(0, 30).map((t, i) => (
-                <li key={`${t.at}:${i}`}>
-                  <span className="bm-tl-dot" />
+              {history.map((t, i) => (
+                <li key={`${t.at}:${i}`} data-history={t.kind}>
+                  <span className={`bm-tl-dot${t.now ? ' bm-tl-dot--now' : ''}${t.kind === 'role' ? ' bm-tl-dot--role' : ''}`} />
                   <span className="bm-tl-body">
-                    <span>{t.summary || t.kind}</span>
-                    <span className="bm-muted">{when(t.at)}{t.actor ? ` · ${ACTOR[t.actor] ?? t.actor}` : ''}</span>
+                    <span>{t.text}</span>
+                    <span className="bm-muted">{t.sub}</span>
                   </span>
                 </li>
               ))}
-              {!detail.timeline?.length ? (
-                <>
-                  <li><span className="bm-tl-dot bm-tl-dot--now" /><span className="bm-tl-body"><span>В статусе «{card.status}»</span><span className="bm-muted">с {when(card.since)}{card.sinceExact ? '' : ' (не позже)'}</span></span></li>
-                  <li><span className="bm-tl-dot" /><span className="bm-tl-body"><span>Задача заведена</span><span className="bm-muted">{when(card.created)}</span></span></li>
-                </>
-              ) : null}
             </ol>
             {detail.loading ? <p className="bm-muted bm-p">Загружаю хронику заявки…</p> : null}
           </div>
@@ -236,6 +289,42 @@ function Section({ title, hint, children }: { title: string; hint?: string | und
   )
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }): ReactElement {
-  return <div className="bm-kv"><span className="bm-kv-k">{label}</span><span className="bm-kv-v">{children}</span></div>
+function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }): ReactElement {
+  return <div className="bm-kv"><span className="bm-kv-k" title={hint}>{label}</span><span className="bm-kv-v">{children}</span></div>
+}
+
+const SOURCE: Record<AttachmentRow['source'], string> = { tracker: 'Файл', material: 'Материал', confluence: 'Confluence', jira: 'JIRA', portal: 'Портал' }
+
+function AttachmentItem({ row }: { row: AttachmentRow }): ReactElement {
+  const external = row.source === 'confluence' || row.source === 'jira'
+  return (
+    <li className="bm-doc" data-attachment={row.source}>
+      <span className="bm-doc-ico">{external ? <IconLink size={16} /> : <IconDoc size={16} />}</span>
+      <span className="bm-doc-main">
+        {row.href
+          ? <a href={row.href} {...(row.download ? { download: '' } : { target: '_blank', rel: 'noopener' })}>{row.label}</a>
+          : <span>{row.label}</span>}
+        {row.note ? <span className="bm-muted">{row.note}</span> : null}
+      </span>
+      <span className="bm-chip">{row.download ? 'скачать' : SOURCE[row.source]}</span>
+    </li>
+  )
+}
+
+interface HistoryRow { at: string; text: string; sub: string; kind: 'portal' | 'role' | 'task'; now?: boolean }
+
+/** История: хроника портала (или статус и создание задачи) + отметки ролей доски, новые сверху. */
+function historyOf(card: Card, timeline: TimelineEntry[] | undefined): HistoryRow[] {
+  const base: HistoryRow[] = timeline?.length
+    ? timeline.map((t) => ({ at: t.at, text: t.summary || t.kind || '', sub: `${when(t.at)}${t.actor ? ` · ${ACTOR[t.actor] ?? t.actor}` : ''}`, kind: 'portal' }))
+    : [
+        { at: card.created, text: 'Задача заведена', sub: when(card.created), kind: 'task' },
+        { at: card.since, text: `В статусе «${card.status}»`, sub: `с ${when(card.since)}${card.sinceExact ? '' : ' (не позже)'}`, kind: 'task', now: true },
+      ]
+  const roles: HistoryRow[] = card.roleLog.map((m) => ({ at: m.at, text: roleMarkLabel(m), sub: `${when(m.at)} · ${ACTOR.board}`, kind: 'role' }))
+  return [...base, ...roles]
+    .map((row, i) => ({ row, i }))
+    .sort((a, b) => (Date.parse(b.row.at) || 0) - (Date.parse(a.row.at) || 0) || b.i - a.i)
+    .map(({ row }) => row)
+    .slice(0, 40)
 }

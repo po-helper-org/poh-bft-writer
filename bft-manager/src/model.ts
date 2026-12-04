@@ -58,7 +58,14 @@ export interface Card {
   /** false — точного момента нет (задачу двигали в UI Vikunja без отметки), since = последнее изменение. */
   sinceExact: boolean
   created: string
+  /** Исполнитель задачи в трекере = роль «Аналитик БФТ» (ROLES). */
   assignee: Person | null
+  /** Роли сверх исполнителя: последние отметки-комментарии задачи (ADR-0031). */
+  roles: CardRoles
+  /** Все отметки ролей задачи — для истории детальной страницы, старые сначала. */
+  roleLog: RoleMark[]
+  /** Файлы задачи в трекере (вложения Vikunja). */
+  attachments: TaskAttachment[]
   links: LinkRef[]
   /** Есть .html-шаблон БФТ во вложениях. */
   hasHtml: boolean
@@ -87,6 +94,182 @@ export interface Overview {
   people: Person[]
   trackerUrl: string
   loadedAt: string
+}
+
+// ── Роли заявки (ADR-0031) ───────────────────────────────────────────────────
+
+/**
+ * Три ответственных заявки. В Vikunja у задачи один список исполнителей, поэтому
+ * «Аналитик БФТ» — это исполнитель задачи (как прежний «Ответственный»: его требует
+ * «Ожидает PO»), а PO и техлид — отметки-комментарии задачи: последняя по роли
+ * и есть текущее значение.
+ */
+export type RoleKey = 'po' | 'techlead' | 'analyst'
+/** Роли, которые хранятся отметками (не исполнителем трекера). */
+export type MarkedRole = Exclude<RoleKey, 'analyst'>
+
+export interface RoleSpec { key: RoleKey; label: string; short: string; hint: string }
+
+export const ROLES: readonly RoleSpec[] = [
+  { key: 'po', label: 'Product Owner', short: 'PO', hint: 'владелец эпика' },
+  { key: 'techlead', label: 'Техлид исполнения', short: 'ТЛ', hint: 'кому делегировано исполнение' },
+  { key: 'analyst', label: 'Аналитик БФТ', short: 'АН', hint: 'исполнитель задачи в трекере' },
+]
+
+export const roleSpec = (key: RoleKey): RoleSpec => ROLES.find((r) => r.key === key)!
+
+/** Кто в роли; null — роль снята или не назначалась. */
+export type CardRoles = Record<MarkedRole, Person | null>
+
+/** Отметка роли: кого назначили (null — сняли) и когда. */
+export interface RoleMark { role: RoleKey; person: Person | null; at: string }
+
+export interface RoleRequest {
+  kind: BoardKind
+  taskId: number
+  role: RoleKey
+  /** null — снять роль (кроме аналитика: исполнитель нужен «Ожидает PO»). */
+  personId: number | null
+}
+
+/** Отметка в комментарии задачи: её видит и PO в Vikunja, по ней же роль читается обратно. */
+export function roleComment(role: RoleKey, person: Pick<Person, 'name' | 'username'> | null): string {
+  const who = person ? `${escapeHtml(person.name)} (@${escapeHtml(person.username)})` : 'снят'
+  return `<p>👤 ${roleSpec(role).label}: ${who}</p>`
+}
+
+const ROLE_RE = /👤 (Product Owner|Техлид исполнения|Аналитик БФТ): (?:снят|(.+?) \(@([^)\s<]+)\))\s*(?:<\/p>|$)/
+
+/** Роль и человек из комментария-отметки (или undefined). person = null — роль сняли. */
+export function roleOfComment(html: string): { role: RoleKey; person: { name: string; username: string } | null } | undefined {
+  const m = ROLE_RE.exec(html)
+  if (!m) return undefined
+  const role = ROLES.find((r) => r.label === m[1])!.key
+  return { role, person: m[3] ? { name: unescapeHtml(m[2]!), username: unescapeHtml(m[3]) } : null }
+}
+
+/**
+ * Отметки ролей из комментариев задачи (в порядке времени) и текущие PO/техлид.
+ * Человек ищется по логину среди людей проекта; ушёл из проекта — остаётся имя из отметки.
+ */
+export function rolesOfComments(comments: readonly { comment: string; created: string }[], people: readonly Person[] = []): { roles: CardRoles; log: RoleMark[] } {
+  const log: RoleMark[] = []
+  for (const c of [...comments].sort((a, b) => Date.parse(a.created) - Date.parse(b.created))) {
+    const mark = roleOfComment(c.comment)
+    if (!mark) continue
+    const person = mark.person
+      ? people.find((p) => p.username === mark.person!.username) ?? { id: 0, username: mark.person.username, name: mark.person.name }
+      : null
+    log.push({ role: mark.role, person, at: c.created })
+  }
+  return { roles: currentRoles(log), log }
+}
+
+export function currentRoles(log: readonly RoleMark[]): CardRoles {
+  const roles: CardRoles = { po: null, techlead: null }
+  for (const mark of log) if (mark.role !== 'analyst') roles[mark.role] = mark.person
+  return roles
+}
+
+/** Строка истории: «PO: Анна Петрова», «Техлид: снят». */
+export function roleMarkLabel(mark: Pick<RoleMark, 'role' | 'person'>): string {
+  const short = mark.role === 'po' ? 'PO' : mark.role === 'techlead' ? 'Техлид' : 'Аналитик БФТ'
+  return `${short}: ${mark.person ? mark.person.name : 'снят'}`
+}
+
+// ── Документ и вложения детальной страницы ─────────────────────────────────
+
+export interface TaskAttachment { id: number; name: string; size?: number; created?: string }
+
+/** Скачать файл задачи трекера через узел (трекер наружу может быть закрыт). От корня портала. */
+export const attachmentPath = (taskId: number, attachmentId: number): string =>
+  `api/bft-manager.attachment?task=${taskId}&id=${attachmentId}`
+
+/** Документ БФТ заявки для левой колонки: полный, если собран, иначе быстрая версия. */
+export interface BftDocument {
+  kind: 'deep' | 'fast'
+  label: string
+  url: string
+  note?: string
+  downloads: { format: string; url: string }[]
+  /** Полный БФТ ещё собирается или не собрался — показана быстрая версия. */
+  pendingDeep?: string
+}
+
+export function documentOf(portal: Pick<PortalItem, 'artifacts'> | undefined): BftDocument | undefined {
+  const deep = portal?.artifacts.find((a) => a.kind === 'deep')
+  const fast = portal?.artifacts.find((a) => a.kind === 'fast')
+  // Полный готов — у него есть выгрузка (bft-list.ts: downloads только у stage=ready).
+  if (deep?.downloads?.length) return { kind: 'deep', label: deep.label, url: deep.url, ...(deep.note ? { note: deep.note } : {}), downloads: deep.downloads }
+  if (fast) {
+    return {
+      kind: 'fast', label: fast.label, url: fast.url, ...(fast.note ? { note: fast.note } : {}), downloads: fast.downloads ?? [],
+      ...(deep ? { pendingDeep: `Полный БФТ ${deep.note ?? 'ещё не готов'}` } : {}),
+    }
+  }
+  return undefined
+}
+
+/** Ответ customer-form.sessionInfo: что из него берёт детальная страница. Полей может не быть (старый портал). */
+export interface SessionInfoLite {
+  files: { id: string; name: string; status: string; label: string }[]
+  confluence: { url: string; title: string | null; publishedAt: string | null } | null
+  jira: { url: string; key: string } | null
+}
+
+export function sessionInfoOf(value: unknown): SessionInfoLite {
+  const v = (value ?? {}) as Record<string, unknown>
+  const http = (u: unknown): u is string => typeof u === 'string' && /^https?:\/\//i.test(u)
+  const files = Array.isArray(v.files)
+    ? (v.files as Record<string, unknown>[]).filter((f) => typeof f?.id === 'string' && typeof f.name === 'string').map((f) => ({
+        id: f.id as string, name: f.name as string, status: String(f.status ?? ''), label: String(f.label ?? ''),
+      }))
+    : []
+  const c = v.confluence as Record<string, unknown> | null | undefined
+  const j = v.jira as Record<string, unknown> | null | undefined
+  return {
+    files,
+    confluence: c && http(c.url) ? { url: c.url, title: typeof c.title === 'string' ? c.title : null, publishedAt: typeof c.publishedAt === 'string' ? c.publishedAt : null } : null,
+    jira: j && http(j.url) && typeof j.key === 'string' ? { url: j.url, key: j.key } : null,
+  }
+}
+
+/** Вложение заявки в списке: откуда, подпись, ссылка или скачивание. */
+export interface AttachmentRow { source: 'tracker' | 'material' | 'confluence' | 'jira' | 'portal'; key: string; label: string; note?: string; href?: string; download?: boolean }
+
+/**
+ * Все вложения заявки одним списком: ссылки Confluence и JIRA, прочие артефакты
+ * портала (сценарий приёмки, хроника — документ БФТ показан отдельно), файлы задачи
+ * в трекере, материалы диалога (их файл в задаче или чат заявки).
+ */
+export function attachmentsOf(card: Pick<Card, 'id' | 'attachments'>, portal: Pick<PortalItem, 'artifacts'> | undefined, info: SessionInfoLite | undefined, chatHref?: string): AttachmentRow[] {
+  const rows: AttachmentRow[] = []
+  if (info?.confluence) rows.push({ source: 'confluence', key: 'confluence', label: info.confluence.title ? `Confluence: ${info.confluence.title}` : 'Страница в Confluence', href: info.confluence.url, ...(info.confluence.publishedAt ? { note: `опубликовано ${info.confluence.publishedAt.slice(0, 10)}` } : {}) })
+  if (info?.jira) rows.push({ source: 'jira', key: 'jira', label: `JIRA: ${info.jira.key}`, href: info.jira.url, note: 'эпик / задача' })
+  for (const a of portal?.artifacts ?? []) {
+    if (a.kind === 'deep' || a.kind === 'fast' || a.kind === 'ticket' || a.kind === 'form') continue
+    rows.push({ source: 'portal', key: `portal:${a.kind}`, label: a.label, href: a.url, ...(a.note ? { note: a.note } : {}) })
+  }
+  for (const f of card.attachments) {
+    rows.push({ source: 'tracker', key: `tracker:${f.id}`, label: f.name, href: attachmentPath(card.id, f.id), download: true, note: ['файл задачи', f.size ? sizeLabel(f.size) : ''].filter(Boolean).join(' · ') })
+  }
+  for (const f of info?.files ?? []) {
+    // Разобранный материал портал кладёт в задачу файлом «M1-….md» — скачиваем его; нет — ведём в чат заявки.
+    const file = card.attachments.find((a) => a.name.toLowerCase().startsWith(`${f.id.toLowerCase()}-`))
+    const href = file ? attachmentPath(card.id, file.id) : chatHref
+    rows.push({
+      source: 'material', key: `material:${f.id}`, label: `${f.id} ${f.name}`,
+      note: f.status === 'pending' ? 'материал диалога · разбирается…' : `материал диалога${f.label ? ` · ${f.label}` : ''}`,
+      ...(href ? { href, ...(file ? { download: true } : {}) } : {}),
+    })
+  }
+  return rows
+}
+
+export function sizeLabel(bytes: number): string {
+  if (bytes < 1024) return `${bytes} Б`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`
+  return `${(bytes / 1024 / 1024).toFixed(1)} МБ`
 }
 
 export interface MoveRequest {

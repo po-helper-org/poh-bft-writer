@@ -13,8 +13,9 @@
  * обращении (идемпотентно) — сотрудники видят те же доски в UI Vikunja.
  */
 import {
-  BFT_STATUSES, escapeHtml, REQUEST_STATUSES, STATUS_NEEDS_ASSIGNEE, statusComment, statusOfComment,
+  BFT_STATUSES, currentRoles, escapeHtml, REQUEST_STATUSES, roleComment, rolesOfComments, STATUS_NEEDS_ASSIGNEE, statusComment, statusOfComment,
   type Board, type BoardKind, type Card, type Column, type LinkRef, type MoveRequest, type MoveResult, type Overview, type Person,
+  type RoleMark, type RoleRequest,
 } from './model.js'
 import type { Tracker } from './tracker.js'
 
@@ -30,9 +31,10 @@ interface VkTask {
   done: boolean
   assignees: VkUser[] | null
   labels: VkLabel[] | null
-  attachments: { file: { name: string } }[] | null
+  attachments: VkAttachment[] | null
   related_tasks: Record<string, VkRelated[] | null> | null
 }
+interface VkAttachment { id: number; created?: string; file: { name: string; size?: number } }
 interface VkBucket { id: number; title: string; position: number; count?: number; tasks?: VkTask[] | null }
 interface VkView { id: number; title: string; view_kind: string; default_bucket_id: number; done_bucket_id: number }
 interface VkProject { id: number; title: string; owner?: VkUser; views?: VkView[] }
@@ -64,12 +66,19 @@ export class BftBoards {
   private ready?: Promise<Ready>
   /** Момент входа в текущий статус: задача → колонка и время (сбрасывается, если колонка другая). */
   private readonly since = new Map<number, Since>()
+  /** Отметки ролей задачи (ADR-0031), из её комментариев; пишет setRole(). */
+  private readonly marks = new Map<number, RoleMark[]>()
+  /** Люди проекта последней загрузки: по логину отметки находим человека. */
+  private known: Person[] = []
 
   constructor(private readonly tracker: Tracker) {}
 
   async overview(): Promise<Overview> {
     const ready = await this.setup()
-    const [requests, bft, people] = await Promise.all([this.load(ready, 'requests'), this.load(ready, 'bft'), this.people(ready)])
+    // Люди — до досок: отметки ролей сопоставляются с ними по логину.
+    const people = await this.people(ready)
+    this.known = people
+    const [requests, bft] = await Promise.all([this.load(ready, 'requests'), this.load(ready, 'bft')])
     // Перекрёстные ссылки: у запроса — его БФТ, у БФТ — прикреплённые запросы.
     link(requests, bft, 'subtask')
     link(bft, requests, 'parenttask')
@@ -110,6 +119,56 @@ export class BftBoards {
     const entry = { bucketId: target.id, since: new Date().toISOString(), exact: true }
     this.since.set(task.id, entry)
     return { card: this.card(task, target, entry), bft }
+  }
+
+  /**
+   * Назначить роль заявки (ADR-0031). Аналитик БФТ — исполнитель задачи в трекере
+   * (как прежний «Ответственный»), PO и техлид — отметки-комментарии задачи.
+   * Каждое назначение — комментарий «👤 Роль: Имя (@логин)»: история и источник правды.
+   */
+  async setRole(req: RoleRequest): Promise<{ role: RoleRequest['role']; person: Person | null }> {
+    const ready = await this.setup()
+    const spec = BOARDS[req.kind]
+    if (!spec) throw new BadRequest(`неизвестная доска: ${String(req.kind)}`)
+    let task = await this.tracker.get<VkTask>(`/tasks/${req.taskId}`)
+    if (!task.labels?.some((l) => l.id === ready.labels[req.kind])) throw new BadRequest(`задача #${req.taskId} не с доски «${spec.view}»`)
+    const people = await this.people(ready)
+    const person = req.personId === null ? null : people.find((p) => p.id === req.personId)
+    if (person === undefined) throw new BadRequest(`человека #${String(req.personId)} нет среди участников проекта`)
+    if (req.role === 'analyst') {
+      if (!person) throw new BadRequest('Аналитика БФТ снять нельзя — назначьте другого: исполнитель нужен для «Ожидает PO»')
+      if (task.assignees?.[0]?.id === person.id && (task.assignees?.length ?? 0) === 1) return { role: req.role, person }
+      task = await this.assign(task, person.id)
+    } else {
+      const log = await this.roleLog(task.id)
+      const now = currentRoles(log)[req.role]
+      if ((now?.username ?? null) === (person?.username ?? null)) return { role: req.role, person }
+    }
+    await this.tracker.put(`/tasks/${task.id}/comments`, { comment: roleComment(req.role, person) })
+    const log = this.marks.get(task.id) ?? []
+    this.marks.set(task.id, [...log, { role: req.role, person, at: new Date().toISOString() }])
+    return { role: req.role, person }
+  }
+
+  /** Файл задачи доски (вложение Vikunja) — для скачивания со страницы. */
+  async attachment(taskId: number, attachmentId: number): Promise<{ name: string; body: Response }> {
+    const ready = await this.setup()
+    const task = await this.tracker.get<VkTask>(`/tasks/${taskId}`)
+    const onBoard = task.labels?.some((l) => l.id === ready.labels.requests || l.id === ready.labels.bft)
+    if (!onBoard) throw new BadRequest(`задача #${taskId} не с досок «Управления БФТ»`)
+    const file = task.attachments?.find((a) => a.id === attachmentId)
+    if (!file) throw new BadRequest(`у задачи #${taskId} нет файла #${attachmentId}`)
+    return { name: file.file.name, body: await this.tracker.download(`/tasks/${taskId}/attachments/${attachmentId}`) }
+  }
+
+  /** Отметки ролей задачи: из кэша или из её комментариев. */
+  private async roleLog(taskId: number): Promise<RoleMark[]> {
+    const known = this.marks.get(taskId)
+    if (known) return known
+    const comments = await this.tracker.get<VkComment[]>(`/tasks/${taskId}/comments`).catch(() => [] as VkComment[])
+    const log = rolesOfComments(comments, this.known).log
+    this.marks.set(taskId, log)
+    return log
   }
 
   /** Виды, колонки и лейблы — создаются один раз; при сбое следующий вызов пробует снова. */
@@ -211,9 +270,12 @@ export class BftBoards {
    */
   private async sinceOf(task: VkTask, bucket: VkBucket, view: VkView): Promise<Since> {
     const known = this.since.get(task.id)
-    if (known?.bucketId === bucket.id) return known
+    if (known?.bucketId === bucket.id && this.marks.has(task.id)) return known
     let entry: Since
     const comments = await this.tracker.get<VkComment[]>(`/tasks/${task.id}/comments`).catch(() => [] as VkComment[])
+    // Те же комментарии несут отметки ролей (ADR-0031) — читаем их заодно, без второго запроса.
+    this.marks.set(task.id, rolesOfComments(comments, this.known).log)
+    if (known?.bucketId === bucket.id) return known
     const mark = comments.filter((c) => statusOfComment(c.comment) === bucket.title).sort((a, b) => Date.parse(b.created) - Date.parse(a.created))[0]
     if (mark) entry = { bucketId: bucket.id, since: mark.created, exact: true }
     else if (bucket.id === view.default_bucket_id) entry = { bucketId: bucket.id, since: task.created, exact: true }
@@ -278,6 +340,8 @@ export class BftBoards {
 
   private card(task: VkTask, bucket: VkBucket, since: Since): Card {
     const owner = task.assignees?.[0]
+    // Человека из отметки — свежим из людей проекта (могли переименовать).
+    const log = (this.marks.get(task.id) ?? []).map((m) => ({ ...m, person: m.person ? this.known.find((p) => p.username === m.person!.username) ?? m.person : null }))
     return {
       id: task.id,
       title: task.title,
@@ -287,6 +351,9 @@ export class BftBoards {
       sinceExact: since.exact,
       created: task.created,
       assignee: owner ? personOf(owner) : null,
+      roles: currentRoles(log),
+      roleLog: log,
+      attachments: (task.attachments ?? []).map((a) => ({ id: a.id, name: a.file.name, ...(a.file.size ? { size: a.file.size } : {}), ...(a.created ? { created: a.created } : {}) })),
       links: [],
       hasHtml: !!task.attachments?.some((a) => /\.html?$/i.test(a.file.name)),
       ...(task.description ? { description: task.description } : {}),
