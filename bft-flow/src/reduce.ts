@@ -7,6 +7,8 @@ import { COLUMN_CANCELLED, COLUMN_ESTIMATE, COLUMN_NEEDS_PO, COLUMN_TO_WORK_PREF
 export const TIMELINE_MAX = 200
 export const SEEN_MAX = 500
 export const INBOX_MAX = 50
+/** Отправка формы без пересборки: ответы вносит ИИ-агент правок (ADR-0027, дополнение). */
+export const AGENT_REASON = 'ответы вносит ИИ-агент точечными правками'
 
 const SUMMARY: Partial<Record<BftEvent['kind'], string>> = {
   registered: 'Заявка заведена',
@@ -165,7 +167,8 @@ export function nextInbox(inbox: readonly InboxEntry[], event: BftEvent, pending
         ...(sub.author ? { author: sub.author } : {}), addressees: sub.addressees ?? [], saved: sub.saved ?? 0, unknown: sub.unknown ?? 0,
         ...(sub.coveredBy ? { coveredBy: sub.coveredBy } : {}),
         rebuild: sub.coveredBy ? { state: 'ready', at: sub.coveredBy, reason: 'учтено сборкой, начатой после ответов' }
-          : due ? { state: 'waiting', dueAt: due } : { state: 'skipped', at: event.at, reason: 'пересборку по ответам цикл не ведёт' },
+          : due ? { state: 'waiting', dueAt: due }
+          : { state: 'skipped', at: event.at, reason: event.data?.applyBy === 'agent' ? AGENT_REASON : 'пересборку по ответам цикл не ведёт' },
       }
       return [...moved, entry].slice(-INBOX_MAX)
     }

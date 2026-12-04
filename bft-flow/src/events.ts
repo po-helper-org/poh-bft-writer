@@ -69,6 +69,8 @@ export interface BftEvent {
     error?: string
     /** formAnswered: через сколько после ответа пересобрать полный БФТ (пауза — отвечают пачкой). */
     rebuildAfterMs?: number
+    /** formAnswered: ответы вносит ИИ-агент точечными правками (ADR-0027, дополнение) — пересборки нет. */
+    applyBy?: 'agent'
     /** formAnswered: одна отправка формы — кто, кому были вопросы, сколько ответов (тексты — в файле формы). */
     submission?: FormSubmission
     [key: string]: unknown

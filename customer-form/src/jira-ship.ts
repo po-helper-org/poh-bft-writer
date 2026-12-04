@@ -508,7 +508,7 @@ async function walkIssue(
       await run('jira_transition_issue', { issue_key: walk.issue, transition_id: t.id })
     } catch (e) {
       const message = (e as Error).message
-      if (/checklist/i.test(message) && !checklistField) throw reject(`${message}. Переход требует отмеченного чек-листа: задайте поле чек-листа (checklistField, например customfield_…) в «Настройки → JIRA» — портал отметит пункты перед закрытием.`)
+      if (/checklist/i.test(message) && !checklistField) throw reject(`${message}. Переход требует отмеченного чек-листа: задайте поле чек-листа (checklistField, например customfield_…) в «Настройки → Интеграции → Публикация в JIRA» — портал отметит пункты перед закрытием.`)
       throw e
     }
     status = await statusOf()
