@@ -360,8 +360,11 @@ const DEEP_STAGES: { key: string; title: string; note: string }[] = [
 ]
 
 const WAITING = {
-  fast: { stages: STAGES, title: 'Уже готовлю БФТ-документ', lead: 'Буквально 3 минуты. Документ откроется здесь сам — ничего обновлять не нужно.', usual: 'обычно до 3 минут', tau: 70, late: 240 },
-  deep: { stages: DEEP_STAGES, title: 'Пишу полный БФТ-документ', lead: 'Обычно от минуты до пяти — зависит от модели. Документ откроется здесь сам — ничего обновлять не нужно, можно закрыть вкладку и вернуться.', usual: 'обычно до 5 минут', tau: 60, late: 480 },
+  fast: { stages: STAGES, title: 'Уже готовлю БФТ-документ', lead: 'Буквально 3 минуты. Документ откроется здесь сам — ничего обновлять не нужно.', usual: 'обычно до 3 минут', tau: 70, late: 240,
+    lateNote: 'Дольше обычного. Загляните в чат слева: возможно, ассистент задал вопрос — ответьте, и сборка продолжится.' },
+  // Полный БФТ собирает портал без вопросов в чате; зависшую сборку сторож через 30 мин помечает «сбой» (deep-watch.ts).
+  deep: { stages: DEEP_STAGES, title: 'Пишу полный БФТ-документ', lead: 'Обычно от минуты до пяти — зависит от модели. Документ откроется здесь сам — ничего обновлять не нужно, можно закрыть вкладку и вернуться.', usual: 'обычно до 5 минут', tau: 60, late: 480,
+    lateNote: 'Сборка идёт дольше обычного (иногда до 15–20 минут — модель отвечает медленно). Если через 30 минут от начала документа не будет, сборка будет помечена как сбой и здесь появится кнопка «Собрать заново».' },
 } as const
 
 /**
@@ -371,7 +374,7 @@ const WAITING = {
  */
 export function waitingPage(sessionId: string, progress: { stage: string; startedAt: string }, statusUrl: string, kind: 'fast' | 'deep' = 'fast'): string {
   const view = WAITING[kind]
-  const cfg = JSON.stringify({ sessionId, statusUrl, startedAt: progress.startedAt, stage: progress.stage, order: view.stages.map((s) => s.key), tau: view.tau, late: view.late }).replace(/</g, '\\u003c')
+  const cfg = JSON.stringify({ sessionId, statusUrl, startedAt: progress.startedAt, stage: progress.stage, order: view.stages.map((s) => s.key), tau: view.tau, late: view.late, lateNote: view.lateNote }).replace(/</g, '\\u003c')
   const stages = view.stages.map((s, i) => `<li data-stage="${s.key}" data-i="${i}"><span class="dot"></span><div><b>${esc(s.title)}</b><small>${esc(s.note)}</small></div></li>`).join('')
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${FAVICON_TAG}
 <title>${esc(view.title)}</title>
@@ -445,8 +448,8 @@ li.now small{ color:#555; }
     document.getElementById("elapsed").textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
     // К концу трёх минут полоса подходит к 95% и дальше почти не движется.
     document.getElementById("bar").style.width = (95 * (1 - Math.exp(-s / CFG.tau))).toFixed(1) + "%";
-    // Дольше обычного — скорее всего ассистент ждёт ответа в чате.
-    if(s > CFG.late) document.getElementById("foot").textContent = "Дольше обычного. Загляните в чат слева: возможно, ассистент задал вопрос — ответьте, и сборка продолжится.";
+    // Дольше обычного: быстрая версия — скорее всего ассистент ждёт ответа в чате; полный БФТ — сторож сборок.
+    if(s > CFG.late) document.getElementById("foot").textContent = CFG.lateNote;
   }
   function poll(){
     fetch(CFG.statusUrl + "?session=" + encodeURIComponent(CFG.sessionId), { cache: "no-store" })

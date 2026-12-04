@@ -52,6 +52,9 @@ export interface InboxEntry {
 
 const RETRY_AFTER_MS = 30_000
 
+/** Исход отправки события в цикл заявки (Lifecycle.deliver). */
+export type LifecycleDelivery = 'delivered' | 'closed' | 'failed'
+
 export class Lifecycle {
   private client?: Promise<Client>
   private failedAt = 0
@@ -80,10 +83,20 @@ export class Lifecycle {
     return this.client.catch(() => undefined)
   }
 
-  /** Событие заявки → её цикл (заводит цикл, если его ещё нет). false — не доставлено. */
+  /** Событие заявки → её цикл (заводит цикл, если его ещё нет). false — не доставлено (дошлём позже). */
   async record(request: LifecycleRequest, event: LifecycleEvent): Promise<boolean> {
+    return (await this.deliver(request, event)) !== 'failed'
+  }
+
+  /**
+   * То же, но с исходом: «delivered» — цикл принял событие и сам его обработает;
+   * «closed» — цикл заявки уже закрыт (передан в работу, отменён) и событие не обработает;
+   * «failed» — Temporal недоступен. Кто ждёт от цикла действия (сборки), различает
+   * «closed» и «delivered»: закрытый цикл ничего не сделает — делать самому.
+   */
+  async deliver(request: LifecycleRequest, event: LifecycleEvent): Promise<LifecycleDelivery> {
     const client = await this.connect()
-    if (!client) return false
+    if (!client) return 'failed'
     try {
       await client.workflow.signalWithStart(WORKFLOW_TYPE, {
         workflowId: workflowIdOf(request.taskId),
@@ -95,16 +108,16 @@ export class Lifecycle {
         // администратором (terminate — например, пересбор теневой истории) — заводим заново.
         workflowIdReusePolicy: 'ALLOW_DUPLICATE_FAILED_ONLY',
       })
-      return true
+      return 'delivered'
     } catch (e) {
       // Цикл закрыт (отменён, передан в исполнение): события ему больше не нужны — не повторяем.
       if ((e as Error).name === 'WorkflowExecutionAlreadyStartedError') {
         if (!this.closed.has(request.taskId)) this.log(`[customer-form] жизненный цикл #${request.taskId}: цикл закрыт — события больше не шлём`)
         this.closed.add(request.taskId)
-        return true
+        return 'closed'
       }
       this.log(`[customer-form] жизненный цикл #${request.taskId}: событие ${event.kind} не доставлено — ${(e as Error).message}`)
-      return false
+      return 'failed'
     }
   }
 
