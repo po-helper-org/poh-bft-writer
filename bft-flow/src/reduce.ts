@@ -53,6 +53,19 @@ function formWaits(addressees: readonly string[]): Wait[] {
   return ['customer', ...teams]
 }
 
+/** Полный БФТ готов и не пересобирается: передача «В работу» закрывает цикл. */
+const deepSettled = (state: Pick<LifecycleState, 'stage' | 'round'>): boolean =>
+  state.round > 0 && state.stage !== 'deep' && state.stage !== 'rebuilding'
+
+/**
+ * «В работу»: полный БФТ готов — цикл закрыт; ещё нет или собирается — стадия прежняя,
+ * перенос запомнен (`handoff`), закроет готовая сборка. Иначе сборку, правки и ответы
+ * формы после переноса цикл бы не видел (заявка #15: полный БФТ попросили после переноса).
+ */
+function handOff(state: LifecycleState): { stage: Stage; waitingFor: Wait[] } {
+  return deepSettled(state) ? { stage: 'handed_off', waitingFor: [] } : { stage: state.stage, waitingFor: state.waitingFor }
+}
+
 /** Стадия и ожидания после события; undefined — событие стадию не меняет. */
 function transition(state: LifecycleState, event: BftEvent): { stage: Stage; waitingFor: Wait[]; round?: number } | undefined {
   const building = state.stage === 'agreement' || state.stage === 'rebuilding' || state.round > 0
@@ -84,7 +97,7 @@ function transition(state: LifecycleState, event: BftEvent): { stage: Stage; wai
       // Решения PO на доске (цикл сам в эти колонки не переносит).
       const to = String(event.data?.to ?? '')
       if (to === COLUMN_CANCELLED) return { stage: 'cancelled', waitingFor: [] }
-      if (to.startsWith(COLUMN_TO_WORK_PREFIX)) return { stage: 'handed_off', waitingFor: [] }
+      if (to.startsWith(COLUMN_TO_WORK_PREFIX)) return handOff(state)
       if (to === COLUMN_ESTIMATE) return { stage: 'validated', waitingFor: ['po'] }
       if (to === COLUMN_NEEDS_PO) return { stage: state.stage, waitingFor: ['po'] }
       return undefined
@@ -92,7 +105,7 @@ function transition(state: LifecycleState, event: BftEvent): { stage: Stage; wai
     case 'validated':
       return { stage: 'validated', waitingFor: ['po'] }
     case 'handedOff':
-      return { stage: 'handed_off', waitingFor: [] }
+      return handOff(state)
     case 'cancelled':
       return { stage: 'cancelled', waitingFor: [] }
     default:
@@ -182,7 +195,15 @@ export function reduce(state: LifecycleState, event: BftEvent): LifecycleState {
   if (state.seen.includes(event.eventId) || isTerminal(state.stage)) return state
   // Колонку видели раньше, чем её поставили (снимок портала отстал от переноса циклом) — устаревшее.
   if (event.kind === 'trackerObserved' && state.columnAt && event.at < state.columnAt) return state
-  const next = transition(state, event)
+  const moved = transition(state, event)
+  const handingOff = (event.kind === 'handedOff' || (event.kind === 'trackerObserved' && String(event.data?.to ?? '').startsWith(COLUMN_TO_WORK_PREFIX)))
+    && moved?.stage !== 'handed_off'
+  const handoff = handingOff ? { at: event.at, ...(event.kind === 'trackerObserved' ? { column: String(event.data?.to) } : {}) }
+    // PO вернул карточку из «В работу» (в другую колонку) — передачу отменил.
+    : event.kind === 'trackerObserved' && typeof event.data?.to === 'string' ? undefined : state.handoff
+  // Передача ждала полного БФТ — готов (и не пересобирается): закрываем цикл.
+  const next = handoff && moved && moved.stage !== 'cancelled' && deepSettled({ stage: moved.stage, round: moved.round ?? state.round })
+    ? { ...moved, stage: 'handed_off' as Stage, waitingFor: [] as Wait[] } : moved
   const stage = next?.stage ?? state.stage
   const artifact = event.data?.artifact
   const artifacts = { ...state.artifacts }
@@ -200,6 +221,7 @@ export function reduce(state: LifecycleState, event: BftEvent): LifecycleState {
   return {
     ...state,
     ...column,
+    ...(handoff && stage !== 'handed_off' ? { handoff } : { handoff: undefined }),
     ...(formOpen ? { formOpen } : { formOpen: undefined }),
     rebuild,
     ...(inbox.length ? { inbox } : {}),
@@ -216,6 +238,6 @@ export function reduce(state: LifecycleState, event: BftEvent): LifecycleState {
 }
 
 export function statusOf(state: LifecycleState): LifecycleStatus {
-  const { taskId, slug, title, stage, waitingFor, round, questions, artifacts, rebuild, build, column, events, createdAt, updatedAt } = state
-  return { taskId, slug, title, stage, waitingFor, round, ...(questions ? { questions } : {}), artifacts, ...(rebuild ? { rebuild } : {}), ...(build ? { build } : {}), ...(column ? { column } : {}), events, createdAt, updatedAt }
+  const { taskId, slug, title, stage, waitingFor, round, questions, artifacts, rebuild, build, column, handoff, events, createdAt, updatedAt } = state
+  return { taskId, slug, title, stage, waitingFor, round, ...(questions ? { questions } : {}), artifacts, ...(rebuild ? { rebuild } : {}), ...(build ? { build } : {}), ...(column ? { column } : {}), ...(handoff ? { handoff } : {}), events, createdAt, updatedAt }
 }
