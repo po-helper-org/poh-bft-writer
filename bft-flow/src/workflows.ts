@@ -104,6 +104,9 @@ const causeOf = (e: unknown): string => {
 
 export async function BftLifecycle(input: LifecycleInput): Promise<LifecycleStatus> {
   let state: LifecycleState = input.carry ?? initialState(input)
+  // «В работу» ждёт полный БФТ (#98) — только в историях, записанных с этим правилом:
+  // закрытый раньше цикл при повторе (запрос статуса) иначе расходится с историей.
+  const rules = { handoffWaitsDeep: patched('handoff-waits-deep') }
   const queue: BftEvent[] = []
   /** Итоги дочерних сборок, ещё не применённые. */
   const finished: DeepBuildResult[] = []
@@ -209,7 +212,7 @@ export async function BftLifecycle(input: LifecycleInput): Promise<LifecycleStat
     while (queue.length) {
       const event = queue.shift()!
       const before = state
-      state = reduce(state, event)
+      state = reduce(state, event, rules)
       if (state !== before) {
         inRun++
         // Просьба собрать (не повтор): идёт сборка — уже собираем, вторую не ставим.

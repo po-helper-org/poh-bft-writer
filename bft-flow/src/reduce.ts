@@ -53,6 +53,17 @@ function formWaits(addressees: readonly string[]): Wait[] {
   return ['customer', ...teams]
 }
 
+export interface ReduceOptions {
+  /**
+   * «В работу» до готового полного БФТ не закрывает цикл (ждёт сборку). false — прежнее
+   * правило (закрывает сразу): так читаются истории, записанные до этого правила, —
+   * иначе повтор истории расходится с записанным завершением (nondeterminism).
+   */
+  handoffWaitsDeep: boolean
+}
+
+const DEFAULTS: ReduceOptions = { handoffWaitsDeep: true }
+
 /** Полный БФТ готов и не пересобирается: передача «В работу» закрывает цикл. */
 const deepSettled = (state: Pick<LifecycleState, 'stage' | 'round'>): boolean =>
   state.round > 0 && state.stage !== 'deep' && state.stage !== 'rebuilding'
@@ -62,12 +73,12 @@ const deepSettled = (state: Pick<LifecycleState, 'stage' | 'round'>): boolean =>
  * перенос запомнен (`handoff`), закроет готовая сборка. Иначе сборку, правки и ответы
  * формы после переноса цикл бы не видел (заявка #15: полный БФТ попросили после переноса).
  */
-function handOff(state: LifecycleState): { stage: Stage; waitingFor: Wait[] } {
-  return deepSettled(state) ? { stage: 'handed_off', waitingFor: [] } : { stage: state.stage, waitingFor: state.waitingFor }
+function handOff(state: LifecycleState, opts: ReduceOptions): { stage: Stage; waitingFor: Wait[] } {
+  return !opts.handoffWaitsDeep || deepSettled(state) ? { stage: 'handed_off', waitingFor: [] } : { stage: state.stage, waitingFor: state.waitingFor }
 }
 
 /** Стадия и ожидания после события; undefined — событие стадию не меняет. */
-function transition(state: LifecycleState, event: BftEvent): { stage: Stage; waitingFor: Wait[]; round?: number } | undefined {
+function transition(state: LifecycleState, event: BftEvent, opts: ReduceOptions): { stage: Stage; waitingFor: Wait[]; round?: number } | undefined {
   const building = state.stage === 'agreement' || state.stage === 'rebuilding' || state.round > 0
   switch (event.kind) {
     case 'scenarioProposed':
@@ -97,7 +108,7 @@ function transition(state: LifecycleState, event: BftEvent): { stage: Stage; wai
       // Решения PO на доске (цикл сам в эти колонки не переносит).
       const to = String(event.data?.to ?? '')
       if (to === COLUMN_CANCELLED) return { stage: 'cancelled', waitingFor: [] }
-      if (to.startsWith(COLUMN_TO_WORK_PREFIX)) return handOff(state)
+      if (to.startsWith(COLUMN_TO_WORK_PREFIX)) return handOff(state, opts)
       if (to === COLUMN_ESTIMATE) return { stage: 'validated', waitingFor: ['po'] }
       if (to === COLUMN_NEEDS_PO) return { stage: state.stage, waitingFor: ['po'] }
       return undefined
@@ -105,7 +116,7 @@ function transition(state: LifecycleState, event: BftEvent): { stage: Stage; wai
     case 'validated':
       return { stage: 'validated', waitingFor: ['po'] }
     case 'handedOff':
-      return handOff(state)
+      return handOff(state, opts)
     case 'cancelled':
       return { stage: 'cancelled', waitingFor: [] }
     default:
@@ -191,11 +202,13 @@ export function nextInbox(inbox: readonly InboxEntry[], event: BftEvent, pending
 }
 
 /** Применить событие. Повтор (тот же eventId) и события после закрытия цикла — без изменений. */
-export function reduce(state: LifecycleState, event: BftEvent): LifecycleState {
+export function reduce(state: LifecycleState, event: BftEvent, options?: ReduceOptions): LifecycleState {
+  // events.reduce(reduce, …) передаёт третьим аргументом индекс — это не правила.
+  const opts = typeof options === 'object' && options ? options : DEFAULTS
   if (state.seen.includes(event.eventId) || isTerminal(state.stage)) return state
   // Колонку видели раньше, чем её поставили (снимок портала отстал от переноса циклом) — устаревшее.
   if (event.kind === 'trackerObserved' && state.columnAt && event.at < state.columnAt) return state
-  const moved = transition(state, event)
+  const moved = transition(state, event, opts)
   const handingOff = (event.kind === 'handedOff' || (event.kind === 'trackerObserved' && String(event.data?.to ?? '').startsWith(COLUMN_TO_WORK_PREFIX)))
     && moved?.stage !== 'handed_off'
   const handoff = handingOff ? { at: event.at, ...(event.kind === 'trackerObserved' ? { column: String(event.data?.to) } : {}) }
