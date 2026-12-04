@@ -73,6 +73,8 @@ export interface BftEvent {
     /** published: куда отправлен БФТ и ссылка на страницу / эпик. */
     target?: 'confluence' | 'jira'
     url?: string
+    /** formAnswered: ответы вносит ИИ-агент точечными правками (ADR-0027, дополнение) — пересборки нет. */
+    applyBy?: 'agent'
     /** formAnswered: одна отправка формы — кто, кому были вопросы, сколько ответов (тексты — в файле формы). */
     submission?: FormSubmission
     [key: string]: unknown

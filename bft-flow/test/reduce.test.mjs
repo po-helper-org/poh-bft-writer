@@ -320,3 +320,23 @@ test('старые записи о публикации (note confluence:publish
   assert.equal(s.stage, 'agreement')
   assert.equal(s.estimate, undefined)
 })
+
+test('ответы формы — ИИ-агенту (applyBy: agent): событие в хронике и во «Входящих», пересборки нет', () => {
+  const event = answered(at(1), { author: 'Мария Тестова' })
+  delete event.data.rebuildAfterMs
+  event.data.applyBy = 'agent'
+  const s = reduce(agreed(), event)
+  assert.equal(s.rebuild, undefined, 'таймер пересборки не заводится')
+  assert.equal(s.stage, 'agreement', 'стадия прежняя — документ не блокируется')
+  assert.equal(s.inbox.length, 1)
+  assert.equal(s.inbox[0].rebuild.state, 'skipped')
+  assert.match(s.inbox[0].rebuild.reason, /ИИ-агент/)
+  assert.equal(s.timeline.at(-1).kind, 'formAnswered')
+})
+
+test('старое событие без applyBy и без паузы — прежняя причина (повтор истории не меняется)', () => {
+  const event = answered(at(1), {})
+  delete event.data.rebuildAfterMs
+  const s = reduce(agreed(), event)
+  assert.equal(s.inbox[0].rebuild.reason, 'пересборку по ответам цикл не ведёт')
+})

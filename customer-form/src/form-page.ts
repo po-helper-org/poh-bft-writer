@@ -195,7 +195,7 @@ export function formPage(form: BftForm, version: FormVersion, opts: FormPageOpts
 <div class="card head">
 <h1>${esc(formTitle(form.title))}</h1>
 <p>Ответьте на то, что знаете. Остальное оставьте пустым или отметьте «Не знаю / не ко мне».</p>
-<p>Отвечать можно частями: сохранённые ответы не пропадут. Через пару минут после отправки требования пересоберутся с вашими ответами.</p>
+<p>Отвечать можно частями: сохранённые ответы не пропадут. После отправки требования уточняются по каждому ответу — документ целиком не пересобирается.</p>
 <p><a class="preview" href="${esc(opts.previewHref)}" target="_blank" rel="noopener">Открыть БФТ целиком (только чтение)</a></p>
 <hr class="hr">
 <p class="meta">Версия формы ${version.v} · обновлена ${esc(when(version.at))} · вопросов ${total}, отвечено ${answered}</p>
@@ -241,7 +241,9 @@ send.addEventListener('click', function(){
       var t=new Date(res.j.at||Date.now()).toLocaleTimeString('ru-RU',{ hour:'2-digit', minute:'2-digit' });
       var mins=res.j.rebuildAfterMs ? Math.max(1, Math.round(res.j.rebuildAfterMs/60000)) : 2;
       document.getElementById('sentTitle').textContent='✓ Ответы отправлены в '+t+' — ответов: '+res.j.saved;
-      document.getElementById('sentText').textContent=res.j.recorded
+      document.getElementById('sentText').textContent=res.j.agent
+        ? 'Ответы записаны в заявку: автор БФТ их видит, требования уточняются по каждому ответу в течение нескольких минут.'
+        : res.j.recorded
         ? 'Отправка записана в заявку: автор БФТ её видит. Примерно через '+mins+' мин требования пересоберутся с вашими ответами.'
         : 'Ответы сохранены. Запись в заявку дойдёт в течение минуты, затем требования пересоберутся с вашими ответами.';
       var box=document.getElementById('sent'); box.hidden=false; box.scrollIntoView({ behavior:'smooth', block:'center' });
