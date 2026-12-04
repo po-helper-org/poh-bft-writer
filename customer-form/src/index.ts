@@ -66,7 +66,7 @@ import { formInfo, type FormInfo } from './info-form.js'
 import { withPageTheme } from './page-theme.js'
 import { bftFastPage } from './bft-fast-route.js'
 import { withAgent } from './agent-page.js'
-import { canUndo, dshModel, newRevision, normalizeRemarks, poWords, queueRemarks, readRevisions, reviewDue, reviseDeep, revisionsContext, saveRevisions, sinceReview, undoRevision, type Revision, type TextModel } from './bft-revise.js'
+import { canUndo, dshModel, newRevision, normalizeRemarks, planQueue, poWords, queueRemarks, readRevisions, reviewDue, reviseDeep, revisionsContext, saveRevisions, sinceReview, undoRevision, type Revision, type TextModel } from './bft-revise.js'
 import { docRevOf, pickBlocks } from './doc-sections.js'
 import { reviewAgentFrom, reviewAgentModel } from './review-agent.js'
 import { ProviderHealth } from './provider-health.js'
@@ -1748,6 +1748,8 @@ export function apply(ctx: HarnessContext): void {
 
     // ИИ-агент правок полного БФТ (ADR-0021): замечания со страницы документа → точечные правки → проверка → страница.
     const reviseLocks = new Map<string, Promise<unknown>>()
+    /** Старт портала: неудачи прошлой сборки не запрещают повтор замечания (planQueue). */
+    const BOOT_AT = new Date().toISOString()
     /** Журнал правок заявки — под замком: ход агента и новые запросы пишут его одновременно. */
     const withRevisions = <T>(slug: string, fn: (list: Revision[]) => Promise<{ list?: Revision[]; value: T }>): Promise<T> => {
       const fast = fastFiles(FAST_ROOT, slug)
@@ -1831,9 +1833,14 @@ export function apply(ctx: HarnessContext): void {
         if (typeof remarks === 'string') return Response.json({ error: remarks }, { status: 400 })
         const author = typeof body.author === 'string' ? body.author.trim() : ''
         const tasks = queueRemarks(remarks, author || undefined)
-        await withRevisions(got.slug, async (list) => ({ list: [...list, ...tasks], value: undefined }))
+        // Повтор того же замечания — не вторая задача; не вышедшее дважды на этой версии — не ставим.
+        const plan = await withRevisions(got.slug, async (list) => {
+          const p = planQueue(list, tasks, BOOT_AT)
+          return p.add.length ? { list: [...list, ...p.add], value: p } : { value: p }
+        })
+        if (!plan.ids.length) return Response.json({ error: plan.refused.join('\n') }, { status: 409 })
         drainQueue(got.ticket, got.slug, sessionId)
-        return Response.json({ ok: true, ids: tasks.map((t) => t.id) })
+        return Response.json({ ok: true, ids: plan.ids, ...(plan.refused.length ? { refused: plan.refused } : {}) })
       },
     }), 'customer-form: /api/customer-form.bftRevise')
 

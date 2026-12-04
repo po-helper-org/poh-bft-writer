@@ -146,20 +146,25 @@ function script(cfg: AgentLayer): string {
   return `<script id="bft-agent">
 (function(){
   var CFG = ${json};
-  var SENT_KEY = CFG.store + "-agent-sent", WHO_KEY = "bft-agent-author", OPEN_KEY = "bft-agent-open";
+  var SENT_KEY = CFG.store + "-agent-sent", FAIL_KEY = CFG.store + "-agent-failed", WHO_KEY = "bft-agent-author", OPEN_KEY = "bft-agent-open";
   function $(id){ return document.getElementById(id); }
   function esc(s){ return String(s == null ? "" : s).replace(/[&<>"]/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); }
   function get(k, d){ try{ var v = localStorage.getItem(k); return v == null ? d : v; }catch(e){ return d; } }
   function put(k, v){ try{ localStorage.setItem(k, v); }catch(e){} }
   function comments(){ try{ return JSON.parse(get(CFG.store, "[]")) || []; }catch(e){ return []; } }
   function sentSet(){ try{ return JSON.parse(get(SENT_KEY, "[]")) || []; }catch(e){ return []; } }
-  function pending(){ var sent = sentSet(); return comments().filter(function(c){ return !c.closedAt && sent.indexOf(c.ts) < 0; }); }
+  // Не вышедшие у агента — отдельно (общий ключ для всех вкладок): сами не уходят снова, только кнопкой.
+  function failSet(){ try{ return JSON.parse(get(FAIL_KEY, "[]")) || []; }catch(e){ return []; } }
+  function markFailed(ts){ put(FAIL_KEY, JSON.stringify(failSet().filter(function(t){ return ts.indexOf(t) < 0; }).concat(ts).slice(-500))); }
+  function unmarkFailed(ts){ put(FAIL_KEY, JSON.stringify(failSet().filter(function(t){ return ts.indexOf(t) < 0; }))); }
+  function pending(){ var sent = sentSet(), failed = failSet(); return comments().filter(function(c){ return !c.closedAt && sent.indexOf(c.ts) < 0 && failed.indexOf(c.ts) < 0; }); }
+  function retryable(){ var failed = failSet(); return comments().filter(function(c){ return !c.closedAt && failed.indexOf(c.ts) >= 0; }); }
   function when(iso){ try{ return new Date(iso).toLocaleString("ru-RU", { day:"numeric", month:"short", hour:"2-digit", minute:"2-digit" }); }catch(e){ return ""; } }
 
   // Страница при обновлении документа закрывает все открытые замечания (bft-html-export.js) —
   // те, что агенту не уходили, возвращаем: их ещё не вносили.
   function reopenUnsent(){
-    var sent = sentSet(), now = Date.now(), changed = false;
+    var sent = sentSet().concat(failSet()), now = Date.now(), changed = false;
     var list = comments().map(function(c){
       if(c.closedAt && sent.indexOf(c.ts) < 0 && now - Date.parse(c.closedAt) < 120000){
         changed = true; var x = Object.assign({}, c); delete x.closedAt; delete x.iteration; return x;
@@ -197,17 +202,14 @@ function script(cfg: AgentLayer): string {
       .catch(function(e){ onFail && onFail(); btn.classList.add("fail"); message("Не отправилось: " + e.message); });
   }
   // Замечания со страницы — агенту. Отмечаем отправленными до ответа (опрос не
-  // отправит их второй раз), не ушли — снимаем отметку.
+  // отправит их второй раз); не ушли — в «не вышло»: дальше только кнопкой.
   function sendComments(list){
-    list = list || pending();
+    list = list || pending().concat(retryable());
     if(!list.length) return;
     var ts = list.map(function(c){ return c.ts; });
-    put(SENT_KEY, JSON.stringify(sentSet().concat(ts).slice(-500)));
-    send(list.map(function(c){ return { section: c.section, quote: c.quote || "", text: c.text, ref: String(c.ts) }; }), null, function(){
-      // Не ушли — не повторять по кругу: дальше только кнопкой «Отправить ИИ-агенту» в колонке.
-      if(baseline) baseline = baseline.concat(ts);
-      put(SENT_KEY, JSON.stringify(sentSet().filter(function(t){ return ts.indexOf(t) < 0; })));
-    });
+    put(SENT_KEY, JSON.stringify(sentSet().filter(function(t){ return ts.indexOf(t) < 0; }).concat(ts).slice(-500)));
+    unmarkFailed(ts);
+    send(list.map(function(c){ return { section: c.section, quote: c.quote || "", text: c.text, ref: String(c.ts) }; }), null, function(){ markFailed(ts); });
   }
   // Новое замечание (выделение, точка у [УТОЧНИТЬ]) уходит агенту сразу.
   // Те, что лежали до открытия страницы, — кнопкой «Отправить ИИ-агенту» в разделе «Комментарии» колонки.
@@ -239,13 +241,13 @@ function script(cfg: AgentLayer): string {
       $("agComments").hidden = !n;
       $("agCTotal").textContent = n ? String(n) : "";
       $("agCount").textContent = n ? String(n) : "";
-      $("agSendPanel").disabled = !pending().length;
+      $("agSendPanel").disabled = !pending().length && !retryable().length;
     }
     if(count) new MutationObserver(sync).observe(count, { childList: true, characterData: true, subtree: true });
     new MutationObserver(sync).observe(list, { childList: true });
     sync();
   }
-  $("agSendPanel").addEventListener("click", function(){ if(pending().length) sendComments(); else message("Все замечания уже у ИИ-агента."); });
+  $("agSendPanel").addEventListener("click", function(){ if(pending().length || retryable().length) sendComments(); else message("Все замечания уже у ИИ-агента."); });
 
   // Светящаяся точка у «Комментариев»: после локальных правок — полное ревью согласованности.
   var dot = document.createElement("button");
@@ -364,16 +366,22 @@ function script(cfg: AgentLayer): string {
       })
       .catch(function(){ return false; });
   }
-  // Отправленные замечания: внесено — закрыть на странице; не вышло — вернуть в «к отправке».
+  // Отправленные замечания: внесено — закрыть на странице; не вышло — в «не вышло»
+  // (сами не уходят снова ни из этой вкладки, ни из соседней — только кнопкой «Отправить ИИ-агенту»).
   function settleComments(done){
     if(!done.length) return;
     var refs = {}, retry = {};
-    done.forEach(function(r){ (r.remarks || []).forEach(function(m){ if(m.ref){ if(r.stage === "ready") refs[m.ref] = 1; else retry[m.ref] = 1; } }); });
+    // «Не внесено» (агент сам признал или документ не изменился) — не закрываем, как неудачу.
+    done.forEach(function(r){ (r.remarks || []).forEach(function(m, i){
+      if(!m.ref) return;
+      var res = (r.results || []).filter(function(x){ return x.n === i + 1; })[0];
+      if(r.stage === "ready" && !(res && res.status === "skipped")) refs[m.ref] = 1; else retry[m.ref] = 1;
+    }); });
     var now = new Date().toISOString(), changed = false;
     var list = comments().map(function(c){ if(refs[String(c.ts)] && !c.closedAt){ changed = true; var x = Object.assign({}, c); x.closedAt = now; x.iteration = 0; return x; } return c; });
     if(changed) put(CFG.store, JSON.stringify(list));
-    if(baseline) baseline = baseline.concat(Object.keys(retry).map(Number));
-    if(Object.keys(retry).length) put(SENT_KEY, JSON.stringify(sentSet().filter(function(ts){ return !retry[String(ts)]; })));
+    var again = comments().filter(function(c){ return retry[String(c.ts)] && !c.closedAt; }).map(function(c){ return c.ts; });
+    if(again.length) markFailed(again);
     if(changed && window.bftReview) window.bftReview.render();
     renderPending();
   }

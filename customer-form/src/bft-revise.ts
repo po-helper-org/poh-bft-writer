@@ -15,7 +15,8 @@ import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { anchorOf, deepFiles, generate, goldenCanon, lintDoc, python, readDeepState, readIntake, RULES, saveDeepState, type DeepRoute, type LlmLike, type QualityFinding } from './bft-deep.js'
 import type { FastFiles } from './bft-fast.js'
-import { check, checkContext, formatFinding } from './canon-check.js'
+import { check, checkContext, formatFinding, scrubIds } from './canon-check.js'
+import { CANON_ID, ID_RE, parseCanon, renderRow, splitRow } from './canon-table.js'
 import { canonOf } from './forms.js'
 import { changedBlocks } from './doc-sections.js'
 import { collectQuestions } from './questions.js'
@@ -103,6 +104,7 @@ status: applied — внесено; already — в документе уже т�
 - Замечание PO — источник факта наравне со словами заказчика: «подтверждаю» к [УТОЧНИТЬ] — убери маркер и оставь утверждение; ответ на вопрос — впиши его вместо маркера.
 - «Открытый вопрос» в замечании — маркер [УТОЧНИТЬ у {адресат}: {вопрос}?] в той ячейке или строке, к которой он относится; адресат — из замечания, иначе тот, кто может ответить (заказчик, команда, PO).
 - «Убрать» — удали фрагмент; если это ячейка таблицы, оставь ячейку с короткой формулировкой или «—», число колонок не меняй.
+- Убрать требование (строку с ID: ФТ-5, ПТ-2…) — удали его строку целиком. Номера остальных требований НЕ меняй (ФТ-6 остаётся ФТ-6, без перенумерации). Ссылки на удалённый ID в других разделах («Связанные», «(см. …)», «Якоря истины») агент уберёт сам — их не трогай. Другие требования не удаляй, если замечание о них не говорит.
 - Риски — строками таблицы «Риски» (риск | вероятность | влияние | митигация). Риск, названный PO, — законная строка: название риска — словами замечания PO (основа для проверки «слова PO»), без ссылки на находку. Вероятность и влияние — только с источником («подтверждено {кем} {дата}») или [УТОЧНИТЬ у PO: …?]; сам не оценивай. Не переноси риск PO в «Зависимости» и не сворачивай раздел.
 - Не выдумывай фактов сверх замечания. В ячейках — одна короткая формулировка, без HTML и эмодзи.
 
@@ -177,7 +179,7 @@ export function scopeFor(doc: string, remark: Remark): MdSection[] {
   return []
 }
 
-const LOCAL_HINT = 'Тебе дан не весь документ, а только раздел(ы), к которым относится замечание. Правь только их: фрагмент «найти» бери из показанного текста, он должен встречаться в нём ровно один раз. Нужна правка в другом разделе — не делай её, а напиши об этом в note.'
+const LOCAL_HINT = 'Тебе дан не весь документ, а только раздел(ы), к которым относится замечание. Правь только их: фрагмент «найти» бери из показанного текста, он должен встречаться в нём ровно один раз. Нужна правка в другом разделе — не делай её, а напиши об этом в note. Исключение — ссылки на удалённое требование: их в других разделах агент убирает сам, об этом в note не пиши.'
 
 /** Локальная правка: одно замечание, на входе — только его раздел(ы) и оглавление. */
 export function localPrompt(doc: string, remark: Remark, scope: readonly MdSection[], retry?: { failed: string[]; errors: string[] }): { system: string; user: string } {
@@ -289,8 +291,13 @@ export function applyScoped(doc: string, scope: readonly MdSection[], edits: rea
     if (!hits.length) { failed.push(`не найден: «${short}»`); continue }
     if (hits.length > 1) { failed.push(`встречается не один раз: «${short}»`); continue }
     const span = spans[hits[0]!.i]!
-    span.text = span.text.slice(0, hits[0]!.at) + edit.replace + span.text.slice(hits[0]!.at + edit.find.length)
-    changes.push({ find: edit.find, replace: edit.replace })
+    const at = hits[0]!.at
+    // Удаление целых строк — вместе с переводом строки: пустая строка посреди таблицы
+    // отрезает следующие строки (ФТ-6, ФТ-7 перестают быть требованиями — TR001, CV005).
+    const whole = !edit.replace && (at === 0 || span.text[at - 1] === '\n') && span.text[at + edit.find.length] === '\n'
+    const find = whole ? `${edit.find}\n` : edit.find
+    span.text = span.text.slice(0, at) + edit.replace + span.text.slice(at + find.length)
+    changes.push({ find, replace: edit.replace })
     applied++
   }
   let out = doc
@@ -307,6 +314,118 @@ export function mergeResults(count: number, rounds: RemarkResult[][]): RemarkRes
     }
     return { n: i + 1, status: 'skipped' as const, note: 'агент не отчитался по этому замечанию' }
   })
+}
+
+const idsOf = (text: string): string[] => text.match(new RegExp(ID_RE.source, 'g')) ?? []
+
+/** ID требований, определённых в документе: первая ячейка строки таблицы (как у bft-lint.py). */
+export function definedIds(doc: string): Set<string> {
+  const out = new Set<string>()
+  for (const s of parseCanon(doc).sections) for (const t of s.tables) for (const r of t.rows) {
+    const id = (r.cells[0] ?? '').trim()
+    if (CANON_ID.test(id)) out.add(id)
+  }
+  return out
+}
+
+/**
+ * Перенумерация моделью: строка требования с тем же названием получила другой
+ * ID (удалили ФТ-5 — ФТ-6 стал ФТ-5). Ссылки в остальных разделах о ней не
+ * знают — TR001 на каждом круге. Отображение «новый ID → прежний».
+ */
+export function renumbering(before: string, after: string): Map<string, string> {
+  const byName = (doc: string) => {
+    const out = new Map<string, string[]>()
+    for (const s of parseCanon(doc).sections) for (const t of s.tables) for (const r of t.rows) {
+      const id = (r.cells[0] ?? '').trim()
+      const name = plain(r.cells[1] ?? '')
+      if (!CANON_ID.test(id) || !name) continue
+      const key = `${id.split('-')[0]}|${name}`
+      out.set(key, [...(out.get(key) ?? []), id])
+    }
+    return out
+  }
+  const was = byName(before)
+  const map = new Map<string, string>()
+  for (const [key, ids] of byName(after)) {
+    const old = was.get(key)
+    if (ids.length === 1 && old?.length === 1 && ids[0] !== old[0]) map.set(ids[0]!, old[0]!)
+  }
+  return map
+}
+
+/** ID в тексте — по отображению, одновременно (ФТ-5→ФТ-6 и ФТ-6→ФТ-7 не сливаются). */
+export function remapIds(text: string, map: ReadonlyMap<string, string>): string {
+  return map.size ? text.replace(new RegExp(ID_RE.source, 'g'), (id) => map.get(id) ?? id) : text
+}
+
+/**
+ * Удалённое требование — каскадом по всему документу, не только в разделе
+ * замечания: строка о нём («Якоря истины»: «Название (ФТ-5)») — целиком,
+ * в остальных ячейках и прозе — ссылка («Связанные», «(см. ФТ-5)»).
+ * Детерминированно, без модели: модель видит только свой раздел.
+ */
+export function cascadeRemoval(doc: string, ids: ReadonlySet<string>): { doc: string; changes: Edit[] } {
+  if (!ids.size) return { doc, changes: [] }
+  const head = /^---\n[\s\S]*?\n---\n/.exec(doc)?.[0] ?? ''
+  const out: string[] = []
+  const changes: Edit[] = []
+  for (const line of doc.slice(head.length).split('\n')) {
+    if (!idsOf(line).some((id) => ids.has(id))) { out.push(line); continue }
+    let next: string
+    if (line.trim().startsWith('|')) {
+      const cells = splitRow(line)
+      const first = cells[0] ?? ''
+      const own = idsOf(first)
+      if (CANON_ID.test(first) ? ids.has(first) : own.length > 0 && own.every((id) => ids.has(id))) {
+        changes.push({ find: `${line}\n`, replace: '' })
+        continue
+      }
+      next = renderRow(cells.map((c) => { const x = scrubIds(c, ids); return c && !x ? '—' : x }))
+    } else {
+      next = scrubIds(line, ids)
+    }
+    if (next !== line) changes.push({ find: line, replace: next })
+    out.push(next)
+  }
+  return { doc: head + out.join('\n'), changes }
+}
+
+/** ID, о которых замечание: строка раздела («Функциональные требования · ФТ-5») и ID в тексте. */
+export function remarkIds(remark: Remark): Set<string> {
+  return new Set(idsOf(`${remark.section} ${remark.text}`))
+}
+
+const ID_LIST = '(?:БТ|ПТ|ИТ|ФТ|НФТ)-\\d+(?:\\s*(?:,|и)\\s*(?:БТ|ПТ|ИТ|ФТ|НФТ)-\\d+)*'
+const REMOVE_IDS = new RegExp(`(?<!\\p{L})(?:убер|убра|удал|исключ|вычеркн)\\p{L}*\\s+(?:требовани\\p{L}*\\s+)?(${ID_LIST})`, 'giu')
+const REMOVE_THIS = /(?<!\p{L})(?:убер|убра|удал|исключ|вычеркн)\p{L}*\s+(?:это|его|эту|данн\p{L}*)?\s*(?:требовани|строк|ФТ|ПТ|БТ|ИТ|НФТ)?(?![-\p{L}])/iu
+
+/** Замечание просит убрать требования — какие: ID сразу после глагола, иначе — строка раздела замечания. */
+export function removalRequest(remark: Remark): string[] {
+  const named = [...remark.text.matchAll(REMOVE_IDS)].flatMap((m) => idsOf(m[1]!))
+  if (named.length) return [...new Set(named)]
+  if (!idsOf(remark.text).length && REMOVE_THIS.test(remark.text)) {
+    const row = remark.section.split(' · ')[1]?.trim() ?? ''
+    if (CANON_ID.test(row)) return [row]
+  }
+  return []
+}
+
+/**
+ * Итог по замечанию — по документу, а не по слову модели: «внесено» без
+ * изменений документа и «убери ФТ-5», когда ФТ-5 на месте, — «не внесено»
+ * с причиной; ветка сценария, которую закрывало удалённое требование, — открытый вопрос.
+ */
+export function settleResult(result: RemarkResult, facts: { changed: boolean; failed: readonly string[]; stillThere: readonly string[]; cascaded: readonly string[]; opened: readonly string[] }): RemarkResult {
+  const why = facts.failed.length ? ` (${facts.failed[0]})` : ''
+  if (facts.stillThere.length) return { ...result, status: 'skipped', note: `${facts.stillThere.join(', ')} остал${facts.stillThere.length > 1 ? 'ись' : 'ся'} в документе — правка не внесена${why}` }
+  if (!facts.changed && result.status === 'applied') return { ...result, status: 'skipped', note: `агент отчитался «внесено», но документ не изменился${why}` }
+  const extra = [
+    facts.cascaded.length ? `ссылки на ${facts.cascaded.join(', ')} в других разделах убраны` : '',
+    facts.opened.length ? `открыто: ${facts.opened.map((b) => `ветка «${b}»`).join(', ')} сценария приёмки осталась без ФТ — уберите её из сценария или опишите поведение` : '',
+  ].filter(Boolean)
+  if (!extra.length) return result
+  return { ...result, ...(facts.opened.length && result.status === 'applied' ? { status: 'question' as const } : {}), note: [result.note, ...extra].filter(Boolean).join('; ').slice(0, 600) }
 }
 
 /** Новые ошибки — те, которых не было в исходном документе (код + текст). */
@@ -347,6 +466,46 @@ export function newRevision(remarks: Remark[], author?: string, kind: RevisionKi
 /** Задачи очереди: одно замечание — одна локальная правка, по порядку. */
 export function queueRemarks(remarks: readonly Remark[], author?: string): Revision[] {
   return remarks.map((r) => newRevision([r], author))
+}
+
+/** Одно и то же замечание: раздел, текст и цитата без регистра, пробелов и разметки. */
+export const remarkKey = (r: Remark): string => `${plain(r.section)}|${plain(r.text)}|${plain(r.quote ?? '')}`
+
+/** Столько раз подряд не вышло на одной версии документа — дальше не ставим: повтор упадёт так же. */
+export const REPEAT_FAILS = 2
+
+const isActive = (r: Revision) => r.stage === 'queued' || r.stage === 'writing' || r.stage === 'checking'
+
+/**
+ * Постановка замечаний в очередь (ADR-0024). То же замечание уже ждёт или в
+ * работе — второй задачи нет, ответ — её id. То же замечание не вышло
+ * REPEAT_FAILS раз после последнего изменения документа (и после старта
+ * портала, `bootAt`: новая сборка может уже уметь) — не ставится, причина — в refused.
+ */
+export function planQueue(list: readonly Revision[], tasks: readonly Revision[], bootAt = ''): { add: Revision[]; ids: string[]; refused: string[] } {
+  const changedAt = lastChange(list)?.finishedAt ?? ''
+  const since = changedAt > bootAt ? changedAt : bootAt
+  const waiting = new Map<string, string>()
+  for (const r of list) if (r.kind === 'revise' && isActive(r) && r.remarks[0]) waiting.set(remarkKey(r.remarks[0]), r.id)
+  const add: Revision[] = []
+  const ids: string[] = []
+  const refused: string[] = []
+  for (const task of tasks) {
+    const remark = task.remarks[0]
+    const key = remark ? remarkKey(remark) : ''
+    const queued = key ? waiting.get(key) : undefined
+    if (queued) { ids.push(queued); continue }
+    const failed = list.filter((r) => r.kind === 'revise' && r.stage === 'failed' && (r.finishedAt ?? '') > since && r.remarks[0] && remarkKey(r.remarks[0]) === key)
+    if (remark && failed.length >= REPEAT_FAILS) {
+      const why = (failed[failed.length - 1]!.error ?? '').split('\n').slice(0, 3).join('; ')
+      refused.push(`«${remark.text.slice(0, 80)}» уже ${failed.length} раза не прошло на этой версии документа${why ? `: ${why}` : ''} — переформулируйте замечание или поправьте вручную`)
+      continue
+    }
+    if (key) waiting.set(key, task.id)
+    add.push(task)
+    ids.push(task.id)
+  }
+  return { add, ids, refused }
 }
 
 /** Правки, меняющие документ: внесённые и не откаченные (по порядку). */
@@ -499,6 +658,10 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
   if (health?.isExhausted(model.provider)) switchToFallback(`У ${model.provider} закончился баланс`)
   if (health?.isExhausted(model.provider)) throw new Error(balanceMessage(model.provider!))
   let scopeLabel = 'весь документ'
+  const about = remark && !review ? remarkIds(remark) : new Set<string>()
+  let lastFailed: string[] = []
+  const cascaded: string[] = []
+  let opened: string[] = []
   let retry: { failed: string[]; errors: string[] } | undefined
   const max = input.rounds ?? 2
   for (let round = 1; round <= max; round++) {
@@ -537,20 +700,47 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
     }
     const parsed = parseEdits(text)
     rounds.push(parsed.results)
-    const applied = applyScoped(doc, scope, parsed.edits)
+    const pre = doc
+    let applied = applyScoped(pre, scope, parsed.edits)
+    // Перенумерацию модели — назад: номера остальных требований не сдвигаются.
+    const renum = renumbering(pre, applied.doc)
+    if (renum.size) applied = applyScoped(pre, scope, parsed.edits.map((e) => ({ find: e.find, replace: remapIds(e.replace, renum) })))
     doc = applied.doc
     edits += applied.applied
     changes.push(...applied.changes)
+    lastFailed = applied.failed
+    // Удалённые требования: о которых замечание — ссылки на них убираются по всему документу;
+    // удалённые сверх замечания — ошибка круга (модель вернёт строки, ссылки на них целы).
+    const now = definedIds(doc)
+    const removed = [...definedIds(original)].filter((id) => !now.has(id))
+    const stray = review || !about.size ? [] : removed.filter((id) => !about.has(id))
+    const cascade = cascadeRemoval(doc, new Set(removed.filter((id) => !stray.includes(id))))
+    if (cascade.changes.length) {
+      doc = cascade.doc
+      edits += cascade.changes.length
+      changes.push(...cascade.changes)
+      for (const id of removed) if (!stray.includes(id) && !cascaded.includes(id)) cascaded.push(id)
+    }
     await input.onProgress({ stage: 'checking', progress: { chars: last, round, note: `правок внесено: ${edits}` } })
-    const fresh = newErrors(baseline, await verify(doc))
-    if (!fresh.length && !applied.failed.length) break
+    let fresh = newErrors(baseline, await verify(doc))
+    // Ветку сценария закрывало требование, которое PO велел убрать, — не ошибка правки, а открытый вопрос PO.
+    const branches = !review && removed.length && !stray.length ? fresh.filter((f) => f.code === 'CV005') : []
+    opened = branches.map((f) => /ветка «([^»]+)»/.exec(f.message)?.[1] ?? f.message.slice(0, 80))
+    fresh = fresh.filter((f) => !branches.includes(f))
+    const strayErrors = stray.length ? [`ERROR удалены ${stray.join(', ')} — замечание о них не говорит: верни их строки как были`] : []
+    if (!fresh.length && !strayErrors.length && !applied.failed.length) break
     if (round === max) {
-      if (fresh.length) throw new Error(`правки не прошли проверку шаблона:\n${fresh.slice(0, 8).map(formatFinding).join('\n')}`)
+      if (fresh.length || strayErrors.length) throw new Error(`правки не прошли проверку шаблона:\n${[...strayErrors, ...fresh.slice(0, 8).map(formatFinding)].join('\n')}`)
       break // ненайденные фрагменты на последнем круге — отчёт скажет, что не внесено
     }
-    retry = { failed: applied.failed, errors: fresh.map(formatFinding) }
+    retry = { failed: applied.failed, errors: [...strayErrors, ...fresh.map(formatFinding)] }
   }
-  const results = review ? ([...rounds].reverse().find((r) => r.length) ?? []) : mergeResults(revision.remarks.length, rounds)
+  let results = review ? ([...rounds].reverse().find((r) => r.length) ?? []) : mergeResults(revision.remarks.length, rounds)
+  if (!review && remark) {
+    const left = definedIds(doc)
+    const facts = { changed: doc !== original, failed: lastFailed, stillThere: removalRequest(remark).filter((id) => left.has(id)), cascaded, opened }
+    results = results.map((r) => (r.n === 1 ? settleResult(r, facts) : r))
+  }
   const done = { ...revision, model: model.label, scope: scopeLabel, results, ...(notice ? { notice } : {}) }
   if (doc === original) return { ...done, stage: 'ready', edits: 0, finishedAt: new Date().toISOString() }
   // Прежняя версия — в копию (откат), новая — на место, страница ревью — заново.

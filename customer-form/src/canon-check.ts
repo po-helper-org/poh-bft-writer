@@ -1331,7 +1331,7 @@ export function scrubIds(text: string, ids: ReadonlySet<string>): string {
   if (!ids.size) return text
   let out = text.replace(new RegExp(ID_RE.source, 'g'), (m, offset: number, whole: string) => (ids.has(m) && !/\d/.test(whole[offset + m.length] ?? '') ? '\u0000' : m))
   if (!out.includes('\u0000')) return text
-  out = out.replace(/\s*[,;]\s*\u0000|\u0000\s*[,;]\s*/g, '').replace(/\s*\u0000/g, '')
+  out = out.replace(/\s*(?:[,;]|\s(?:и|или))\s*\u0000|\u0000\s*(?:[,;]|(?:и|или)\s)\s*/g, '').replace(/\s*\u0000/g, '')
   return out.replace(/\s*\(\s*(?:см\.?)?\s*\)/g, '').replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,;])/g, '$1')
 }
 
