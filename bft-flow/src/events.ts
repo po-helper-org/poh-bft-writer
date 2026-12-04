@@ -140,6 +140,11 @@ export interface LifecycleState {
   /** Колонка доски «Запросы» и с какого момента она известна циклу (шаг 4). */
   column?: string
   columnAt?: string
+  /**
+   * PO перенёс заявку «В работу» (или пришёл handedOff), пока полного БФТ нет или он
+   * собирается: цикл не закрываем — закроется, когда полный БФТ будет готов.
+   */
+  handoff?: { at: string; column?: string }
   /** Последние записи хроники (не больше TIMELINE_MAX). */
   timeline: TimelineEntry[]
   /** Входящие события (отправки формы) со статусом пересборки, не больше INBOX_MAX. Нет у циклов до этого кода. */
@@ -218,6 +223,7 @@ export interface LifecycleStatus {
   rebuild?: RebuildPending
   build?: LifecycleState['build']
   column?: string
+  handoff?: LifecycleState['handoff']
   events: number
   createdAt: string
   updatedAt: string
