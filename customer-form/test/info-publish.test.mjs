@@ -46,13 +46,14 @@ test('кнопки: уже опубликовано — вместо кнопо�
   assert.deepEqual(b, { confluence: { show: false }, jira: { show: false } })
 })
 
-test('JIRA после нажатия: не настроено — в «Ключи и доступы» или «Настройки → JIRA»; проект; ход', () => {
-  const settingsUrl = 'customer-form.admin?to=settings&section=jira'
+test('JIRA после нажатия: не настроено — в «Настройки → Интеграции» (и токен, и проекты); проект; ход', () => {
+  const settingsUrl = 'customer-form.admin?to=settings&section=integrations'
   let s = jiraStage({ admin: true, settingsUrl, connected: false, missing: ['подключение к JIRA MCP'], projects: [] })
   assert.equal(s.kind, 'setup')
-  assert.equal(s.href, 'customer-form.admin?to=settings&section=keys')
+  assert.equal(s.href, settingsUrl)
   s = jiraStage({ admin: true, settingsUrl, connected: true, missing: ['проекты команды'], projects: [] })
   assert.equal(s.href, settingsUrl)
+  assert.equal(jiraStage({ admin: true, settingsUrl: 'customer-form.admin?to=settings&section=jira', missing: ['x'] }).href, settingsUrl, 'старая ссылка — тоже в «Интеграции»')
   assert.equal(jiraStage({ admin: false, settingsUrl, missing: ['x'] }).href, undefined, 'не администратору — без ссылки')
   assert.deepEqual(jiraStage({ missing: [], projects: [{ key: 'DEMO', name: 'Демо' }] }), { kind: 'ready', project: 'DEMO' })
   assert.equal(jiraStage({ missing: [], projects: [{ key: 'A', name: '' }, { key: 'B', name: '' }] }).kind, 'pick')

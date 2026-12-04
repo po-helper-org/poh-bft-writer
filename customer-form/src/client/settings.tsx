@@ -1,5 +1,7 @@
 /**
- * «Настройки → Портал» (ADR-0012): модель чата заказчика и модель полного БФТ.
+ * «Настройки → Модели ИИ» (ADR-0012; раньше «Портал»): на виду — модель чата заказчика и модель
+ * полного БФТ; под «Дополнительно» — модели ИИ-агента правок (локальные правки, полное ревью) и
+ * подключение к шлюзу агентов.
  * Раздел штатных «Настроек» dsh (слот `settings.section`), его регистрирует
  * клиент только администратору; сохранение узел тоже принимает только от него.
  * Список моделей — каталог dsh (`session/modelCatalog`): провайдеры с ключом.
@@ -50,6 +52,8 @@ const s: Record<string, CSSProperties> = {
   lead: { opacity: 0.7, margin: '4px 0 0', fontSize: 13, lineHeight: 1.5 },
   row: { display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 16, borderTop: '1px solid color-mix(in srgb, currentColor 14%, transparent)' },
   label: { fontWeight: 500, fontSize: 14 },
+  summary: { fontWeight: 500, fontSize: 14, cursor: 'pointer', paddingTop: 16, borderTop: '1px solid color-mix(in srgb, currentColor 14%, transparent)' },
+  advanced: { display: 'flex', flexDirection: 'column', gap: 20 },
   hint: { opacity: 0.65, fontSize: 12, lineHeight: 1.5 },
   select: { font: 'inherit', fontSize: 14, padding: '7px 10px', borderRadius: 8, border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', background: 'transparent', color: 'inherit', maxWidth: 420 },
   actions: { display: 'flex', alignItems: 'center', gap: 12, paddingTop: 4 },
@@ -150,7 +154,7 @@ export function PortalSettings(props: { call: Rpc }): ReactElement {
   return (
     <div style={s.wrap} data-portal-settings>
       <div>
-        <h2 style={s.title}>Портал</h2>
+        <h2 style={s.title}>Модели ИИ</h2>
         <p style={s.lead}>Модели портала заказчика. В списке — провайдеры, у которых есть ключ: ключ задаётся в разделе «Модели».</p>
       </div>
       {!!state.exhausted?.length && (
@@ -173,6 +177,9 @@ export function PortalSettings(props: { call: Rpc }): ReactElement {
             : 'Пишет полный БФТ по корпоративному канону после «Да, согласен». Можно взять модель сильнее, чем у чата.'}
         </span>
       </div>
+      <details data-portal-advanced>
+      <summary style={s.summary}>Дополнительно: ИИ-агент правок и шлюз агентов</summary>
+      <div style={s.advanced}>
       <div style={s.row}>
         <label style={s.label} htmlFor="portal-local-model">ИИ-агент: локальные правки</label>
         <ModelSelect id="portal-local-model" value={local} catalog={catalog} empty={`По умолчанию (${label(catalog, state.localDefault)})`} onChange={setLocal}
@@ -202,6 +209,8 @@ export function PortalSettings(props: { call: Rpc }): ReactElement {
         <input id="portal-agent-model" style={s.select} value={agentModel} placeholder="как у профиля" onChange={(e) => setAgentModel(e.target.value)} />
         <span style={s.hint}>{state.reviewAgent?.configured ? `Подключено${state.reviewAgent.source === 'env' ? ' (окружение сервера)' : ''}: ${state.reviewAgent.url ?? ''}` : 'Не подключено. Чтобы отключить сохранённое — очистите адрес и сохраните.'}</span>
       </div>
+      </div>
+      </details>
       <div style={s.actions}>
         <button type="button" style={s.button} onClick={() => void save()} disabled={saving}>{saving ? 'Сохраняю…' : 'Сохранить'}</button>
         {status && <span role="status" style={status.ok ? s.ok : s.error}>{status.text}</span>}

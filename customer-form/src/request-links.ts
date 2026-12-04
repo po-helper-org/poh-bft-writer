@@ -4,9 +4,9 @@
  * - Confluence — то, что записала отправка (`confluence-publish.json`, ADR-0028) или агент
  *   через MCP `bft_record_publication` (`confluence.json`): адрес, название, когда опубликовано.
  * - Jira — ссылку на задачу или эпик ставит PO (администратор портала) прямо в карточке:
- *   `jira-link.json` в папке заявки. Базовый адрес Jira — `JIRA_BASE_URL` (окружение сервера
- *   или «Настройки → Ключи и доступы»); в коде домена нет. Задан — ссылка должна вести на него,
- *   и можно ввести просто ключ `KEY-123`.
+ *   `jira-link.json` в папке заявки. Базовый адрес Jira — переменная `jiraBrowse`
+ *   («Настройки → Интеграции → Публикация в JIRA»); в коде домена нет. Задан — ссылка должна
+ *   вести на него, и можно ввести просто ключ `KEY-123`.
  * - Доска — адрес детальной страницы заявки в bft-manager (`#bft/requests/<номер>`, parseRoute).
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -37,9 +37,9 @@ export interface JiraLink { url: string; key: string; setAt: string; by?: string
 
 const KEY = /^[A-Z][A-Z0-9_]{0,19}-\d{1,9}$/
 
-/** Базовый адрес Jira из окружения: http(s), без хвостовых «/»; нет — undefined. */
-export function jiraBase(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const base = (env.JIRA_BASE_URL ?? '').trim().replace(/\/+$/, '')
+/** Базовый адрес Jira из переменной `jiraBrowse` настроек JIRA: http(s), без хвостовых «/»; нет — undefined. */
+export function jiraBase(vars: { jiraBrowse?: string } | undefined): string | undefined {
+  const base = (vars?.jiraBrowse ?? '').trim().replace(/\/+$/, '')
   return /^https?:\/\/[^\s/]+/i.test(base) ? base : undefined
 }
 

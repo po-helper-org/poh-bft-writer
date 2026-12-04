@@ -177,7 +177,7 @@ services:
       CONFLUENCE_PUBLISH_USER: ${CONFLUENCE_PUBLISH_USER:-}
       # «Отгрузить в прод → JIRA» (ADR-0031): шаги заведения эпика — тоже здесь (сеть хоста).
       # Шлюз записи JIRA (install-sources-gateway.sh --jira-write) слушает 127.0.0.1:3087;
-      # адрес и токен можно задать и в «Настройки → Ключи и доступы» (главнее окружения).
+      # адрес и токен можно задать и в «Настройки → Интеграции» (главнее окружения).
       JIRA_MCP_URL: ${JIRA_MCP_URL:-}
       JIRA_MCP_TOKEN: ${JIRA_MCP_TOKEN:-}
       CONFLUENCE_PUBLISHER_READY_FILE: /tmp/confluence-publisher.ready
@@ -253,8 +253,6 @@ services:
       # «Отправить в Confluence» (ADR-0028): порталу — только адрес (кнопка знает, что запись
       # настроена); ключ записи — у confluence-publisher, не у портала с агентами.
       CONFLUENCE_PUBLISH_URL: ${CONFLUENCE_PUBLISH_URL:-}
-      # «Информация» → «Ссылка на JIRA»: базовый адрес Jira (можно задать и в «Ключи и доступы»).
-      JIRA_BASE_URL: ${JIRA_BASE_URL:-}
       # Только признак «ключ записи задан» (1 или пусто) — для «Ключи и доступы»; значения у портала нет.
       CONFLUENCE_PUBLISH_TOKEN_SET: ${CONFLUENCE_PUBLISH_TOKEN:+1}
       # «Отгрузить в прод → JIRA» (ADR-0031): порталу — адрес и признак «токен задан»; токен — у исполнителя.

@@ -8,8 +8,8 @@
  *  POST customer-form.jiraSettings {…}         — сохранить настройки целиком (администратору)
  *  POST customer-form.jiraProjects             — проекты, видные подключению (администратору; через Temporal)
  *
- * Заводить можно, только когда всё настроено: подключение к JIRA MCP (токен в «Ключи и доступы»),
- * хотя бы один проект в «Настройки → JIRA» и опубликованный в Confluence документ — его ссылка
+ * Заводить можно, только когда всё настроено: подключение к JIRA MCP (токен в «Настройки → Интеграции»),
+ * хотя бы один проект там же и опубликованный в Confluence документ — его ссылка
  * связывается с эпиком. Иначе страница показывает, чего не хватает, и кнопки «Соединить» нет.
  */
 import type { PublishFlow } from './confluence-publish-routes.js'
@@ -49,9 +49,9 @@ export interface JiraRouteDeps {
   connected(): boolean
   isAdmin(request: Request): boolean
   who?(request: Request): string | undefined
-  /** Ссылка на «Настройки → JIRA» (вход администратора). */
+  /** Ссылка на «Настройки → Интеграции» (вход администратора). */
   settingsUrl: string
-  /** Базовый адрес JIRA для ссылки на эпик (JIRA_BASE_URL), если в ходе её нет. */
+  /** Базовый адрес JIRA для ссылки на эпик (jiraBrowse настроек JIRA), если в ходе её нет. */
   jiraBase?(): string | undefined
   /** Заведение началось — запись в хронику цикла. */
   started?(req: JiraShipRequest): Promise<void>
@@ -96,8 +96,8 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
   }
   /** Чего не хватает, чтобы заводить: пусто — можно. */
   const missing = (settings: ReturnType<JiraSettingsStore['read']>, published: boolean): string[] => [
-    ...(deps.connected() ? [] : ['подключение к JIRA MCP (токен — «Настройки → Ключи и доступы»)']),
-    ...(settings.projects.length ? [] : ['проекты команды («Настройки → JIRA»)']),
+    ...(deps.connected() ? [] : ['подключение к JIRA MCP (токен — «Настройки → Интеграции»)']),
+    ...(settings.projects.length ? [] : ['проекты команды («Настройки → Интеграции»)']),
     ...(deps.flow.enabled ? [] : ['Temporal (TEMPORAL_ADDRESS)']),
     ...(published ? [] : ['документ в Confluence — сначала отправьте БФТ в разделе «Confluence»']),
   ]
@@ -191,7 +191,7 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
       path: JIRA_PROJECTS_ROUTE, methods: ['POST'], requestBody: 'buffered',
       fetch: async (request) => {
         if (!deps.isAdmin(request)) return json({ error: 'Только администратор портала' }, 403)
-        if (!deps.connected()) return json({ error: 'Подключение к JIRA MCP не настроено: «Настройки → Ключи и доступы» — JIRA_MCP_TOKEN.' }, 409)
+        if (!deps.connected()) return json({ error: 'Подключение к JIRA MCP не настроено: «Настройки → Интеграции» — JIRA_MCP_TOKEN.' }, 409)
         if (!deps.flow.enabled) return json({ error: 'Temporal не настроен (TEMPORAL_ADDRESS).' }, 409)
         try {
           return json({ projects: await deps.flow.jiraProjects() })
