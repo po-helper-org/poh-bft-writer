@@ -6,6 +6,8 @@ export const CSS = `
 .bm-trigger { position: fixed; top: 10px; left: 12px; z-index: 35; pointer-events: auto; }
 /* Администратор портала видит сайдбар dsh: его кнопка и логотип — в левом углу, «Меню» — справа. */
 html[data-portal-role="admin"] .bm-trigger { left: auto; right: 52px; }
+/* Пункты «Меню» у администратора — строками левого меню dsh (nav.tsx): плавающая кнопка не нужна. */
+html[data-portal-role="admin"] .bm-trigger { display: none; }
 .bm-ico { display: inline-flex; }
 .bm-ico--board, html[data-portal-role="admin"] .bm-ico--panel { display: none; }
 html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
