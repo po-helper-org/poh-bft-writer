@@ -95,25 +95,34 @@ export function CardMenu({ statuses, current, extra = [], onSelect, onExtra, anc
   )
 }
 
-/** Выбор ответственного (детальная страница, окно «Ожидает PO»). */
-export function PersonPicker({ people, value, onChange, placeholder = 'Выберите ответственного', className }: {
+/**
+ * Выбор человека (роли детальной страницы, окно «Ожидает PO»). current — кого показать,
+ * если его нет среди людей проекта (ушёл из проекта, а отметка роли осталась); onClear — пункт «Снять».
+ */
+export function PersonPicker({ people, value, current, onChange, onClear, placeholder = 'Выберите ответственного', className }: {
   people: Person[]
   value: number | undefined
+  current?: Person | null
   onChange(id: number): void
+  onClear?(): void
   placeholder?: string
   className?: string
 }): ReactElement {
   const [open, setOpen] = useState(false)
-  const person = people.find((p) => p.id === value)
+  const person = people.find((p) => p.id === value) ?? current ?? undefined
+  const items: MenuEntry[] = [
+    ...people.map((p) => ({ id: String(p.id), label: p.name, icon: <Avatar person={p} /> })),
+    ...(onClear && person ? [{ type: 'separator' as const, id: 'sep' }, { id: 'clear', label: 'Снять' }] : []),
+  ]
   return (
     <Menu
       open={open}
       onClose={() => setOpen(false)}
       align="start"
-      items={people.map((p) => ({ id: String(p.id), label: p.name, icon: <Avatar person={p} /> }))}
+      items={items}
       selectedId={value ? String(value) : undefined}
       selection="check"
-      onSelect={(id) => { setOpen(false); onChange(Number(id)) }}
+      onSelect={(id) => { setOpen(false); if (id === 'clear') onClear?.(); else onChange(Number(id)) }}
       anchor={(
         <Button variant="outline" size="sm" className={className} icon={person ? <Avatar person={person} size={18} /> : <IconUser size={14} />} onClick={() => setOpen((v) => !v)}>
           {person?.name ?? placeholder}

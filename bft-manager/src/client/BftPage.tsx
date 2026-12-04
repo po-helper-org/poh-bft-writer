@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import { Button, Input, Menu, Modal, SegmentedControl, SegmentedTabs, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   ACCESS_PATH, boardStats, findCard, menuAlign, openTarget, parseRoute, portalItemOf, portalItemsOf, routeHash, STATUS_NEEDS_ASSIGNEE,
-  type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person, type PortalItem, type Route, type Tab,
+  type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person, type PortalItem, type RoleRequest, type Route, type Tab,
 } from '../model.js'
 import { Detail } from './Detail.js'
 import { IconBack, IconBoard, IconChat, IconExternal, IconLink, IconMenu, IconRefresh, IconSearch, IconUser } from './icons.js'
@@ -147,6 +147,14 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
     return true
   }, [call, refresh])
 
+  /** Роль заявки (ADR-0032): PO, техлид исполнения, аналитик БФТ — отметкой в трекере. */
+  const setRole = useCallback(async (req: RoleRequest) => {
+    const res = await call<unknown>('bft-manager.role', req)
+    if (!res.ok) { setBanner(res.message); return }
+    setBanner('')
+    await refresh()
+  }, [call, refresh])
+
   /** «Ожидает PO» — через окно (ответственный + проработка БФТ), остальное — сразу. */
   const requestMove = (kind: BoardKind, card: Card, status: string) => {
     if (card.status === status) return
@@ -213,7 +221,7 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
             onBack={back}
             onOpenTask={openCard}
             onMove={(status) => requestMove(found.kind, found.card, status)}
-            onAssign={(personId) => { void move({ kind: found.kind, taskId: found.card.id, status: found.card.status, assigneeId: personId }) }}
+            onRole={(role, personId) => { void setRole({ kind: found.kind, taskId: found.card.id, role, personId }) }}
           />
         ) : null}
         {data && route.taskId === undefined ? (

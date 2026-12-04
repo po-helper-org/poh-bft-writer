@@ -51,6 +51,17 @@ export class Tracker {
     return this.call<T>('DELETE', path)
   }
 
+  /** Файл как есть (вложение задачи): ответ трекера целиком, без разбора JSON. */
+  async download(path: string, retried = false): Promise<Response> {
+    const res = await this.fetchImpl(`${this.cfg.url}${path}`, { method: 'GET', headers: { authorization: `Bearer ${await this.login()}` } })
+    if (res.status === 401 && !retried) {
+      this.token = ''
+      return this.download(path, true)
+    }
+    if (!res.ok) throw new TrackerError(res.status, `трекер: GET ${path} → ${res.status}`)
+    return res
+  }
+
   private async call<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
     const headers: Record<string, string> = { authorization: `Bearer ${await this.login()}` }
     if (body !== undefined) headers['content-type'] = 'application/json'

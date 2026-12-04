@@ -156,6 +156,20 @@ html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
 .bm-doc-dl { display: flex; gap: 4px; }
 .bm-doc-dl .bm-chip { text-transform: uppercase; }
 .bm-doc-dl .bm-chip:hover { color: var(--dsw-alias-label-primary); }
+.bm-docview { display: flex; flex-direction: column; gap: 10px; }
+.bm-docview-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+.bm-docview-bar .bm-doc-main b { font-weight: 600; }
+.bm-docview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+/* Документ — страница портала со своей (светлой) темой: рамка и подложка, чтобы в тёмной теме он читался листом. */
+.bm-docframe { width: 100%; height: min(78vh, 900px); min-height: 420px; border: 0; border-radius: 12px; display: block;
+  background: #fff; box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2), 0 0 0 0.5px var(--dsw-alias-border-l2); resize: vertical; }
+.bm-doc .bm-chip { flex: none; }
+.bm-doc-main > span:first-child { overflow-wrap: anywhere; }
+.bm-card-roles { display: flex; flex-wrap: wrap; gap: 6px; }
+.bm-role { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 2px 0 6px; border-radius: 10px; background: var(--dsw-alias-bg-layer-3); }
+.bm-role i { font-style: normal; font-size: 10px; font-weight: 600; letter-spacing: .03em; color: var(--dsw-alias-label-caption); }
+.bm-role-pick { min-width: 0; max-width: 100%; }
+.bm-tl-dot--role { background: var(--dsw-alias-brand-primary); opacity: .55; }
 .bm-form-link { display: flex; align-items: baseline; gap: 10px; margin: 0 0 8px; font-size: 13px; }
 .bm-form-link a { color: var(--dsw-alias-brand-primary); font-weight: 500; text-decoration: none; }
 .bm-form-link a:hover { text-decoration: underline; }
@@ -166,7 +180,7 @@ html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
 .bm-events b { font-weight: 500; }
 .bm-panel { padding: 14px 16px; border-radius: 14px; background: var(--dsw-alias-bg-layer-1); box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l1); }
 .bm-panel-title { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
-.bm-kv { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; }
+.bm-kv { display: grid; grid-template-columns: 128px minmax(0, 1fr); align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; }
 .bm-kv-k { color: var(--dsw-alias-label-caption); }
 .bm-kv-v { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .bm-kv-v .bm-select { max-width: 100%; }
@@ -201,5 +215,7 @@ html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
   .bm-stats > .bm-muted { display: none; }
   .bm-detail { padding: 8px 14px 32px; }
   .bm-detail-title { font-size: 20px; }
+  .bm-docview-actions { margin-left: 0; }
+  .bm-docframe { height: 70vh; }
 }
 `
