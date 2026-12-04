@@ -21,7 +21,7 @@ import { RecentRequests, rememberSession, type MyRequests } from './recent.js'
 import {
   ACCEPTANCE_PREFIX, ACCEPTANCE_TAB, AcceptanceTab, AcceptanceTitle, BFT_PREFIX, BFT_TAB, BftTab, BftTitle, BftWatcher, bftWatch, bumpBft,
   bridges, InfoTab, InfoView, InputBridge, lastSessionId, sessionOfAddress, sessionOfBftAddress,
-  type JiraSave, type SessionInfo,
+  statusesOf, type JiraSave, type SessionInfo, type StatusMove, type TicketStatuses,
 } from './panels.js'
 import { portalHref } from './url.js'
 import { NOTE_CSS, PORTAL_NOTE_RULE, PortalNoteMark } from './note.js'
@@ -352,6 +352,17 @@ export function apply(ctx: ClientContext): void {
     if (!res.ok) return { ok: false, error: (res as { error?: { message?: string } }).error?.message ?? 'не сохранилось' }
     return { ok: true, jira: (res.value as unknown as { jira: SessionInfo['jira'] }).jira }
   }
+  // Статусы заявки и её БФТ — с доски «Управление БФТ» (плагин bft-manager того же портала).
+  const loadStatuses = async (taskId: number): Promise<TicketStatuses | undefined> => {
+    const res = await host.rpc.call('/api', 'bft-manager.overview', {})
+    return res.ok ? statusesOf(res.value as unknown as Parameters<typeof statusesOf>[0], taskId) : undefined
+  }
+  const moveStatus = async (kind: 'requests' | 'bft', taskId: number, status: string): Promise<StatusMove> => {
+    const res = await host.rpc.call('/api', 'bft-manager.move', { kind, taskId, status })
+    return res.ok ? { ok: true } : { ok: false, error: (res as { error?: { message?: string } }).error?.message ?? 'статус не сменился' }
+  }
+  bftWatch.loadStatuses = loadStatuses
+  bftWatch.moveStatus = moveStatus
   bftWatch.loadInfo = loadInfo
   bftWatch.openBft = openBft
   bftWatch.openAcceptance = openAcceptance
@@ -362,7 +373,7 @@ export function apply(ctx: ClientContext): void {
     id: 'information',
     order: 20,
     label: () => 'Информация',
-    inject: (sessionId: string) => ({ sessionId, loadInfo, openAcceptance, openBft, openConfluence, saveJira }),
+    inject: (sessionId: string) => ({ sessionId, loadInfo, openAcceptance, openBft, openConfluence, saveJira, loadStatuses, moveStatus }),
   }, InfoView as ComponentType<never>))
   // Та же «Информация» — страницей правой панели (карточка «Старта»).
   // Своего inject у вкладки панели нет (dsh передаёт телу только useTabInfo):
