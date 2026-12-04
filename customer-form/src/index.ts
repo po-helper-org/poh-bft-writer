@@ -17,7 +17,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join, posix } from 'node:path'
 import { Backlog, moscowTime, sharedBacklog, ticketRegistered, type Ticket } from './host.js'
 import { sharedMaterials, type Material, type Materials, type WebLike } from './materials.js'
@@ -30,6 +30,7 @@ import { portalNoteSource } from './portal-note.js'
 import { FAST_ROOT, fastFiles, fastPagePath, fastProgress, fastSlug, fastState, isLoopbackUrl, portalUrl, publicPortalUrl, requestRef, SKILLS_PATH, stillBuilding, type FastFiles } from './bft-fast.js'
 import { customerDeepPage, customerFastPage, deepFailedPage, waitingPage } from './fast-page.js'
 import { requestsError, requestsList, requestsShell } from './requests-page.js'
+import { failStaleDeep, requestDeep } from './deep-watch.js'
 import { buildDeep, type DeepJudgeInput, fixQueries, goldenCanon, saveDeepState, searchQueries, deepFiles, readDeepState, readIntake, reconSubject, sourcesForModel, triageFindings, type DeepRoute, type DeepState, type LlmLike, type ReconSubject, type SourcesStatus, type TriageItem, type TriageVerdict } from './bft-deep.js'
 import { EXPORT_TYPES, exportDocument, type ExportFormat } from './export.js'
 import { buildFastFromPrimary, type PrimaryDoc } from './primary.js'
@@ -585,6 +586,21 @@ export function apply(ctx: HarnessContext): void {
   /** Просьба собрать ушла в цикл, сборка ещё не началась: повторный клик не шлёт вторую. */
   const deepAsked = new Map<string, number>()
   const DEEP_ASK_MS = 5 * 60_000
+  /** Сборка заявки идёт (или только что запрошена) в этом процессе — сторож её не трогает. */
+  const deepBusy = (slug: string) => deepRunning.has(slug) || reviseRunning.has(slug) || Date.now() - (deepAsked.get(slug) ?? 0) < DEEP_ASK_MS
+  /** Сторож сборок (раз в 5 мин): зависший «building» — в «failed», чтобы канбан и страница не ждали вечно. */
+  const sweepStaleDeep = async () => {
+    const slugs = await readdir(FAST_ROOT).catch(() => [] as string[])
+    for (const slug of slugs.filter((s) => /^zayavka-\d+$/.test(s))) {
+      const files = deepFiles(fastFiles(FAST_ROOT, slug), slug)
+      const before = await readDeepState(files).catch(() => undefined)
+      if (before?.stage !== 'building') continue
+      const after = await failStaleDeep(files, deepBusy(slug)).catch(() => undefined)
+      if (after?.stage === 'failed') console.error(`[customer-form] bft-deep ${slug}: сборка с ${before.startedAt} зависла — помечена «сбой», ждёт «Собрать заново»`)
+    }
+  }
+  const staleTimer = setInterval(() => void sweepStaleDeep(), 5 * 60_000)
+  ctx.effect(() => () => clearInterval(staleTimer), 'customer-form: сторож сборок полного БФТ')
   /**
    * Собрать полный БФТ (ADR-0022, шаг 3): просьба — событием в цикл заявки, сборку ведёт
    * он (дочерний DeepBuild → активность buildDeep, пульс и повтор после рестарта портала).
@@ -612,14 +628,17 @@ export function apply(ctx: HarnessContext): void {
       // Экран ожидания — сразу, не дожидаясь, пока цикл дойдёт до портала.
       await saveDeepState(deepFiles(fast, slug), { stage: 'building', startedAt })
       const summary = reason === 'retry' ? 'Запрошена сборка полного БФТ заново' : reason === 'answers' ? 'Ответы формы — запрошена пересборка' : 'Первичные требования согласованы — запрошена сборка полного БФТ'
-      const asked = lifecycle.enabled && await lifecycle.record(
-        { taskId: ticket.taskId, slug, sessionId, createdAt: startedAt },
-        { eventId: `deep:requested:${startedAt}`, at: startedAt, actor: { kind: reason === 'retry' ? 'po' : 'customer' }, kind: 'deepRequested', summary, data: { reason, startedAt } },
-      )
-      if (asked) return
-      deepAsked.delete(slug)
-      console.error(`[customer-form] bft-deep ${slug}: цикл заявки недоступен — собираю в портале`)
-      await runDeepNow(ticket, sessionId, runtime, startedAt)
+      // Цикл принял событие — собирает он; цикл закрыт (заявку уже перенесли «В работу») или
+      // недоступен — собираем здесь: иначе deep.json так и останется «building» без сборки.
+      await requestDeep(slug, {
+        lifecycleEnabled: lifecycle.enabled,
+        deliver: () => lifecycle.deliver(
+          { taskId: ticket.taskId, slug, sessionId, createdAt: startedAt },
+          { eventId: `deep:requested:${startedAt}`, at: startedAt, actor: { kind: reason === 'retry' ? 'po' : 'customer' }, kind: 'deepRequested', summary, data: { reason, startedAt } },
+        ),
+        buildHere: () => { deepAsked.delete(slug); return runDeepNow(ticket, sessionId, runtime, startedAt) },
+        log: (m) => console.error(m),
+      })
     })().catch((e) => { deepAsked.delete(slug); console.error('[customer-form] bft-deep упал:', e) })
     return true
   }
@@ -1685,8 +1704,10 @@ export function apply(ctx: HarnessContext): void {
       fetch: async (request: Request) => {
         const sessionId = new URL(request.url).searchParams.get('session') ?? ''
         const ticket = sessionId ? await backlog.find(sessionId).catch(() => undefined) : undefined
-        const state = ticket ? await readDeepState(deepFiles(fastFiles(FAST_ROOT, fastSlug(ticket.taskId)), fastSlug(ticket.taskId))) : undefined
-        return Response.json({ stage: state?.stage ?? 'none', startedAt: state?.startedAt ?? null }, { headers: { 'cache-control': 'no-store' } })
+        const slug = ticket ? fastSlug(ticket.taskId) : ''
+        // Зависшая сборка («building» дольше 30 мин, ничего не идёт) — сразу «failed»: страница покажет «Собрать заново».
+        const state = ticket ? await failStaleDeep(deepFiles(fastFiles(FAST_ROOT, slug), slug), deepBusy(slug)) : undefined
+        return Response.json({ stage: state?.stage ?? 'none', startedAt: state?.startedAt ?? null, ...(state?.error ? { error: state.error } : {}) }, { headers: { 'cache-control': 'no-store' } })
       },
     }), 'customer-form: /api/customer-form.bftDeepStatus')
     scoped.effect(() => register({
