@@ -57,6 +57,11 @@ test('JIRA после нажатия: не настроено — в «Ключ�
   assert.deepEqual(jiraStage({ missing: [], projects: [{ key: 'DEMO', name: 'Демо' }] }), { kind: 'ready', project: 'DEMO' })
   assert.equal(jiraStage({ missing: [], projects: [{ key: 'A', name: '' }, { key: 'B', name: '' }] }).kind, 'pick')
   assert.deepEqual(jiraStage({ missing: [], projects: [{ key: 'A', name: '' }, { key: 'B', name: '' }], project: { key: 'B' } }), { kind: 'ready', project: 'B' })
+  // Две команды в одном проекте JIRA: различаем по id, его же шлём на сервер.
+  const teams = [{ id: 'DEMO-A', key: 'DEMO', name: 'Команда A' }, { id: 'DEMO-B', key: 'DEMO', name: 'Команда B' }]
+  assert.deepEqual(jiraStage({ missing: [], projects: teams, project: { key: 'DEMO', id: 'DEMO-B' } }), { kind: 'ready', project: 'DEMO-B' })
+  assert.deepEqual(jiraStage({ missing: [], projects: [teams[0]] }), { kind: 'ready', project: 'DEMO-A' })
+  assert.equal(jiraStage({ missing: [], projects: teams }).kind, 'pick')
   assert.equal(jiraStage({ progress: { status: 'running' } }).kind, 'running')
   assert.equal(jiraSettingsHref({ settingsUrl, connected: true }), settingsUrl)
   assert.deepEqual(jiraPublishBody('s1'), { session: 's1', once: true })
