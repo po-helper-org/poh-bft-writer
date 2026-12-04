@@ -3,7 +3,7 @@ title: После ответов формы документ 7+ минут пе�
 date: 2026-12-04
 kind: bug
 area: customer-portal
-prs: []
+prs: [103]
 adr: [0021, 0024, 0027]
 tags: [форма-вопросов, ии-агент, temporal, полный-бфт]
 source: pr
