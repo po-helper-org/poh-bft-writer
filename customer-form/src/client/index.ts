@@ -131,6 +131,12 @@ const RU_CHAT: Record<string, string> = {
   'row.failed': 'Ошибка',
 }
 
+/** Левое меню dsh: «Новая сессия» в портале — новая заявка. */
+const RU_SIDEBAR: Record<string, string> = {
+  'session.new': 'Новая заявка',
+  'session.new.label': 'Новая заявка',
+}
+
 const RU_COMMON: Record<string, string> = {
   submit: 'Отправить',
   submitting: 'Отправляем…',
@@ -257,7 +263,7 @@ export function apply(ctx: ClientContext): void {
   // Ядро 0.2 само несёт русский (`ru`), а словарь на пару «пространство имён + язык» один:
   // тексты портала — вариантом `ru-RU` с откатом на штатный `ru` (профиль: preference ru-RU).
   ctx.effect(() => locale.addLanguage({ id: PORTAL_LOCALE, label: 'Русский', fallback: 'ru' }), `customer-form: язык ${PORTAL_LOCALE}`)
-  const dictionaries = { conversation: RU_CONVERSATION, question: RU_QUESTION, plan: RU_PLAN, chat: RU_CHAT, common: RU_COMMON }
+  const dictionaries = { conversation: RU_CONVERSATION, question: RU_QUESTION, plan: RU_PLAN, chat: RU_CHAT, common: RU_COMMON, sidebar: RU_SIDEBAR }
   for (const [namespace, dictionary] of Object.entries(dictionaries)) {
     ctx.effect(() => locale.register(namespace, PORTAL_LOCALE, dictionary), `customer-form: словарь ${PORTAL_LOCALE}/${namespace}`)
   }
