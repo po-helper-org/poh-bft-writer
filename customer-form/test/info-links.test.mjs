@@ -101,7 +101,7 @@ test('InfoView: «Заявка #N» ведёт на доску в том же о
 })
 
 test('InfoView: Confluence — ссылка или «Не опубликован» с окном отправки', () => {
-  assert.match(panels, /data-confluence-link>открыть</)
+  assert.match(panels, /data-confluence-link>Открыть ↗</)
   assert.match(panels, /Не опубликован/)
   // «Опубликовать в Confluence» — client/info-publish.tsx (кнопка зовёт openConfluence).
   assert.match(panels, /<ConfluencePublish sessionId=\{sessionId\} info=\{info\} openConfluence=\{openConfluence\} \/>/)

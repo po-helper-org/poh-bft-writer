@@ -10,8 +10,9 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { JIRA_SHIP_PATH, jiraPublishBody, jiraStage, portalError, publishButtons, type JiraShipView, type JiraStage, type PublishInfo } from '../info-actions.js'
 import { portalHref } from './url.js'
+import { btn, field } from './info-ui.js'
 
-const button = { marginLeft: 10, cursor: 'pointer', borderRadius: 8, padding: '2px 10px', border: '1px solid rgba(127,127,127,.4)', background: 'transparent', color: 'inherit' }
+const button = btn()
 const muted = { opacity: 0.65, fontSize: 13 }
 const errorStyle = { ...muted, opacity: 1, color: '#d33', marginTop: 4 }
 const ICON: Record<string, string> = { pending: '○', running: '◌', done: '✓', failed: '✕' }
@@ -107,11 +108,11 @@ export function JiraPublish({ sessionId, info, onLinked }: { sessionId: string; 
         : null}
       {phase.kind === 'pick'
         ? <div style={{ marginTop: 6 }}>
-            <select value={project} onChange={(e) => setProject(e.target.value)} aria-label="Проект JIRA" style={{ font: 'inherit', fontSize: 14, borderRadius: 8, padding: '2px 6px', background: 'transparent', color: 'inherit' }}>
+            <select value={project} onChange={(e) => setProject(e.target.value)} aria-label="Проект JIRA" style={field}>
               <option value="">Проект…</option>
               {phase.projects.map((p) => <option key={p.id || p.key} value={p.id || p.key}>{p.key}{p.name && p.name !== p.key ? ` — ${p.name}` : ''}</option>)}
             </select>
-            <button type="button" disabled={!project} onClick={() => start(project)} style={button}>Завести эпик</button>
+            <button type="button" disabled={!project} onClick={() => start(project)} style={{ ...button, marginLeft: 6 }}>Завести эпик</button>
           </div>
         : null}
       {(phase.kind === 'running' || phase.kind === 'failed') && view?.progress?.steps?.length
