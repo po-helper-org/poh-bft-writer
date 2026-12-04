@@ -188,3 +188,65 @@ test('шаг 4: трекер — проекция: цикл переносит �
     await env.teardown()
   }
 })
+
+test('публикация → «Оценка»: из «Проработки БФТ» цикл переносит карточку, из «В работу» — нет; история повторяется', { skip: process.env.BFT_FLOW_E2E !== '1', timeout: 180_000 }, async () => {
+  const env = await TestWorkflowEnvironment.createLocal()
+  try {
+    await ensureSearchAttributes(env.connection, 'default', () => {})
+    const moves = []
+    const portal = await Worker.create({
+      connection: env.nativeConnection, taskQueue: 'bft-portal',
+      activities: {
+        async rebuildFromAnswers() { throw new Error('не нужно') },
+        async buildDeep(req) { return { stage: 'skipped', startedAt: req.startedAt, reason: 'тест' } },
+        async moveTicket(req) { moves.push(req); return (req.allowedFrom ?? []).includes(req.from) ? { moved: true, column: req.to } : { moved: false, column: req.from } },
+      },
+    })
+    const workflowsPath = new URL('../lib/workflows.js', import.meta.url).pathname
+    const flow = await Worker.create({ connection: env.nativeConnection, taskQueue: 'bft-flow', workflowsPath })
+    await portal.runUntil(flow.runUntil(async () => {
+      const client = env.client
+      const now = () => new Date().toISOString()
+      const cycle = (taskId) => {
+        const input = { taskId, slug: `zayavka-${taskId}`, sessionId: `s-${taskId}`, title: 'Публикация', createdAt: '2026-11-19T10:00:00Z' }
+        const send = (event) => client.workflow.signalWithStart('BftLifecycle', { workflowId: `bft-${taskId}`, taskQueue: 'bft-flow', args: [input], signal: 'event', signalArgs: [event] })
+        return send
+      }
+      const until = async (handle, check) => { for (let i = 0; i < 100; i++) { const s = await handle.query('status'); if (check(s)) return s; await new Promise((r) => setTimeout(r, 100)) } return handle.query('status') }
+      const published = (target) => ({ eventId: `published:${target}:1`, at: now(), actor: { kind: 'system' }, kind: 'published', summary: target === 'jira' ? 'Отгружено в JIRA' : 'Опубликовано в Confluence', data: { target, url: 'https://wiki.example/page', run: 1 } })
+
+      // «Проработка БФТ» → публикация в Confluence → «Оценка».
+      const send = cycle(30)
+      const handle = await send({ eventId: 'ready', at: '2026-11-19T10:05:00Z', actor: { kind: 'system' }, kind: 'deepReady' })
+      await send({ eventId: 'seen-1', at: now(), actor: { kind: 'po' }, kind: 'trackerObserved', data: { to: 'Проработка БФТ' } })
+      await until(handle, (s) => s.column === 'Проработка БФТ')
+      await send(published('confluence'))
+      const status = await until(handle, (s) => s.column === 'Оценка')
+      assert.equal(status.stage, 'validated')
+      assert.equal(status.estimate, undefined)
+      const move = moves.find((m) => m.taskId === 30)
+      assert.deepEqual([move.from, move.to], ['Проработка БФТ', 'Оценка'])
+      assert.deepEqual(move.allowedFrom, ['Создан', 'Ожидает PO', 'Проработка БФТ'])
+      const timeline = await handle.query('timeline')
+      assert.ok(timeline.some((t) => t.summary === 'Опубликовано в Confluence → статус «Оценка»'))
+
+      // «В работу» до готового БФТ (цикл открыт) → отгрузка в JIRA карточку не трогает.
+      const sendWork = cycle(31)
+      const work = await sendWork({ eventId: 'started', at: '2026-11-19T10:05:00Z', actor: { kind: 'system' }, kind: 'deepStarted' })
+      await sendWork({ eventId: 'seen-1', at: now(), actor: { kind: 'po' }, kind: 'trackerObserved', data: { to: 'В работу: влёт этого квартала' } })
+      await until(work, (s) => s.column?.startsWith('В работу'))
+      await sendWork(published('jira'))
+      await new Promise((r) => setTimeout(r, 500))
+      const workStatus = await work.query('status')
+      assert.equal(workStatus.column, 'В работу: влёт этого квартала')
+      assert.equal(moves.filter((m) => m.taskId === 31).length, 0)
+
+      // История с патчем повторяется новым кодом.
+      await send({ eventId: 'cancel', at: now(), actor: { kind: 'po' }, kind: 'cancelled' })
+      await handle.result()
+      await Worker.runReplayHistory({ workflowsPath }, await handle.fetchHistory(), 'bft-30')
+    }))
+  } finally {
+    await env.teardown()
+  }
+})

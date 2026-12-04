@@ -292,7 +292,7 @@ test('закрытие истории с валидатором чек-лист�
 
   const no = make()
   await assert.rejects(jiraActivities({ call: () => no.call, reject }).jiraStep({}, step, { ...DEFAULT_VARS, storyKey: 'X-3' }),
-    (e) => e.nonRetryable && /checklist.*checklistField.*Настройки → JIRA/s.test(e.message))
+    (e) => e.nonRetryable && /checklist.*checklistField.*Публикация в JIRA/s.test(e.message))
   assert.ok(!no.calls.includes('jira_update_issue'), 'без настройки чек-лист не трогается')
   assert.ok(JIRA_TOOLS.includes('jira_update_issue'))
 })

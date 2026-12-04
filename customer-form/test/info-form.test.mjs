@@ -108,7 +108,7 @@ test('panels: только вызов карточки; «К вопросам» 
 async function loadCard() {
   const out = new URL('../lib-test/client/', import.meta.url)
   await mkdir(out, { recursive: true })
-  for (const [src, dst] of [['info-form.tsx', 'info-form.js'], ['info-ui.tsx', 'info-ui.js'], ['url.ts', 'url.js']]) {
+  for (const [src, dst] of [['info-form.tsx', 'info-form.js'], ['info-ui.tsx', 'info-ui.js'], ['url.ts', 'url.js'], ['statuses.ts', 'statuses.js']]) {
     const code = await readFile(new URL(`../src/client/${src}`, import.meta.url), 'utf8')
     const js = ts.transpileModule(code, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
     await writeFile(new URL(dst, out), js)

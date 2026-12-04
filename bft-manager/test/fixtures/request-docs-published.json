@@ -1,0 +1,56 @@
+{
+  "taskId": 9,
+  "sessionId": "s 9",
+  "bft": {
+    "state": "published",
+    "tone": "ok",
+    "label": "Полный БФТ готов · опубликован в Confluence",
+    "hasDocument": true
+  },
+  "scenario": {
+    "tone": "ok",
+    "label": "Согласован",
+    "title": "Блок ссылок",
+    "url": "/api/customer-form.demo?session=s%209",
+    "at": "2026-11-19T11:52:00.000Z"
+  },
+  "fast": {
+    "tone": "ok",
+    "label": "Согласован",
+    "at": "2026-11-23T13:25:00.000Z",
+    "url": "/api/customer-form.bftFast?session=s%209&view=fast"
+  },
+  "deep": {
+    "stage": "ready",
+    "tone": "ok",
+    "label": "Готов",
+    "at": "2026-11-23T13:35:00.000Z",
+    "url": "/api/customer-form.bftFast?session=s%209",
+    "downloads": [
+      {
+        "format": "docx",
+        "url": "/api/customer-form.bftDownload?session=s%209&doc=deep&format=docx"
+      },
+      {
+        "format": "pdf",
+        "url": "/api/customer-form.bftDownload?session=s%209&doc=deep&format=pdf"
+      },
+      {
+        "format": "md",
+        "url": "/api/customer-form.bftDownload?session=s%209&doc=deep&format=md"
+      }
+    ]
+  },
+  "confluence": {
+    "url": "https://wiki.example/pages/1",
+    "title": "[БФТ] zayavka-9",
+    "publishedAt": "2026-12-01T14:59:00.000Z"
+  },
+  "jira": null,
+  "form": {
+    "state": "sent",
+    "url": "https://portal.example/bft/form?id=f1",
+    "total": 4,
+    "answered": 3
+  }
+}
