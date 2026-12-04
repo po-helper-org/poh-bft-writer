@@ -41,6 +41,7 @@ const VAR_LABELS: Record<string, string> = {
   closePrefer: 'Закрытие истории: переходы по предпочтению, через запятую (как в JIRA)',
   closeAvoid: 'Каких переходов избегать (часть названия, через запятую)',
   closedStatus: 'Статус «история закрыта» (через запятую)',
+  checklistField: 'Поле чек-листа (Smart Checklist «Checklists», customfield_…): перед закрытием все пункты отмечаются; пусто — не трогать',
 }
 
 const line = 'color-mix(in srgb, currentColor 14%, transparent)'

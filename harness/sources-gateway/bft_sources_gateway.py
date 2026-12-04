@@ -62,6 +62,7 @@ PROFILES: dict[str, frozenset[str]] = {
             "jira_link_to_epic",
             "jira_get_transitions",
             "jira_transition_issue",
+            "jira_update_issue",
         }
     ),
 }

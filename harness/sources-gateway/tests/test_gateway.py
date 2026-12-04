@@ -376,13 +376,14 @@ def test_child_args_filter_unit():
 
 
 def test_jira_write_profile_unit():
-    """Профиль jira-write (ADR-0031): семь инструментов JIRA, ребёнок без --read-only, Confluence закрыт."""
+    """Профиль jira-write (ADR-0031): восемь инструментов JIRA, ребёнок без --read-only, Confluence закрыт."""
     sys.path.insert(0, str(GATEWAY.parent))
     import bft_sources_gateway as g
 
     try:
         g.set_profile("jira-write")
         assert g.is_allowed_tool("jira_create_issue") and g.is_allowed_tool("jira_transition_issue")
+        assert g.is_allowed_tool("jira_update_issue")
         assert not g.is_allowed_tool("confluence_get_page") and not g.is_allowed_tool("jira_search")
         assert not g.is_allowed_tool("jira_delete_issue") and not g.is_allowed_tool("confluence_create_page")
         out = g.child_args(["--read-only", "--enabled-tools", "jira_delete_issue"])

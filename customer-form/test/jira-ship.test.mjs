@@ -6,7 +6,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  DEFAULT_STEPS, DEFAULT_VARS, JIRA_TOOLS, JiraSettingsStore, JiraTemplateError, at, defaultSettings, extract, fill, jiraActivities, chooseTransition, projectId, readShipState, resolveVars, retryable, toolArgs, validateSettings,
+  DEFAULT_STEPS, DEFAULT_VARS, JIRA_TOOLS, checkAllItems, JiraSettingsStore, JiraTemplateError, at, defaultSettings, extract, fill, jiraActivities, chooseTransition, projectId, readShipState, resolveVars, retryable, toolArgs, validateSettings,
 } from '../lib-test/jira-ship.js'
 import { registerJiraShip, resumeOf, shipVars } from '../lib-test/jira-ship-routes.js'
 import { KEY_SPECS } from '../lib-test/keys.js'
@@ -252,4 +252,47 @@ test('закрытие истории: проход по цепочке до «�
   const loop = fakeJira({ A: { Next: 'B' }, B: { Next: 'A' } }, 'A')
   await assert.rejects(jiraActivities({ call: () => loop.call, reject: (m) => new Error(m) }).jiraStep({}, step, { ...DEFAULT_VARS, storyKey: 'X-1' }), /по кругу/)
   assert.equal(chooseTransition([{ id: '1', name: 'Back to Work' }, { id: '2', name: 'Go' }], [], ['Back']).name, 'Go')
+})
+
+test('чек-лист: все пункты — выполненными, заголовки и пояснения не трогаются', () => {
+  const src = '# DOD\n- Пройдено код ревью\n~ План выкатки\n+ Уже сделано\nx Отменённое\n> пояснение - не пункт\n- Ещё пункт* \n'
+  const { text, checked } = checkAllItems(src)
+  assert.equal(checked, 4)
+  assert.equal(text, '# DOD\n+ Пройдено код ревью\n+ План выкатки\n+ Уже сделано\n+ Отменённое\n> пояснение - не пункт\n+ Ещё пункт* \n')
+  assert.equal(checkAllItems('# Только заголовок\n').checked, 0)
+})
+
+test('закрытие истории с валидатором чек-листа: с checklistField — пункты отмечаются до переходов; без — понятная ошибка', async () => {
+  const FIELD = 'customfield_1'
+  const make = () => {
+    let status = 'Готово к установке', list = '# DOD\n- Код ревью\n- План выкатки\n'
+    const calls = []
+    const call = async (tool, args) => {
+      calls.push(tool)
+      if (tool === 'jira_get_issue') return JSON.stringify(args.fields === FIELD ? { key: args.issue_key, [FIELD]: { value: list } } : { key: args.issue_key, status: { name: status } })
+      if (tool === 'jira_get_transitions') return JSON.stringify([{ id: 1, name: 'Done' }, { id: 2, name: 'On Hold' }])
+      if (tool === 'jira_update_issue') { list = JSON.parse(args.fields)[FIELD]; return JSON.stringify({ success: true }) }
+      if (tool === 'jira_transition_issue') {
+        if (/^- /m.test(list)) throw new Error("Error calling tool 'transition_issue': All checklist items must be checked.")
+        status = 'Закрыт'; return JSON.stringify({ success: true })
+      }
+      throw new Error(tool)
+    }
+    return { call, calls, list: () => list, status: () => status }
+  }
+  const reject = (m) => Object.assign(new Error(m), { nonRetryable: true })
+  const step = DEFAULT_STEPS.at(-1)
+
+  const ok = make()
+  const r = await jiraActivities({ call: () => ok.call, reject }).jiraStep({}, step, { ...DEFAULT_VARS, storyKey: 'X-2', checklistField: FIELD })
+  assert.equal(ok.status(), 'Закрыт')
+  assert.equal(ok.list(), '# DOD\n+ Код ревью\n+ План выкатки\n')
+  assert.ok(ok.calls.indexOf('jira_update_issue') < ok.calls.indexOf('jira_transition_issue'), 'чек-лист — до перехода')
+  assert.match(r.detail, /Готово к установке → Закрыт · чек-лист: отмечено 2/)
+
+  const no = make()
+  await assert.rejects(jiraActivities({ call: () => no.call, reject }).jiraStep({}, step, { ...DEFAULT_VARS, storyKey: 'X-3' }),
+    (e) => e.nonRetryable && /checklist.*checklistField.*Настройки → JIRA/s.test(e.message))
+  assert.ok(!no.calls.includes('jira_update_issue'), 'без настройки чек-лист не трогается')
+  assert.ok(JIRA_TOOLS.includes('jira_update_issue'))
 })
