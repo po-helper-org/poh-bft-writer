@@ -15,8 +15,8 @@ import type { ComponentType } from 'react'
 import { StreamingMic } from './mic.js'
 import { PortalSettings } from './settings.js'
 import { KeysSettings } from './keys.js'
-import { ConfluencePinnedSettings } from './confluence-pinned.js'
-import { JiraSettingsView } from './jira-settings.js'
+import { IntegrationsSettings } from './integrations.js'
+import { SETTINGS_SECTIONS, sectionOfLink, type SettingsSectionId } from '../settings-sections.js'
 import { InitiativeSourcesSettings } from './initiative-sources.js'
 import { RecentRequests, rememberSession, type MyRequests } from './recent.js'
 import {
@@ -230,34 +230,24 @@ export function apply(ctx: ClientContext): void {
         if (frame) cancelAnimationFrame(frame)
         badge.remove()
       }, 'customer-form: значок администратора')
-      // «Настройки → Портал»: модели чата и полного БФТ (только администратору).
+      // Свои разделы «Настроек» (только администратору): «Модели ИИ», «Интеграции»,
+      // «Источники инициатив», «Ключи» — раскладка и порядок в settings-sections.ts.
       const rpc = ctx.get('connection') as unknown as HostRpcLike
       const call = (endpoint: string, payload: unknown) => rpc.rpc.call('/api', endpoint, payload)
       const sectionSlots = ctx.get('slots') as SlotsLike
-      sectionSlots.inject('settings.section', () => sectionSlots.register(
-        { name: 'settings.section', id: 'customer-form-portal', order: 15, label: () => 'Портал', inject: () => ({ call }) },
-        PortalSettings as ComponentType<never>,
-      ))
-      // «Ключи и доступы» (ADR-0030): все ключи портала, поле только на запись, проверка связи.
-      sectionSlots.inject('settings.section', () => sectionSlots.register(
-        { name: 'settings.section', id: 'customer-form-keys', order: 16, label: () => 'Ключи и доступы', inject: () => ({}) },
-        KeysSettings as ComponentType<never>,
-      ))
-      // «Confluence»: рекомендуемые страницы-родители — первыми в окне отправки БФТ.
-      sectionSlots.inject('settings.section', () => sectionSlots.register(
-        { name: 'settings.section', id: 'customer-form-confluence', order: 17, label: () => 'Confluence', inject: () => ({}) },
-        ConfluencePinnedSettings as ComponentType<never>,
-      ))
-      // «JIRA» (ADR-0031): проекты команды, переменные и шаблон шагов заведения эпика.
-      sectionSlots.inject('settings.section', () => sectionSlots.register(
-        { name: 'settings.section', id: 'customer-form-jira', order: 18, label: () => 'JIRA', inject: () => ({}) },
-        JiraSettingsView as ComponentType<never>,
-      ))
-      // «Источники инициатив» (ADR-0033): таблица инициатив, промт источника и «моя зона».
-      sectionSlots.inject('settings.section', () => sectionSlots.register(
-        { name: 'settings.section', id: 'customer-form-initiatives', order: 19, label: () => 'Источники инициатив', inject: () => ({}) },
-        InitiativeSourcesSettings as ComponentType<never>,
-      ))
+      const views: Record<SettingsSectionId, { component: ComponentType<never>; props?: () => Record<string, unknown> }> = {
+        models: { component: PortalSettings as ComponentType<never>, props: () => ({ call }) },
+        integrations: { component: IntegrationsSettings as ComponentType<never> },
+        initiatives: { component: InitiativeSourcesSettings as ComponentType<never> },
+        keys: { component: KeysSettings as ComponentType<never> },
+      }
+      for (const section of SETTINGS_SECTIONS) {
+        const view = views[section.id]
+        sectionSlots.inject('settings.section', () => sectionSlots.register(
+          { name: 'settings.section', id: section.slotId, order: section.order, label: () => section.label, inject: view.props ?? (() => ({})) },
+          view.component,
+        ))
+      }
       openPortalSettingsFromLink()
     })
     .catch(() => { /* портал без статуса — режим заказчика */ })
@@ -531,16 +521,13 @@ export function apply(ctx: ClientContext): void {
 
 /**
  * «Настройки» в колонке ИИ-агента ведут на вход администратора, а оттуда — на
- * портал с ?settings=portal: открыть «Настройки → Портал». Своего способа
- * открыть раздел по ссылке у оболочки dsh нет — нажимаем её кнопки (или
- * сочетание клавиш «Настройки»).
+ * портал с ?settings=portal: открыть «Настройки → Модели ИИ» (старые значения
+ * confluence/jira — «Интеграции», sectionOfLink). Своего способа открыть раздел
+ * по ссылке у оболочки dsh нет — нажимаем её кнопки (или сочетание клавиш «Настройки»).
  */
-/** Подпись раздела «Настроек» по значению ?settings= (совпадает с label секций выше). */
-const SETTINGS_LABELS: Record<string, string> = { portal: 'Портал', keys: 'Ключи и доступы', confluence: 'Confluence', jira: 'JIRA' }
-
 function openPortalSettingsFromLink(): void {
   const params = new URLSearchParams(location.search)
-  const label = SETTINGS_LABELS[params.get('settings') ?? '']
+  const label = sectionOfLink(params.get('settings'))?.label
   if (!label) return
   params.delete('settings')
   const rest = params.toString()

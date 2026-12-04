@@ -27,7 +27,7 @@ export function isBalanceError(e: unknown): boolean {
 
 /** Текст для человека: что случилось и где поправить. */
 export function balanceMessage(provider: string): string {
-  return `У провайдера ${provider} закончился баланс. Пополните его или выберите другую модель: «Настройки → Портал».`
+  return `У провайдера ${provider} закончился баланс. Пополните его или выберите другую модель: «Настройки → Модели ИИ».`
 }
 
 export interface ProviderMark { provider: string; at: string }

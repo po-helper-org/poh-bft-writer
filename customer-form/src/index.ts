@@ -274,6 +274,9 @@ export function apply(ctx: HarnessContext): void {
   // Ключи, заданные в «Ключи и доступы» (ADR-0030), — поверх окружения сервера.
   const keyStore = new KeyStore()
   applyKeys(process.env, ENV_BASELINE, keyStore.values())
+  // Адрес Jira для ссылок — переменная jiraBrowse «Настроек → Интеграции → JIRA» (не окружение).
+  const jiraStore = new JiraSettingsStore()
+  const portalJiraBase = () => jiraBase(jiraStore.read().vars)
   // Абсолютный путь workspace заказчика: знает только узел (DSH_HOME).
   const workspacePath = `${process.env.DSH_HOME ?? '/data'}/Customer-requests`
   // workspaces.create требует существующий каталог (realpath): создаём заранее.
@@ -814,7 +817,7 @@ export function apply(ctx: HarnessContext): void {
       ...(result.vars.epicKey ? { epicKey: result.vars.epicKey } : {}), ...(result.vars.storyKey ? { storyKey: result.vars.storyKey } : {}),
     })
     // Эпик — в «Ссылку на JIRA» карточки «Обращение» («Информация»), если PO не поставил свою.
-    if (result.vars.epicKey) await linkShippedEpic(fastFiles(FAST_ROOT, req.slug).dir, result.vars.epicKey, result.links, jiraBase(), req.by)
+    if (result.vars.epicKey) await linkShippedEpic(fastFiles(FAST_ROOT, req.slug).dir, result.vars.epicKey, result.links, portalJiraBase(), req.by)
     const list = result.links.map((l) => (l.url ? `${esc(l.label)} <a href="${esc(l.url)}">${esc(l.key)}</a>` : `${esc(l.label)} ${esc(l.key)}`)).join(', ')
     const ticket = await backlog.find(req.sessionId).catch(() => undefined)
     if (ticket) await backlog.comment(ticket, `<p><strong>🚀 Отгружено в JIRA</strong>, проект ${esc(req.project.key)}: ${list || 'задачи заведены'}; история закрыта (портал${req.by ? `, ${esc(req.by)}` : ''})</p>`)
@@ -1519,13 +1522,12 @@ export function apply(ctx: HarnessContext): void {
       return () => offs.forEach((off) => off())
     }, 'customer-form: отправка в Confluence')
     // «Отгрузить в прод → JIRA» (ADR-0031): эпик, связь с Confluence, история, закрытие — через Temporal.
-    const jiraStore = new JiraSettingsStore()
     const jiraConnected = () => process.env.JIRA_MCP_TOKEN_SET === '1' || !!keyStore.values().JIRA_MCP_TOKEN
     scoped.effect(() => {
       const offs = registerJiraShip(register, {
-        store: jiraStore, flow: publishFlow, connected: jiraConnected, isAdmin, jiraBase: () => jiraBase(),
+        store: jiraStore, flow: publishFlow, connected: jiraConnected, isAdmin, jiraBase: portalJiraBase,
         who: (request) => whoIs(request, users, mode),
-        settingsUrl: `${siblingHref(ADMIN_PAGE)}?to=settings&section=jira`,
+        settingsUrl: `${siblingHref(ADMIN_PAGE)}?to=settings&section=integrations`,
         request: async (sessionId) => {
           const ticket = sessionId ? await backlog.find(sessionId).catch(() => undefined) : undefined
           if (!ticket) return undefined
@@ -1577,7 +1579,7 @@ export function apply(ctx: HarnessContext): void {
         store: keyStore, baseline: ENV_BASELINE, env: process.env, isAdmin,
         // Ключ агента ревью, сохранённый в «Настройки → Портал», — тоже «задан» (значение не читаем наружу).
         external: (): Record<string, string> => ({
-          ...(portalModels.agent?.key ? { BFT_REVIEW_AGENT_KEY: '«Настройки → Портал»' } : {}),
+          ...(portalModels.agent?.key ? { BFT_REVIEW_AGENT_KEY: '«Настройки → Модели ИИ»' } : {}),
           // Ключ записи из окружения сервера есть только у исполнителя публикации; порталу — признак.
           ...(process.env.CONFLUENCE_PUBLISH_TOKEN_SET === '1' ? { CONFLUENCE_PUBLISH_TOKEN: 'окружении сервера (harness/.env) — только у исполнителя публикации' } : {}),
           ...(process.env.JIRA_MCP_TOKEN_SET === '1' ? { JIRA_MCP_TOKEN: 'окружении сервера (harness/.env) — только у исполнителя публикации' } : {}),
@@ -2065,8 +2067,8 @@ export function apply(ctx: HarnessContext): void {
             : fast ? { url: fastPagePath(sessionId), rev: fast.rev, approvedAt: fast.approvedAt ?? null, building: false } : null,
           bftDeep: deep ? { stage: deep.stage, startedAt: deep.startedAt, finishedAt: deep.finishedAt ?? null } : null,
           confluence: dir ? await readConfluenceLink(dir) : null,
-          jira: dir ? await infoJiraLink(dir, jiraBase()) : null,
-          jiraBase: !!jiraBase(),
+          jira: dir ? await infoJiraLink(dir, portalJiraBase()) : null,
+          jiraBase: !!portalJiraBase(),
           manage,
           board: ticket && manage ? { hash: requestBoardHash(ticket.taskId) } : null,
           form: ticket ? await formInfoOf(ticket.taskId, sessionId).catch((e) => { console.error('[customer-form] «Информация»: форма запросов:', e); return null }) : null,
@@ -2100,7 +2102,7 @@ export function apply(ctx: HarnessContext): void {
           await writeJiraLink(dir, null)
           return reply({ ok: true, value: { jira: null } })
         }
-        const parsed = parseJiraLink(input, jiraBase())
+        const parsed = parseJiraLink(input, portalJiraBase())
         if ('error' in parsed) return fail(parsed.error)
         const by = whoIs(request, users, mode)
         const jira = { ...parsed, setAt: new Date().toISOString(), ...(by ? { by } : {}) }

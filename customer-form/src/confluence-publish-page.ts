@@ -109,7 +109,7 @@ function label(t){ document.querySelectorAll("[data-cs-cf]").forEach(function(b)
 document.querySelectorAll("[data-ship-tab]").forEach(function(b){ b.addEventListener("click", function(){ show(b.getAttribute("data-ship-tab")); }); });
 // Что настроено и кто смотрит (администратору — «Настроить подключение»): один запрос на открытие.
 function getInfo(){ return get("customer-form.jiraShip?session="+S).then(function(j){ info=j; return j; }, function(){ return info; }); }
-function settingsHref(section){ var u=(info&&info.settingsUrl)||"customer-form.admin?to=settings&section=jira"; return u.replace(/section=[a-z]+/, "section="+section); }
+function settingsHref(section){ var u=(info&&info.settingsUrl)||"customer-form.admin?to=settings&section=integrations"; return u.replace(/section=[a-z-]+/, "section="+section); }
 // Раздел не настроен: что не так, и кнопка настройки — администратору, остальным — к кому идти.
 function gate(title, lines, section){
   body.textContent=""; foot.textContent="";
@@ -204,7 +204,7 @@ function watch(){ stopPoll(); var fails=0; var tick=function(){ get("customer-fo
 function load(){
   stopPoll(); body.textContent=""; foot.textContent=""; body.appendChild(el("p","cs-cf-note","Подбираю, куда лучше положить БФТ…"));
   getInfo().then(function(){ return get("customer-form.confluenceParents?session="+S); }).then(function(d){ data=d;
-    if(!d.configured){ gate("Confluence не настроен — отправлять документ нельзя", ["адрес Confluence и ключ записи — «Настройки → Ключи и доступы» (раздел «Confluence: публикация БФТ»)"], "keys"); return; }
+    if(!d.configured){ gate("Confluence не настроен — отправлять документ нельзя", ["адрес Confluence и ключ записи — «Настройки → Интеграции → Запись в Confluence»"], "integrations"); return; }
     if(!chosen && d.current) chosen=d.current; renderPick(); })
     .catch(function(e){ body.textContent=""; body.appendChild(el("p","cs-cf-err",e.message)); });
 }

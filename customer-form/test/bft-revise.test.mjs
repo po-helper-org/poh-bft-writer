@@ -250,7 +250,7 @@ test('баланс кончился и у запасной — понятная 
   const empty = (provider) => ({ label: provider, provider, complete: async () => { throw new Error(`HTTP 402: {"error":"payment required"}`) } })
   await assert.rejects(
     reviseDeep({ model: empty('requesty'), fallback: empty('zai'), health: new ProviderHealth(), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([{ section: 'Риски', text: 'фичефриз' }]), onProgress: async () => {} }),
-    /У провайдера zai закончился баланс.*Настройки → Портал/,
+    /У провайдера zai закончился баланс.*Настройки → Модели ИИ/,
   )
   assert.equal(await readFile(join(fast.dir, 'golden.md'), 'utf8'), before)
 })
