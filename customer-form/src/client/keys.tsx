@@ -1,10 +1,15 @@
 /**
- * «Настройки → Ключи и доступы» (ADR-0030): все ключи портала одним списком.
- * У каждого — задан ли, откуда (настройки / окружение сервера), когда менялся, проверка связи.
- * Поле значения — только на запись: значение никогда не приходит в браузер.
+ * Ключи портала (ADR-0030) в «Настройках»: строка ключа — задан ли, откуда (настройки /
+ * окружение сервера), когда менялся, проверка связи. Поле значения — только на запись:
+ * значение никогда не приходит в браузер.
+ *
+ * Раздел «Ключи» — то, что не относится к интеграциям (Google Drive); ключи Jira и Confluence
+ * показывает «Интеграции» (KeyList с именами из KEY_PLACES). Ключи, которые задаются не здесь
+ * (модели, пароли, агент), не показываются.
  */
 import { useEffect, useState, type CSSProperties, type ReactElement } from 'react'
 import { portalHref } from './url.js'
+import { KEY_PLACES } from '../settings-sections.js'
 
 export const KEYS_ROUTE = '/api/customer-form.keys'
 export const KEYS_CHECK_ROUTE = '/api/customer-form.keysCheck'
@@ -28,7 +33,7 @@ interface KeyStatus {
   lastCheck?: { ok: boolean; at: string; text: string }
   required?: boolean
 }
-interface KeysView { groups: Record<string, string>; keys: KeyStatus[] }
+export interface KeysView { groups: Record<string, string>; keys: KeyStatus[] }
 
 const line = 'color-mix(in srgb, currentColor 14%, transparent)'
 const s: Record<string, CSSProperties> = {
@@ -104,7 +109,7 @@ function KeyRow(props: { k: KeyStatus; onView(v: KeysView): void }): ReactElemen
         </div>
       ) : (
         <div style={s.row}>
-          <span style={s.hint}>Задаётся не здесь: {k.elsewhere ?? 'окружение сервера'}.</span>
+          <span style={s.hint}>Задаётся на сервере: {k.elsewhere ?? 'окружение сервера'}.</span>
           {k.checkable && <button type="button" style={s.ghost} disabled={busy} onClick={() => void run({ name: k.name }, KEYS_CHECK_ROUTE)}>Проверить связь</button>}
         </div>
       )}
@@ -114,7 +119,8 @@ function KeyRow(props: { k: KeyStatus; onView(v: KeysView): void }): ReactElemen
   )
 }
 
-export function KeysSettings(): ReactElement {
+/** Статусы ключей с узла; один запрос на раздел. */
+export function useKeysView(): { view: KeysView | null; error: string; setView(v: KeysView): void } {
   const [view, setView] = useState<KeysView | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -122,23 +128,29 @@ export function KeysSettings(): ReactElement {
       .then(async (r) => { const j = await r.json() as KeysView & { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); setView(j) })
       .catch((e) => setError(String(e instanceof Error ? e.message : e)))
   }, [])
-  if (!view) return <div style={s.wrap} data-portal-keys><p style={s.lead}>{error || 'Загружаю ключи…'}</p></div>
-  const groups = Object.keys(view.groups).filter((g) => view.keys.some((k) => k.group === g))
+  return { view, error, setView }
+}
+
+/** Ключи с этими именами, в этом порядке. */
+export function KeyList(props: { view: KeysView | null; error?: string; names: readonly string[]; onView(v: KeysView): void }): ReactElement {
+  if (!props.view) return <p style={s.hint}>{props.error || 'Загружаю ключи…'}</p>
+  const keys = props.names.map((name) => props.view!.keys.find((k) => k.name === name)).filter((k): k is KeyStatus => !!k)
+  return <div data-key-list>{keys.map((k) => <KeyRow key={k.name} k={k} onView={props.onView} />)}</div>
+}
+
+export function KeysSettings(): ReactElement {
+  const { view, error, setView } = useKeysView()
   return (
     <div style={s.wrap} data-portal-keys>
       <div>
-        <h2 style={s.title}>Ключи и доступы</h2>
+        <h2 style={s.title}>Ключи</h2>
         <p style={s.lead}>
-          Все ключи портала: задан ли, откуда взят, когда менялся, есть ли связь. Значения не показываются никогда — поле только на запись.
+          Ключи сервисов, которые не относятся к интеграциям: значение не показывается никогда — поле только на запись.
           Заданное здесь главнее окружения сервера и действует без перезапуска; «Вернуть из окружения» снимает его.
+          Ключи Jira и Confluence — в разделе «Интеграции», ключи провайдеров моделей — в разделе «Модели».
         </p>
       </div>
-      {groups.map((g) => (
-        <div key={g}>
-          <h3 style={s.group}>{view.groups[g]}</h3>
-          {view.keys.filter((k) => k.group === g).map((k) => <KeyRow key={k.name} k={k} onView={setView} />)}
-        </div>
-      ))}
+      <KeyList view={view} error={error} names={KEY_PLACES.keys} onView={setView} />
     </div>
   )
 }

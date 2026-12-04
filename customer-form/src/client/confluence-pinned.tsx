@@ -1,5 +1,6 @@
 /**
- * «Настройки → Confluence»: рекомендуемые страницы-родители для отправки БФТ.
+ * «Настройки → Интеграции → Запись в Confluence»: рекомендуемые (закреплённые) страницы-родители
+ * для отправки БФТ.
  * В сайдбаре «Отправить в Confluence» они стоят первыми, над ТОП-5 по смыслу заявки.
  */
 import { useEffect, useState, type CSSProperties, type ReactElement } from 'react'
@@ -15,7 +16,7 @@ type Draft = { page: PinnedPage } | { link: string }
 const line = 'color-mix(in srgb, currentColor 14%, transparent)'
 const s: Record<string, CSSProperties> = {
   wrap: { display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 720 },
-  title: { fontSize: 18, fontWeight: 600, margin: 0 },
+  title: { fontSize: 14, fontWeight: 600, margin: '8px 0 0' },
   lead: { opacity: 0.7, margin: '4px 0 0', fontSize: 13, lineHeight: 1.5 },
   item: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 0', borderTop: `1px solid ${line}` },
   name: { fontSize: 14, flex: 1, minWidth: 0 },
@@ -77,7 +78,7 @@ export function ConfluencePinnedSettings(): ReactElement {
   return (
     <div style={s.wrap} data-confluence-pinned>
       <div>
-        <h2 style={s.title}>Confluence</h2>
+        <h4 style={s.title}>Рекомендуемые родительские страницы</h4>
         <p style={s.lead}>
           Рекомендуемые страницы для БФТ: куда принято класть требования. В окне «Отправить в Confluence» они
           стоят первыми (★), над ТОП-5 по смыслу заявки. Вставьте ссылку на страницу из строки браузера или её номер.

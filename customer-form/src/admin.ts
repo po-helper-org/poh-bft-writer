@@ -17,6 +17,7 @@
  */
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { FAVICON_TAG, PORTAL_ROOT_HREF, portalCookiePath, siblingHref } from './links.js'
+import { SETTINGS_LINKS } from './settings-sections.js'
 
 export const ADMIN_PAGE = '/api/customer-form.admin'
 export const ADMIN_STATUS = '/api/customer-form.adminStatus'
@@ -131,18 +132,21 @@ function ssoUser(request: Request): { name: string; admin: boolean } | undefined
   return { name, admin: allowedUsers.includes(name.toLowerCase()) || groups.some((g) => allowedGroups.includes(g)) }
 }
 
-/** Разделы «Настроек», которые открываются по ссылке (&section=): портал, ключи, Confluence, JIRA. */
-export const SETTINGS_SECTIONS = ['portal', 'keys', 'confluence', 'jira'] as const
+/**
+ * Разделы «Настроек», которые открываются по ссылке (&section=): models/portal — «Модели ИИ»,
+ * integrations (и прежние confluence, jira) — «Интеграции», initiatives, keys (settings-sections.ts).
+ */
+export const LINKED_SECTIONS = Object.keys(SETTINGS_LINKS)
 
 /**
- * Куда после входа: «Настройки» из колонки ИИ-агента (?to=settings) — сразу «Настройки → Портал»;
- * с &section=jira (кнопка «Настроить подключение» в «Отгрузить в прод») — «Настройки → JIRA».
+ * Куда после входа: «Настройки» из колонки ИИ-агента (?to=settings) — сразу «Настройки → Модели ИИ»;
+ * с &section=jira (кнопка «Настроить подключение» в «Отгрузить в прод») — «Настройки → Интеграции».
  */
 export function afterLogin(request: Request): string {
   const params = new URL(request.url).searchParams
   if (params.get('to') !== 'settings') return PORTAL_ROOT_HREF
   const section = params.get('section') ?? 'portal'
-  return `${PORTAL_ROOT_HREF}?settings=${(SETTINGS_SECTIONS as readonly string[]).includes(section) ? section : 'portal'}`
+  return `${PORTAL_ROOT_HREF}?settings=${LINKED_SECTIONS.includes(section) ? section : 'portal'}`
 }
 
 async function ssoPage(request: Request, head: string): Promise<Response> {
@@ -165,7 +169,7 @@ async function ssoPage(request: Request, head: string): Promise<Response> {
   }
   if (isAdmin(request) && afterLogin(request) !== PORTAL_ROOT_HREF) return new Response(null, { status: 303, headers: { location: afterLogin(request) } })
   if (isAdmin(request)) {
-    return page(`${head}<p>Вы вошли как «${esc(user.name)}». В портале открыт полный интерфейс: «Ещё → Настройки» — ключи провайдеров («Модели»), «Портал», «Источники данных», плагины.</p>
+    return page(`${head}<p>Вы вошли как «${esc(user.name)}». В портале открыт полный интерфейс: «Ещё → Настройки» — ключи провайдеров («Модели»), «Модели ИИ», «Интеграции», «Источники инициатив», «Ключи».</p>
 <div class="row"><a class="btn" href="${PORTAL_ROOT_HREF}">Открыть портал</a><form method="post"><button class="ghost" name="logout" value="1">Выйти из режима администратора</button></form></div>`)
   }
   return page(`${head}<p>Учётка «${esc(user.name)}» — администратор портала.</p><form method="post"><button type="submit" name="login" value="1">Войти как администратор</button></form>`)
