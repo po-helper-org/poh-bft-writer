@@ -146,6 +146,9 @@ docker compose build -q bft-flow
 docker compose up -d --force-recreate customer-web bft-flow confluence-publisher > /dev/null
 for i in \$(seq 1 60); do [ "\$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)" = 200 ] && break; sleep 2; done
 echo "▸ портал 127.0.0.1:3082 → \$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)"
+# Сторож DNS корпоративной сети: после переподключения VPN контейнеры не уходят на
+# публичные адреса Confluence/JIRA (таймер раз в минуту, идемпотентно).
+bash deploy/install-corp-dns-watch.sh || echo "⚠ сторож DNS не поставлен — bash ~/$REMOTE/harness/deploy/install-corp-dns-watch.sh"
 EOF
 echo "✓ Выложено: $REV"
 echo "  Снаружи: $PUBLIC_URL/ (после install-nginx-bft.sh)"
