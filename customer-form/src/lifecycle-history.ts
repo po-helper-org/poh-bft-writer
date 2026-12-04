@@ -39,6 +39,8 @@ export interface RequestSnapshot {
   now: string
   /** Пауза после ответа формы до пересборки полного БФТ — её отсчитывает цикл (шаг 2). */
   rebuildAfterMs?: number
+  /** Ответы формы вносит ИИ-агент точечными правками (ADR-0027, дополнение): пересборки нет. */
+  formApplyBy?: 'agent'
 }
 
 const system = { kind: 'system' as const }
@@ -109,7 +111,7 @@ export function historyEvents(s: RequestSnapshot): LifecycleEvent[] {
       push({
         eventId: `form:answers:${f.id}:${at}`, at, actor: { kind: 'customer', ...(sub.author ? { name: sub.author } : {}) }, kind: 'formAnswered',
         summary: `Форма заполнена (${from}): +${sub.saved}, всего отвечено ${answered} из ${f.total}`,
-        data: { questions: { total: f.total, answered, unknown }, submission: sub, ...(s.rebuildAfterMs !== undefined && !coveredBy ? { rebuildAfterMs: s.rebuildAfterMs } : {}) },
+        data: { questions: { total: f.total, answered, unknown }, submission: sub, ...(s.rebuildAfterMs !== undefined && !coveredBy ? { rebuildAfterMs: s.rebuildAfterMs } : s.formApplyBy && !coveredBy ? { applyBy: s.formApplyBy } : {}) },
       })
     }
     if (f.revokedAt) push({ eventId: `form:revoked:${f.id}`, at: f.revokedAt, actor: po, kind: 'formRevoked' })

@@ -8,6 +8,8 @@
  */
 import { submissionsOf, type BftForm, type Submission } from './forms.js'
 import type { InboxEntry, InboxRebuildState } from './lifecycle.js'
+import type { Revision } from './bft-revise.js'
+import { agentLabel, agentSummary } from './form-remarks.js'
 
 export type InboxStatus = InboxRebuildState | 'unknown'
 
@@ -21,6 +23,8 @@ export interface InboxItem {
   saved: number
   unknown: number
   rebuild: { state: InboxStatus; label: string; dueAt?: string; at?: string; reason?: string }
+  /** Ответы отправки ушли ИИ-агенту правок (ADR-0027, дополнение): итог по ним — в колонке агента. */
+  agent?: { queued: number; applied: number; open: number; failed: number; label: string }
   items: Submission['items']
 }
 
@@ -42,7 +46,8 @@ export function rebuildLabel(r: { state: InboxStatus; dueAt?: string; at?: strin
     case 'building': return 'Собирается по этим ответам'
     case 'ready': return `Готово — учтено в БФТ${r.at ? ` ${hm(r.at)}` : ''}`
     case 'failed': return `Ошибка пересборки${r.reason ? `: ${r.reason.slice(0, 160)}` : ''}`
-    case 'skipped': return `Пересборка не понадобилась${r.reason ? `: ${r.reason.slice(0, 160)}` : ''}`
+    case 'skipped': return r.reason && /ИИ-агент/.test(r.reason) ? 'Без пересборки — ответы вносит ИИ-агент точечными правками'
+      : `Пересборка не понадобилась${r.reason ? `: ${r.reason.slice(0, 160)}` : ''}`
     default: return cycle ? 'Нет в процессе заявки (ответы до учёта входящих событий)' : 'Статус неизвестен: процесс заявки недоступен'
   }
 }
@@ -51,8 +56,12 @@ export function rebuildLabel(r: { state: InboxStatus; dueAt?: string; at?: strin
  * Входящие: записи процесса заявки, дополненные ответами из файла формы. Отправки, которых
  * процесс не знает (до этого кода или Temporal недоступен), показываются честно — без статуса.
  */
-export function inboxView(form: BftForm | undefined, cycle: readonly InboxEntry[] | undefined): InboxView {
+export function inboxView(form: BftForm | undefined, cycle: readonly InboxEntry[] | undefined, revisions: readonly Revision[] = []): InboxView {
   const subs = form ? submissionsOf(form) : []
+  const agentOf = (at: string) => {
+    const s = form ? agentSummary(revisions, form.id, at) : undefined
+    return s ? { agent: { ...s, label: agentLabel(s) } } : {}
+  }
   const byAt = new Map(subs.map((s) => [s.at, s]))
   const items: InboxItem[] = (cycle ?? []).map((e) => {
     const sub = byAt.get(e.at)
@@ -62,13 +71,14 @@ export function inboxView(form: BftForm | undefined, cycle: readonly InboxEntry[
       addressees: e.addressees.length ? e.addressees : sub?.addressees ?? [],
       saved: e.saved, unknown: e.unknown,
       rebuild: { ...e.rebuild, label: rebuildLabel(e.rebuild, true) },
+      ...agentOf(e.at),
       items: sub?.items ?? [],
     }
   })
   for (const sub of byAt.values()) {
     items.push({
       id: `form:${sub.at}`, at: sub.at, ...(sub.author ? { author: sub.author } : {}), addressees: sub.addressees,
-      saved: sub.saved, unknown: sub.unknown, rebuild: { state: 'unknown', label: rebuildLabel({ state: 'unknown' }, !!cycle) }, items: sub.items,
+      saved: sub.saved, unknown: sub.unknown, rebuild: { state: 'unknown', label: rebuildLabel({ state: 'unknown' }, !!cycle) }, ...agentOf(sub.at), items: sub.items,
     })
   }
   return { cycle: !!cycle, items: items.sort((a, b) => b.at.localeCompare(a.at)) }
@@ -87,7 +97,7 @@ export const INBOX_STYLE = `<style id="customer-inbox-style">
 .ib-meta{ display:block; color:var(--muted); font-size:.78rem; margin-top:.1rem; }
 .ib-st{ display:inline-block; margin-top:.3rem; font-size:.76rem; border-radius:4px; padding:.05rem .4rem; background:var(--line-soft); }
 .ib-st.waiting{ background:#fff4d6; color:#7a5200; } .ib-st.building{ background:#e3edfd; color:#174ea6; }
-.ib-st.ready{ background:#e6f4ea; color:#1e6b2f; } .ib-st.failed{ background:#fde7e7; color:#a50e0e; }
+.ib-st.ready{ background:#e6f4ea; color:#1e6b2f; } .ib-st.agent{ background:#efe7fd; color:#5b21b6; } .ib-st.failed{ background:#fde7e7; color:#a50e0e; }
 .ib-ans{ display:none; margin:.45rem 0 0; padding:0; list-style:none; cursor:default; }
 .ib.open .ib-ans{ display:block; }
 .ib-ans li{ border-top:1px solid var(--line-soft); padding:.35rem 0; font-size:.82rem; }
@@ -125,7 +135,8 @@ function render(view){
       +'<div class="ib-head"><span>Форма заполнена'+(seen[it.id]?'':'<span class="ib-new">новое</span>')+'</span><span>'+esc(when(it.at))+'</span></div>'
       +'<span class="ib-meta">От: '+esc(who(it))+(it.author?'':' (не подписался)')+(forWhom(it)?' · '+esc(forWhom(it)):'')+'</span>'
       +'<span class="ib-meta">'+esc(count(it))+'</span>'
-      +'<span class="ib-st '+esc(it.rebuild.state)+'" title="Пересборка документа по этим ответам — из процесса заявки">'+esc(it.rebuild.label)+'</span>'
+      +(it.agent ? '<span class="ib-st agent" title="Каждый ответ — замечание в очереди ИИ-агента; итог по ответу — в колонке «ИИ-агент»">'+esc(it.agent.label)+'</span>'
+        : '<span class="ib-st '+esc(it.rebuild.state)+'" title="Пересборка документа по этим ответам — из процесса заявки">'+esc(it.rebuild.label)+'</span>')
       +'<ul class="ib-ans">'+answers+'</ul></li>';
   }).join('');
   var tab=document.getElementById('csSideToggle');
