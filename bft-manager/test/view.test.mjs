@@ -1,7 +1,7 @@
 // Что видит PO: карточка доски, фильтры, сведения и история детальной страницы (model.ts).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cardFilter, cardView, docStates, historyOf, NO_BFT_NOTE, ownerLabel, sessionInfoOf, unassigned, waitingLabel } from '../lib/model.js'
+import { bftDocLabel, cardFilter, cardView, docStates, historyOf, ownerLabel, sessionInfoOf, unassigned, waitingLabel } from '../lib/model.js'
 
 const NOW = Date.parse('2026-12-04T12:00:00+03:00')
 const ago = (days) => new Date(NOW - days * 86400_000).toISOString()
@@ -85,7 +85,7 @@ test('документы — словами «Информации»; ждём �
   const st = docStates({ demo: null, bftFast: null, bftDeep: { stage: 'building', finishedAt: null }, confluence: null, form: null })
   assert.deepEqual([st.demo.label, st.fast.label, st.deep.label, st.confluence.label, st.form.label], ['Не составлен', 'Не собрана', 'Собирается', 'Не опубликован', 'Вопросов нет'])
   assert.equal(waitingLabel(['customer', 'po', 'team:SEO']), 'заказчика, PO, SEO')
-  assert.match(NO_BFT_NOTE, /«Ожидает PO»/)
+  assert.equal(bftDocLabel(undefined), 'задачи проработки на доске БФТ нет')
 })
 
 test('история: хроника портала и отметки ролей — новые сверху; без хроники — создание и статус', () => {

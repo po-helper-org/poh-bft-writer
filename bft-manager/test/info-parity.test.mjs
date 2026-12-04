@@ -1,8 +1,9 @@
 // Детальная страница доски и вкладка «Информация» чата говорят одними словами:
-// docStates и NO_BFT_NOTE обеих сторон дают одно и то же на одних данных.
+// docStates и bftDocLabel обеих сторон дают одно и то же на одних данных.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { docStates, NO_BFT_NOTE } from '../lib/model.js'
+import { bftDocLabel, docStates, requestDocsOf } from '../lib/model.js'
+import { readFileSync } from 'node:fs'
 // Клиентский модуль customer-form — чистый TypeScript без зависимостей: Node читает его сам.
 import * as info from '../../customer-form/src/client/statuses.ts'
 
@@ -20,6 +21,18 @@ test('статусы документов совпадают с «Информа
   for (const c of cases) assert.deepEqual(docStates(c, when), info.docStates(c, when), JSON.stringify(c))
 })
 
-test('фраза «проработки БФТ ещё нет» одна на обе стороны', () => {
-  assert.equal(NO_BFT_NOTE, info.NO_BFT_NOTE)
+const contract = JSON.parse(readFileSync(new URL('./fixtures/request-docs-published.json', import.meta.url), 'utf8'))
+
+test('со связанными документами заявки — те же статусы на обеих сторонах', () => {
+  const rebuilding = { ...contract, deep: { ...contract.deep, tone: 'progress', label: 'Готов · пересобирается', stage: 'rebuilding' } }
+  for (const docs of [contract, rebuilding]) {
+    for (const extra of [{}, { form: { state: 'draft', link: null } }]) {
+      const c = { docs: requestDocsOf(docs), ...extra }
+      assert.deepEqual(docStates(c, when), info.docStates(c, when))
+    }
+  }
+})
+
+test('«Статус БФТ» без задачи на доске — один текст на обе стороны', () => {
+  for (const docs of [undefined, contract, { bft: { label: 'Документа БФТ ещё нет', hasDocument: false } }]) assert.equal(bftDocLabel(docs), info.bftDocLabel(docs))
 })

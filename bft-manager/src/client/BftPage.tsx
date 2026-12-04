@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { Button, Input, Menu, Modal, Pill, SegmentedControl, SegmentedTabs, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ACCESS_PATH, boardStats, cardFilter, findCard, menuAlign, openTarget, ownerLabel, parseRoute, portalItemOf, routeHash, STATUS_NEEDS_ASSIGNEE,
+  ACCESS_PATH, boardRefreshMs, boardStats, cardFilter, findCard, menuAlign, openTarget, ownerLabel, parseRoute, portalItemOf, routeHash, STATUS_NEEDS_ASSIGNEE,
   type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person, type PortalItem, type QuickFilter, type RoleRequest, type Route, type Tab,
 } from '../model.js'
 import { Classify } from './Classify.js'
@@ -135,11 +135,13 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
     else setLoad((prev) => prev.phase === 'ready' ? (setBanner(res.message), prev) : { phase: 'error', message: res.message })
   }, [call, loadPortal])
 
+  const detailOpen = route.taskId !== undefined
   useEffect(() => {
     void refresh()
-    const timer = setInterval(() => { void refresh() }, 60_000) // статусы меняют и в UI Vikunja
+    // Статусы меняют и в UI Vikunja, и цикл заявки (публикация → «Оценка»): детальная страница — чаще.
+    const timer = setInterval(() => { void refresh() }, boardRefreshMs(detailOpen))
     return () => clearInterval(timer)
-  }, [refresh])
+  }, [refresh, detailOpen])
 
   const move = useCallback(async (req: MoveRequest): Promise<boolean> => {
     const res = await call<MoveResult>('bft-manager.move', req)

@@ -12,7 +12,11 @@ export interface RebuildRequest { taskId: number; slug: string; sessionId: strin
 export interface RebuildResult { started: boolean; reason?: string }
 export interface DeepBuildRequest { taskId: number; slug: string; sessionId: string; startedAt: string; reason: string; lastSubmitAt?: string }
 export interface DeepBuildResult { stage: 'ready' | 'failed' | 'skipped'; startedAt: string; finishedAt?: string; error?: string; reason?: string }
-export interface MoveTicketRequest { taskId: number; to: string; from: string; reason: string }
+export interface MoveTicketRequest {
+  taskId: number; to: string; from: string; reason: string
+  /** Из каких колонок переносить; нет — AUTO_COLUMNS. Публикация (Confluence / JIRA → «Оценка»): колонки до «Оценки». */
+  allowedFrom?: readonly string[]
+}
 export interface MoveTicketResult { moved: boolean; column: string }
 /** Колонки, между которыми переносит цикл (bft-flow/src/events.ts → AUTO_COLUMNS). */
 export const AUTO_COLUMNS: readonly string[] = ['Создан', 'Проработка БФТ']

@@ -16,29 +16,36 @@
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react'
 import { Button, Menu, SegmentedTabs, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  attachmentsOf, BFT_STATUSES, cardView, docStates, documentOf, historyOf, NO_BFT_NOTE, openTarget, plainText, REQUEST_STATUSES, ROLES, shortWhen, waitingLabel,
-  type AttachmentRow, type BoardKind, type Card, type DocState, type DocTone, type Overview, type PortalItem, type RoleKey, type SessionInfoLite, type TimelineEntry,
+  attachmentsOf, BFT_STATUSES, bftDocLabel, cardView, docStates, documentOf, historyOf, linkedBftNote, openTarget, plainText, portalPath, REQUEST_REFRESH_MS, REQUEST_STATUSES, ROLES, shortWhen, waitingLabel,
+  type AttachmentRow, type BoardKind, type Card, type DocState, type DocTone, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite, type TimelineEntry,
 } from '../model.js'
 import { IconBack, IconChat, IconDoc, IconExternal, IconLink, IconMore } from './icons.js'
 import { Avatar, CardMenu, PersonPicker, StatusTag } from './parts.js'
-import { goPortal, loadRequestInfo, loadTimeline, portalHref } from './portalApi.js'
+import { goPortal, loadRequestDocs, loadRequestInfo, loadTimeline, portalHref } from './portalApi.js'
 
 const day = (iso: string) => {
   const t = Date.parse(iso)
   return Number.isFinite(t) ? new Date(t).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }) : '—'
 }
 
-/** Сведения заявки из портала: «Информация» (sessionInfo) и хроника. Нет сессии — только трекер. */
-function usePortalDetail(sessionId: string | undefined): { info?: SessionInfoLite; timeline?: TimelineEntry[]; loading: boolean } {
-  const [state, setState] = useState<{ info?: SessionInfoLite; timeline?: TimelineEntry[]; loading: boolean }>({ loading: !!sessionId })
+/**
+ * Сведения заявки из портала: «Информация» (sessionInfo), связанные документы и хроника.
+ * Пока страница открыта — опрос (REQUEST_REFRESH_MS): публикация двигает статус и документы.
+ * Портал не ответил на опросе — оставляем прежнее, а не пустоту. Нет сессии — только трекер.
+ */
+type PortalDetail = { info?: SessionInfoLite | undefined; docs?: RequestDocs | undefined; timeline?: TimelineEntry[] | undefined; loading: boolean }
+function usePortalDetail(sessionId: string | undefined): PortalDetail {
+  const [state, setState] = useState<PortalDetail>({ loading: !!sessionId })
   useEffect(() => {
     if (!sessionId) { setState({ loading: false }); return }
     let alive = true
     setState({ loading: true })
-    void Promise.all([loadRequestInfo(sessionId), loadTimeline(sessionId)]).then(([info, timeline]) => {
-      if (alive) setState({ ...(info ? { info } : {}), ...(timeline ? { timeline } : {}), loading: false })
+    const load = () => void Promise.all([loadRequestInfo(sessionId), loadRequestDocs(sessionId), loadTimeline(sessionId)]).then(([info, docs, timeline]) => {
+      if (alive) setState((prev) => ({ info: info ?? prev.info, docs: docs ?? info?.docs ?? prev.docs, timeline: timeline ?? prev.timeline, loading: false }))
     })
-    return () => { alive = false }
+    load()
+    const timer = setInterval(load, REQUEST_REFRESH_MS)
+    return () => { alive = false; clearInterval(timer) }
   }, [sessionId])
   return state
 }
@@ -60,6 +67,10 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
   const sessionId = portal?.sessionId ?? (target.kind === 'chat' ? target.sessionId : undefined)
   const detail = usePortalDetail(sessionId)
   const doc = documentOf(portal)
+  // Связанные документы: свежий опрос страницы, до него — из списка доски (одна модель с «Информацией»).
+  const docs = detail.docs ?? portal?.docs
+  // Выгрузка полного БФТ — по связанным документам (в т.ч. готовая версия на пересборке), иначе — артефакт списка.
+  const downloads = docs ? docs.deep.downloads.map((d) => ({ format: d.format, url: portalPath(d.url) })) : doc?.downloads ?? []
   const [tab, setTab] = useState<DetailTab>(doc ? 'doc' : 'info')
   useEffect(() => { if (!doc && tab === 'doc' && portal) setTab('info') }, [doc, tab, portal])
   const statuses = data[kind].columns.length ? data[kind].columns.map((c) => c.title) : kind === 'bft' ? BFT_STATUSES : REQUEST_STATUSES
@@ -117,7 +128,10 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
               {view.roles.length ? '+ роль' : 'Назначить роли'}
             </button>
           ) : null}
-          {card.links.length ? <span className="bm-sep" /> : null}
+          {card.links.length || docs?.bft.hasDocument ? <span className="bm-sep" /> : null}
+          {!card.links.length && docs?.bft.hasDocument && kind === 'requests'
+            ? <span className="bm-chip bm-chip--bft" data-bft-doc-state={docs.bft.state} title="Задачи проработки на доске БФТ нет — её заводит перенос в «Ожидает PO»"><IconDoc size={12} />{docs.bft.label}</span>
+            : null}
           {card.links.slice(0, 2).map((l) => (
             <button key={l.id} type="button" className="bm-chip bm-chip--bft" onClick={() => onOpenTask(otherKind, l.id)} title={l.title}>
               <IconDoc size={12} />{kind === 'requests' ? 'БФТ' : 'Запрос'} #{l.id}{l.status ? ` · ${l.status}` : ''}
@@ -137,7 +151,7 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
           {tab === 'doc' && doc ? (
             <span className="bm-docbar">
               <span className="bm-muted">{[`${doc.label}${doc.note ? ` ${doc.note}` : ''}`, doc.pendingDeep ? `${doc.pendingDeep} — показана быстрая версия` : ''].filter(Boolean).join(' · ')}</span>
-              {doc.downloads.map((d) => <a key={d.format} href={d.url} className="bm-chip" download title={`Скачать .${d.format}`}>.{d.format}</a>)}
+              {downloads.map((d) => <a key={d.format} href={d.url} className="bm-chip" download title={`Скачать .${d.format}`}>.{d.format}</a>)}
               <Button variant="ghost" size="sm" icon={<IconExternal size={14} />} onClick={() => window.open(doc.url, '_blank', 'noopener')} title="Открыть документ в новой вкладке">Во вкладке</Button>
             </span>
           ) : null}
@@ -157,7 +171,7 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
         </div>
       ) : (
         <div className="bm-dbody bm-dbody--info" id="bm-dp-info" role="tabpanel">
-          <Info kind={kind} card={card} data={data} portal={portal} info={detail.info} timeline={detail.timeline} loading={detail.loading} chatHref={chatHref} onOpenTask={onOpenTask} onRole={onRole} onOpenDoc={doc ? () => setTab('doc') : undefined} />
+          <Info kind={kind} card={card} data={data} portal={portal} info={detail.info} docs={docs} hasChat={!!sessionId} timeline={detail.timeline} loading={detail.loading} chatHref={chatHref} onOpenTask={onOpenTask} onRole={onRole} onOpenDoc={doc ? () => setTab('doc') : undefined} />
         </div>
       )}
     </div>
@@ -183,12 +197,14 @@ const TAG_TONE: Record<DocTone, TagTone> = { ok: 'success', wait: 'warning', pro
 const StateTag = ({ state }: { state: DocState }) => <Tag tone={TAG_TONE[state.tone]}>{state.label}</Tag>
 
 /** Вкладка «Сведения»: слева — то же, что «Информация» чата, справа — связи и история. */
-function Info({ kind, card, data, portal, info, timeline, loading, chatHref, onOpenTask, onRole, onOpenDoc }: {
+function Info({ kind, card, data, portal, info, docs, hasChat, timeline, loading, chatHref, onOpenTask, onRole, onOpenDoc }: {
   kind: BoardKind
   card: Card
   data: Overview
   portal: PortalItem | undefined
   info: SessionInfoLite | undefined
+  docs: RequestDocs | undefined
+  hasChat: boolean
   timeline: TimelineEntry[] | undefined
   loading: boolean
   chatHref: string | undefined
@@ -197,9 +213,11 @@ function Info({ kind, card, data, portal, info, timeline, loading, chatHref, onO
   onOpenDoc?: () => void
 }): ReactElement {
   const description = plainText(card.description)
-  const files = attachmentsOf(card, portal, info, chatHref).filter((f) => f.source !== 'confluence' && f.source !== 'jira')
+  const files = attachmentsOf(card, portal, info, chatHref, docs).filter((f) => f.source !== 'confluence' && f.source !== 'jira')
   const history = historyOf(card, timeline)
-  const states = info ? docStates(info) : undefined
+  // Тексты документов — те же, что во «Информации» чата: при связанных документах — из них.
+  const states = info || docs ? docStates({ ...info, ...(docs ? { docs } : {}) }) : undefined
+  const jira = docs?.jira ?? info?.jira
   const otherKind: BoardKind = kind === 'requests' ? 'bft' : 'requests'
   const bft = kind === 'requests' ? card.links[0] : undefined
   const form = info?.form
@@ -212,13 +230,19 @@ function Info({ kind, card, data, portal, info, timeline, loading, chatHref, onO
           <Field label={kind === 'bft' ? 'Статус БФТ' : 'Статус запроса'}><StatusTag status={card.status} /></Field>
           {kind === 'requests' ? (
             <Field label="Статус БФТ">
-              {bft ? <><StatusTag status={bft.status ?? '—'} /><span className="bm-muted">#{bft.id}</span></> : <span className="bm-muted">{NO_BFT_NOTE}</span>}
+              {bft ? <><StatusTag status={bft.status ?? '—'} /><span className="bm-muted">#{bft.id}</span></> : <span className="bm-muted" data-bft-doc-state={docs?.bft.state ?? ''}>{bftDocLabel(docs)}</span>}
             </Field>
           ) : null}
           {portal?.stageLabel ? <Field label="Стадия документа">{portal.stageLabel}</Field> : null}
           {lc?.waitingFor.length ? <Field label="Ждём">{waitingLabel(lc.waitingFor)}</Field> : null}
           {lc?.round ? <Field label="Раунд согласования">{lc.round}</Field> : null}
-          {info ? <Field label="Ссылка на JIRA">{info.jira ? <a className="bm-a" href={info.jira.url} target="_blank" rel="noopener">{info.jira.key}</a> : <span className="bm-muted">не указана — поставить в «Информации» чата</span>}</Field> : null}
+          {info || docs ? (
+            <Field label="Ссылка на JIRA">
+              {jira ? <a className="bm-a" href={jira.url} target="_blank" rel="noopener">{jira.key}</a> : <span className="bm-muted">не указана — поставить в «Информации» чата</span>}
+              {docs?.jira?.story ? <a className="bm-chip" href={docs.jira.story.url} target="_blank" rel="noopener" title="История, заведённая «Отгрузить в прод»">история {docs.jira.story.key}</a> : null}
+              {docs?.jira?.shippedAt ? <span className="bm-muted">отгружено {shortWhen(docs.jira.shippedAt)}</span> : null}
+            </Field>
+          ) : null}
           <Field label="Создан">{day(card.created)}</Field>
         </Panel>
 
@@ -238,19 +262,19 @@ function Info({ kind, card, data, portal, info, timeline, loading, chatHref, onO
                     className="bm-select"
                   />
                 </span>
-                {r.key === 'po' && info?.jira ? <a className="bm-chip bm-chip--bft" href={info.jira.url} target="_blank" rel="noopener" title="PO относится к эпику JIRA заявки">эпик {info.jira.key}</a> : null}
+                {r.key === 'po' && jira ? <a className="bm-chip bm-chip--bft" href={(docs?.jira?.epic ?? jira).url} target="_blank" rel="noopener" title="PO относится к эпику JIRA заявки">эпик {(docs?.jira?.epic ?? jira).key}</a> : null}
               </Field>
             )
           })}
         </Panel>
 
         <Panel title="Документы">
-          {states && info ? (
+          {states ? (
             <ul className="bm-rows">
               <DocRow title="Сценарий приёмки" state={states.demo} />
-              <DocRow title="Быстрая версия БФТ" state={states.fast} action={info.bftFast && onOpenDoc && !info.bftDeep ? <button type="button" className="bm-linkbtn" onClick={onOpenDoc}>Открыть</button> : undefined} />
-              <DocRow title="Полный БФТ" state={states.deep} action={info.bftDeep?.stage === 'ready' && onOpenDoc ? <button type="button" className="bm-linkbtn" onClick={onOpenDoc}>Открыть</button> : undefined} />
-              <DocRow title="Confluence" state={states.confluence} action={info.confluence ? <a className="bm-linkbtn" href={info.confluence.url} target="_blank" rel="noopener">Открыть ↗</a> : undefined} />
+              <DocRow title="Быстрая версия БФТ" state={states.fast} action={onOpenDoc && states.fast.tone !== 'idle' && states.deep.tone === 'idle' ? <button type="button" className="bm-linkbtn" onClick={onOpenDoc}>Открыть</button> : undefined} />
+              <DocRow title="Полный БФТ" state={states.deep} action={onOpenDoc && states.deep.tone !== 'idle' ? <button type="button" className="bm-linkbtn" onClick={onOpenDoc}>Открыть</button> : undefined} />
+              <DocRow title="Confluence" state={states.confluence} action={(docs?.confluence ?? info?.confluence) ? <a className="bm-linkbtn" href={(docs?.confluence ?? info?.confluence)!.url} target="_blank" rel="noopener">Открыть ↗</a> : undefined} />
             </ul>
           ) : (
             <p className="bm-muted bm-p">{loading ? 'Загружаю сведения заявки…' : chatHref ? 'Портал не ответил — состояние документов видно в чате заявки.' : 'Задачу завели не через диалог заказчика — документов портала у неё нет.'}</p>
@@ -316,7 +340,7 @@ function Info({ kind, card, data, portal, info, timeline, loading, chatHref, onO
               ))}
             </ul>
           ) : (
-            <p className="bm-muted bm-p">{kind === 'requests' ? `Нет: ${NO_BFT_NOTE}.` : 'Запросов не прикреплено.'}</p>
+            <p className="bm-muted bm-p">{kind === 'requests' ? linkedBftNote(docs, hasChat) : 'Запросов не прикреплено.'}</p>
           )}
         </Panel>
         <Panel title="История" aside={history.length ? String(history.length) : undefined}>

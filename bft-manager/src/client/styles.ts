@@ -137,6 +137,7 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-crumb { color: var(--dsw-alias-label-tertiary); font-size: 13px; }
 .bm-dh-title { flex: 0 1 auto; min-width: 0; margin: 0 0 0 4px; font-size: 18px; line-height: 1.3; font-weight: 600; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bm-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 0 2px; font-size: 13px; color: var(--dsw-alias-label-secondary); }
+.bm-facts .bm-chip { max-width: 420px; }
 .bm-fact { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .bm-fact[data-mine] { color: var(--dsw-alias-brand-primary); font-weight: 500; }
 .bm-fact--role i { font-style: normal; font-size: 11px; font-weight: 600; color: var(--dsw-alias-label-caption); }

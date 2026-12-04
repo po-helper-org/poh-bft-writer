@@ -185,7 +185,10 @@ function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDra
             <button type="button" className="bm-chip bm-chip--bft" title="Открыть проработку на «Доске БФТ»" onClick={(e) => { e.stopPropagation(); onOpenLinked('bft', link.id) }}>
               <IconDoc size={12} />{link.text}
             </button>
-          ) : link ? <span className={`bm-chip${link.kind === 'missing' ? ' bm-chip--missing' : ''}`} title={link.kind === 'missing' ? 'Статус дальше «Ожидает PO», а проработки БФТ нет' : card.links.map((l) => `#${l.id} ${l.title}`).join('\n')}>{link.text}</span> : null}
+          ) : link?.kind === 'doc' ? (
+            // Задачи проработки нет, а документ есть — его состояние (связанные документы заявки).
+            <span className="bm-chip bm-chip--bft" data-bft-chip="doc" title={link.title}><IconDoc size={12} />{link.text}</span>
+          ) : link ? <span className={`bm-chip${link.kind === 'missing' ? ' bm-chip--missing' : ''}`} title={link.kind === 'missing' ? 'Статус дальше «Ожидает PO», а ни задачи проработки, ни документа БФТ нет' : card.links.map((l) => `#${l.id} ${l.title}`).join('\n')}>{link.text}</span> : null}
           {view.hasHtml ? <span className="bm-chip bm-chip--bft" title="Приложен .html-шаблон БФТ"><IconDoc size={12} />.html</span> : null}
         </div>
       ) : null}

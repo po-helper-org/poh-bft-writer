@@ -226,6 +226,8 @@ export interface SessionInfoLite {
   bftFast?: { approvedAt: string | null; building: boolean } | null
   bftDeep?: { stage: 'building' | 'ready' | 'failed'; finishedAt: string | null } | null
   form?: FormLite | null
+  /** Связанные документы заявки (общий контракт customer-form/src/request-docs.ts); старый портал — нет. */
+  docs?: RequestDocs
 }
 
 /** Форма запросов (поле `form` sessionInfo, customer-form/src/info-form.ts) — что показывает доска. */
@@ -267,6 +269,8 @@ export function sessionInfoOf(value: unknown): SessionInfoLite {
     out.bftDeep = d && stage ? { stage, finishedAt: str(d.finishedAt) } : null
   }
   if ('form' in v) out.form = formLiteOf(v.form)
+  const docs = requestDocsOf(v.docs)
+  if (docs) out.docs = docs
   return out
 }
 
@@ -304,8 +308,14 @@ export type DocTone = 'ok' | 'wait' | 'progress' | 'error' | 'idle'
 export interface DocState { tone: DocTone; label: string; note?: string }
 export interface DocStates { demo: DocState; fast: DocState; deep: DocState; confluence: DocState; form: DocState }
 
-/** Нет проработки БФТ у запроса — одна фраза и в «Информации», и на доске. */
-export const NO_BFT_NOTE = 'проработки БФТ ещё нет — появится при «Ожидает PO»'
+/**
+ * «Статус БФТ» без задачи проработки на доске БФТ — по факту документа и публикаций
+ * (связанные документы), тем же текстом, что во «Информации» чата.
+ */
+export function bftDocLabel(docs: Pick<RequestDocs, 'bft'> | null | undefined): string {
+  if (!docs) return 'задачи проработки на доске БФТ нет'
+  return docs.bft.hasDocument ? `${docs.bft.label} (задачи на доске БФТ нет)` : `${docs.bft.label} · задачи на доске БФТ нет`
+}
 
 const FORM_STATE: Record<FormLite['state'], DocState> = {
   sent: { tone: 'ok', label: 'Отправлена' },
@@ -313,9 +323,43 @@ const FORM_STATE: Record<FormLite['state'], DocState> = {
   revoked: { tone: 'error', label: 'Ссылка отозвана' },
   none: { tone: 'idle', label: 'Вопросов нет' },
 }
+const FAST_IDLE_NOTE = 'Соберётся в чате после подтверждения заявки.'
+const DEEP_IDLE_NOTE = 'Соберётся после «Да, согласен» на первичных требованиях.'
+const DEEP_FAILED_NOTE = 'Откройте документ, чтобы собрать заново.'
 
-export function docStates(info: Pick<SessionInfoLite, 'demo' | 'bftFast' | 'bftDeep' | 'confluence' | 'form'>, when: (iso: string) => string = shortWhen): DocStates {
-  const { demo, bftFast: f, bftDeep: d, confluence: c, form } = info
+const confluenceState = (c: SessionInfoLite['confluence'] | RequestDocs['confluence'] | undefined, when: (iso: string) => string): DocState => c
+  ? { tone: 'ok', label: 'Опубликован', note: `${c.title ? `«${c.title}»` : 'Страница БФТ'}${c.publishedAt ? ` · ${when(c.publishedAt)}` : ''}` }
+  : { tone: 'idle', label: 'Не опубликован' }
+
+/**
+ * Статусы документов заявки. Есть связанные документы (`docs`) — слово и тон оттуда (их считает
+ * портал), здесь только пометки со временем; старый портал — по полям sessionInfo.
+ * Форма — по сводке «Формы запросов» (`form`), если она есть: там же черновик.
+ */
+export function docStates(info: Partial<Pick<SessionInfoLite, 'demo' | 'bftFast' | 'bftDeep' | 'confluence' | 'form' | 'docs'>>, when: (iso: string) => string = shortWhen): DocStates {
+  const formState = (): DocState => {
+    const f = info.form ?? info.docs?.form
+    if (!f || f.state === 'none') return FORM_STATE.none
+    const link = 'link' in f ? f.link : f.url
+    return FORM_STATE[link ? 'sent' : f.state]
+  }
+  const docs = info.docs
+  if (docs) {
+    const { scenario, fast, deep } = docs
+    const deepNote = deep.stage === 'none' ? DEEP_IDLE_NOTE
+      : deep.stage === 'failed' ? DEEP_FAILED_NOTE
+        : deep.stage === 'ready' ? (deep.at ? `собран ${when(deep.at)}` : undefined)
+          : [deep.at ? `сборка с ${when(deep.at)}` : '', deep.stage === 'rebuilding' ? 'скачать можно готовую версию' : ''].filter(Boolean).join(' · ') || undefined
+    const fastNote = fast.tone === 'idle' ? FAST_IDLE_NOTE : fast.at ? when(fast.at) : undefined
+    return {
+      demo: { tone: scenario.tone, label: scenario.label, ...(scenario.title ? { note: `«${scenario.title}»` } : {}) },
+      fast: { tone: fast.tone, label: fast.label, ...(fastNote ? { note: fastNote } : {}) },
+      deep: { tone: deep.tone, label: deep.label, ...(deepNote ? { note: deepNote } : {}) },
+      confluence: confluenceState(docs.confluence, when),
+      form: formState(),
+    }
+  }
+  const { demo, bftFast: f, bftDeep: d } = info
   return {
     demo: demo
       ? { tone: demo.approved ? 'ok' : 'wait', label: demo.approved ? 'Согласован' : 'На согласовании', ...(demo.title ? { note: `«${demo.title}»` } : {}) }
@@ -323,16 +367,14 @@ export function docStates(info: Pick<SessionInfoLite, 'demo' | 'bftFast' | 'bftD
     fast: f
       ? f.building ? { tone: 'progress', label: 'Собирается' }
         : f.approvedAt ? { tone: 'ok', label: 'Согласован', note: when(f.approvedAt) } : { tone: 'wait', label: 'На согласовании' }
-      : { tone: 'idle', label: 'Не собрана', note: 'Соберётся в чате после подтверждения заявки.' },
+      : { tone: 'idle', label: 'Не собрана', note: FAST_IDLE_NOTE },
     deep: d
       ? d.stage === 'building' ? { tone: 'progress', label: 'Собирается' }
-        : d.stage === 'failed' ? { tone: 'error', label: 'Не собран', note: 'Откройте документ, чтобы собрать заново.' }
+        : d.stage === 'failed' ? { tone: 'error', label: 'Не собран', note: DEEP_FAILED_NOTE }
           : { tone: 'ok', label: 'Готов', ...(d.finishedAt ? { note: `собран ${when(d.finishedAt)}` } : {}) }
-      : { tone: 'idle', label: 'Не собран', note: 'Соберётся после «Да, согласен» на первичных требованиях.' },
-    confluence: c
-      ? { tone: 'ok', label: 'Опубликован', note: `${c.title ? `«${c.title}»` : 'Страница БФТ'}${c.publishedAt ? ` · ${when(c.publishedAt)}` : ''}` }
-      : { tone: 'idle', label: 'Не опубликован' },
-    form: FORM_STATE[form && form.state !== 'none' ? (form.link ? 'sent' : form.state) : 'none'],
+      : { tone: 'idle', label: 'Не собран', note: DEEP_IDLE_NOTE },
+    confluence: confluenceState(info.confluence, when),
+    form: formState(),
   }
 }
 
@@ -380,10 +422,13 @@ export interface AttachmentRow { source: 'tracker' | 'material' | 'confluence' |
  * портала (сценарий приёмки, хроника — документ БФТ показан отдельно), файлы задачи
  * в трекере, материалы диалога (их файл в задаче или чат заявки).
  */
-export function attachmentsOf(card: Pick<Card, 'id' | 'attachments'>, portal: Pick<PortalItem, 'artifacts'> | undefined, info: SessionInfoLite | undefined, chatHref?: string): AttachmentRow[] {
+export function attachmentsOf(card: Pick<Card, 'id' | 'attachments'>, portal: Pick<PortalItem, 'artifacts'> | undefined, info: SessionInfoLite | undefined, chatHref?: string, docs?: Pick<RequestDocs, 'confluence' | 'jira'>): AttachmentRow[] {
   const rows: AttachmentRow[] = []
-  if (info?.confluence) rows.push({ source: 'confluence', key: 'confluence', label: info.confluence.title ? `Confluence: ${info.confluence.title}` : 'Страница в Confluence', href: info.confluence.url, ...(info.confluence.publishedAt ? { note: `опубликовано ${info.confluence.publishedAt.slice(0, 10)}` } : {}) })
-  if (info?.jira) rows.push({ source: 'jira', key: 'jira', label: `JIRA: ${info.jira.key}`, href: info.jira.url, note: 'эпик / задача' })
+  // Confluence и JIRA — из связанных документов (та же модель, что «Информация»); старый портал — из sessionInfo.
+  const confluence = docs ? docs.confluence : info?.confluence
+  const jira = docs ? docs.jira : info?.jira
+  if (confluence) rows.push({ source: 'confluence', key: 'confluence', label: confluence.title ? `Confluence: ${confluence.title}` : 'Страница в Confluence', href: confluence.url, ...(confluence.publishedAt ? { note: `опубликовано ${confluence.publishedAt.slice(0, 10)}` } : {}) })
+  if (jira) rows.push({ source: 'jira', key: 'jira', label: `JIRA: ${jira.key}`, href: jira.url, note: docs?.jira?.story ? `эпик · история ${docs.jira.story.key}` : 'эпик / задача' })
   for (const a of portal?.artifacts ?? []) {
     if (a.kind === 'deep' || a.kind === 'fast' || a.kind === 'ticket' || a.kind === 'form') continue
     rows.push({ source: 'portal', key: `portal:${a.kind}`, label: a.label, href: a.url, ...(a.note ? { note: a.note } : {}) })
@@ -637,19 +682,23 @@ export interface CardView {
   roles: { role: RoleSpec; person: Person }[]
   /** Стадия документа в портале; mine — ждут PO: действие за владельцем доски. */
   stage?: { text: string; mine: boolean }
-  /** Связь с другой воронкой: у запроса — его БФТ (или его нет, когда уже должен быть), у БФТ — число запросов. */
-  link?: { kind: 'bft'; id: number; text: string } | { kind: 'missing'; text: string } | { kind: 'requests'; text: string }
+  /**
+   * Связь с другой воронкой: у запроса — задача проработки; её нет, но документ есть — его
+   * состояние (связанные документы, bftChipOf); нет ничего, а пора — «без БФТ». У БФТ — число запросов.
+   */
+  link?: { kind: 'bft'; id: number; text: string } | { kind: 'doc'; text: string; title: string } | { kind: 'missing'; text: string } | { kind: 'requests'; text: string }
   hasHtml: boolean
 }
 
-export function cardView(kind: BoardKind, card: Card, portal: Pick<PortalItem, 'stageLabel' | 'lifecycle'> | undefined, now: number = Date.now()): CardView {
+export function cardView(kind: BoardKind, card: Card, portal: Pick<PortalItem, 'stageLabel' | 'lifecycle' | 'docs'> | undefined, now: number = Date.now()): CardView {
   const waiting = portal?.lifecycle?.waitingFor ?? []
   const tone = slaTone(card.status, card.since, now, waiting)
   const age = `${card.sinceExact ? '' : '≥ '}${ageLabel(card.since, now)}`
   const bft = card.links[0]
   const link: CardView['link'] = kind === 'requests'
     ? bft ? { kind: 'bft', id: bft.id, text: `БФТ #${bft.id}${bft.status ? ` · ${bft.status}` : ''}` }
-      : BFT_EXPECTED.includes(card.status) ? { kind: 'missing', text: 'без БФТ' } : undefined
+      : portal?.docs?.bft.hasDocument ? (({ text, title }) => ({ kind: 'doc' as const, text, title }))(bftChipOf(undefined, portal.docs))
+        : BFT_EXPECTED.includes(card.status) ? { kind: 'missing', text: 'без БФТ' } : undefined
     : card.links.length ? { kind: 'requests', text: `Запросов: ${card.links.length}` } : undefined
   return {
     ...(tone !== 'neutral' ? { sla: { tone, label: age } } : {}),
@@ -711,6 +760,99 @@ export function plainText(html: string | undefined): string {
     .trim()
 }
 
+// ── Связанные документы заявки (контракт с customer-form/src/request-docs.ts) ──────────
+
+/**
+ * Связанные документы заявки — одна модель с вкладкой «Информация» чата: портал считает её
+ * одной функцией (requestDocs) и отдаёт в customer-form.bftList (`docs` у заявки),
+ * customer-form.sessionInfo (`docs`) и customer-form.requestDocs (GET ?session=, без кэша).
+ * Пути `url` — от корня портала с ведущим «/» (portalPath делает их относительными для доски).
+ */
+export interface DocRow { tone: DocTone; label: string; at?: string; url?: string }
+export type BftDocState = 'shipped' | 'published' | 'ready' | 'building' | 'failed' | 'fast' | 'none'
+export interface RequestDocs {
+  taskId: number
+  sessionId: string
+  bft: { state: BftDocState; tone: DocTone; label: string; hasDocument: boolean }
+  scenario: DocRow & { title?: string }
+  fast: DocRow
+  deep: DocRow & { stage: 'none' | 'building' | 'rebuilding' | 'ready' | 'failed'; downloads: { format: string; url: string }[] }
+  confluence: { url: string; title: string | null; publishedAt: string | null } | null
+  jira: { key: string; url: string; epic?: { key: string; url: string }; story?: { key: string; url: string }; shippedAt?: string } | null
+  form: { state: 'draft' | 'sent' | 'revoked'; url: string | null; total: number; answered: number } | null
+}
+
+/** Маршрут портала для детальной страницы (опрос, пока открыта). */
+export const REQUEST_DOCS_PATH = 'api/customer-form.requestDocs'
+/** Опрос детальной страницы: хроника, входящие, связанные документы (портал отдаёт без кэша). */
+export const REQUEST_REFRESH_MS = 5_000
+/** Доска и список заявок портала: открыта детальная страница — чаще (статус двигает и цикл), иначе раз в минуту. */
+export const boardRefreshMs = (detailOpen: boolean): number => (detailOpen ? 15_000 : 60_000)
+
+/** Путь портала «/api/…» → относительный от корня страницы (document.baseURI). */
+export const portalPath = (url: string): string => url.replace(/^\/+/, '')
+
+const TONES: readonly DocTone[] = ['ok', 'progress', 'wait', 'error', 'idle']
+const BFT_DOC_STATES: readonly BftDocState[] = ['shipped', 'published', 'ready', 'building', 'failed', 'fast', 'none']
+
+/** Ответ портала (docs) → RequestDocs; не та форма (старый портал) — undefined. */
+export function requestDocsOf(value: unknown): RequestDocs | undefined {
+  const v = value as Record<string, any> | null | undefined
+  if (!v || typeof v !== 'object' || typeof v.taskId !== 'number' || typeof v.sessionId !== 'string') return undefined
+  const row = (r: any): DocRow | undefined => r && TONES.includes(r.tone) && typeof r.label === 'string'
+    ? { tone: r.tone, label: r.label, ...(typeof r.at === 'string' ? { at: r.at } : {}), ...(typeof r.url === 'string' ? { url: r.url } : {}) }
+    : undefined
+  const b = v.bft
+  const scenario = row(v.scenario), fast = row(v.fast), deep = row(v.deep)
+  if (!b || !BFT_DOC_STATES.includes(b.state) || typeof b.label !== 'string' || !scenario || !fast || !deep) return undefined
+  const http = (u: unknown): u is string => typeof u === 'string' && /^https?:\/\//i.test(u)
+  const ref = (x: any) => (x && typeof x.key === 'string' && http(x.url) ? { key: x.key as string, url: x.url as string } : undefined)
+  const c = v.confluence, j = v.jira, f = v.form
+  const epic = ref(j?.epic), story = ref(j?.story)
+  return {
+    taskId: v.taskId,
+    sessionId: v.sessionId,
+    bft: { state: b.state, tone: TONES.includes(b.tone) ? b.tone : 'idle', label: b.label, hasDocument: b.hasDocument === true },
+    scenario: { ...scenario, ...(typeof v.scenario.title === 'string' ? { title: v.scenario.title } : {}) },
+    fast,
+    deep: {
+      ...deep,
+      stage: ['none', 'building', 'rebuilding', 'ready', 'failed'].includes(v.deep.stage) ? v.deep.stage : 'none',
+      downloads: Array.isArray(v.deep.downloads) ? v.deep.downloads.filter((d: any) => typeof d?.format === 'string' && typeof d.url === 'string').map((d: any) => ({ format: d.format, url: d.url })) : [],
+    },
+    confluence: c && http(c.url) ? { url: c.url, title: typeof c.title === 'string' ? c.title : null, publishedAt: typeof c.publishedAt === 'string' ? c.publishedAt : null } : null,
+    jira: j && typeof j.key === 'string' && http(j.url)
+      ? { key: j.key, url: j.url, ...(epic ? { epic } : {}), ...(story ? { story } : {}), ...(typeof j.shippedAt === 'string' ? { shippedAt: j.shippedAt } : {}) }
+      : null,
+    form: f && ['draft', 'sent', 'revoked'].includes(f.state)
+      ? { state: f.state, url: typeof f.url === 'string' ? f.url : null, total: Number(f.total) || 0, answered: Number(f.answered) || 0 }
+      : null,
+  }
+}
+
+/**
+ * Чип БФТ на карточке запроса: задача проработки на доске БФТ — её статус; нет задачи,
+ * но документ есть — его состояние («БФТ · опубликован»); нет ничего — «без БФТ».
+ */
+export function bftChipOf(link: LinkRef | undefined, docs: Pick<RequestDocs, 'bft'> | undefined): { kind: 'task' | 'doc' | 'none'; text: string; title: string } {
+  if (link) return { kind: 'task', text: `БФТ${link.status ? ` · ${link.status}` : ''}`, title: `БФТ #${link.id}: ${link.title}${link.status ? ` — ${link.status}` : ''}` }
+  if (docs?.bft.hasDocument) {
+    const short: Record<BftDocState, string> = { shipped: 'в JIRA', published: 'опубликован', ready: 'готов', building: 'собирается', failed: 'не собран', fast: 'быстрая версия', none: '' }
+    return { kind: 'doc', text: `БФТ · ${short[docs.bft.state]}`, title: `${docs.bft.label}. Задачи проработки на доске БФТ нет.` }
+  }
+  return { kind: 'none', text: 'без БФТ', title: docs ? docs.bft.label : 'БФТ ещё не заведён' }
+}
+
+/**
+ * «Связанный БФТ» детальной страницы без связанной задачи: что с документом на самом деле
+ * (вместо «появится в «Ожидает PO»» при готовом и опубликованном БФТ).
+ */
+export function linkedBftNote(docs: Pick<RequestDocs, 'bft'> | undefined, hasChat: boolean): string {
+  if (docs?.bft.hasDocument) return `${docs.bft.label}. Задачи проработки на доске БФТ нет — её заводит перенос в «Ожидает PO».`
+  if (docs) return `${docs.bft.label}. Задача проработки на доске БФТ заводится переносом в «Ожидает PO».`
+  return hasChat ? 'Задачи проработки на доске БФТ нет — её заводит перенос в «Ожидает PO».' : 'Задачи проработки на доске БФТ нет.'
+}
+
 /** Заявка портала (customer-form.bftList): стадия документа, артефакты, вопросы формы. */
 export interface PortalArtifact { kind: string; label: string; url: string; note?: string; downloads?: { format: string; url: string }[] }
 export interface PortalItem {
@@ -721,6 +863,8 @@ export interface PortalItem {
   questions?: { total: number; answered: number }
   lifecycle?: { stage: string; waitingFor: string[]; round: number }
   artifacts: PortalArtifact[]
+  /** Связанные документы (customer-form/src/request-docs.ts); нет у старого портала. */
+  docs?: RequestDocs
 }
 
 /** Ответ customer-form.bftList → taskId → заявка портала; мусор мимо. */
@@ -741,6 +885,7 @@ export function portalItemsOf(list: unknown): Map<number, PortalItem> {
       : []
     const q = i.questions as PortalItem['questions'] | undefined
     const lc = i.lifecycle as PortalItem['lifecycle'] | undefined
+    const docs = requestDocsOf(i.docs)
     out.set(i.taskId, {
       taskId: i.taskId,
       sessionId: i.sessionId,
@@ -749,6 +894,7 @@ export function portalItemsOf(list: unknown): Map<number, PortalItem> {
       ...(q && typeof q.total === 'number' ? { questions: { total: q.total, answered: Number(q.answered) || 0 } } : {}),
       ...(lc && typeof lc.stage === 'string' ? { lifecycle: { stage: lc.stage, waitingFor: Array.isArray(lc.waitingFor) ? lc.waitingFor : [], round: Number(lc.round) || 0 } } : {}),
       artifacts,
+      ...(docs ? { docs } : {}),
     })
   }
   return out

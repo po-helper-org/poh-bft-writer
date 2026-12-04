@@ -4,13 +4,14 @@
  *
  *  - bftList — заявки портала: taskId → сессия, стадия документа, артефакты (ADR-0020);
  *  - sessionInfo — сведения заявки, те же, что во вкладке «Информация» чата;
+ *  - requestDocs — связанные документы заявки (общий контракт customer-form/src/request-docs.ts):
+ *    детальная страница опрашивает их, пока открыта; тот же объект — в sessionInfo.docs и bftList[].docs;
  *  - lifecycle — хроника цикла заявки (история детальной страницы).
  *
- * Разбор ответов — в model.ts (portalItemsOf, sessionInfoOf): когда портал отдаст общий
- * контракт «связанные документы заявки», меняется loadRequestInfo и его разбор, а не вёрстка.
+ * Разбор ответов — в model.ts (portalItemsOf, sessionInfoOf, requestDocsOf).
  * Портал не ответил — undefined: страница работает на данных трекера.
  */
-import { portalItemsOf, sessionInfoOf, type PortalItem, type SessionInfoLite, type TimelineEntry } from '../model.js'
+import { portalItemsOf, REQUEST_DOCS_PATH, requestDocsOf, sessionInfoOf, type PortalItem, type RequestDocs, type SessionInfoLite, type TimelineEntry } from '../model.js'
 
 const portalUrl = (path: string) => new URL(path, document.baseURI)
 
@@ -41,10 +42,16 @@ export async function loadPortalItems(): Promise<Map<number, PortalItem> | undef
   return list === undefined ? undefined : portalItemsOf(list)
 }
 
-/** Сведения заявки — источник вкладки «Информация». Сюда же подключится общий контракт документов. */
+/** Сведения заявки — источник вкладки «Информация» (в т.ч. связанные документы, поле docs). */
 export async function loadRequestInfo(sessionId: string): Promise<SessionInfoLite | undefined> {
   const value = await rpc('customer-form.sessionInfo', { sessionId })
   return value === undefined ? undefined : sessionInfoOf(value)
+}
+
+/** Связанные документы заявки — портал отдаёт без кэша; не та форма (старый портал) — undefined. */
+export async function loadRequestDocs(sessionId: string): Promise<RequestDocs | undefined> {
+  const body = await getJson<{ docs?: unknown }>(`${REQUEST_DOCS_PATH}?session=${encodeURIComponent(sessionId)}`)
+  return requestDocsOf(body?.docs)
 }
 
 export async function loadTimeline(sessionId: string): Promise<TimelineEntry[] | undefined> {

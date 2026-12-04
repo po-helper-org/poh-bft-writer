@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { docStates, statusesOf } from '../src/client/statuses.ts'
+import { bftDocLabel, docStates, statusesOf } from '../src/client/statuses.ts'
 
 const overview = {
   requests: { columns: [
@@ -45,6 +45,26 @@ test('документы: статус словом, нет данных — «�
   assert.deepEqual(full.form, { tone: 'wait', label: 'Не отправлена' })
   assert.equal(docStates({ bftDeep: { stage: 'failed', finishedAt: null } }).deep.label, 'Не собран')
   assert.equal(docStates({ bftFast: { approvedAt: null, building: true } }).fast.label, 'Собирается')
+})
+
+test('документы из связанных документов заявки: слово и тон — портала, пометки — со временем', () => {
+  const when = (iso) => `@${iso}`
+  const row = (tone, label, at) => ({ tone, label, ...(at ? { at } : {}) })
+  const docs = {
+    scenario: { ...row('ok', 'Согласован'), title: 'Сценарий' }, fast: row('ok', 'Согласован', 'A'),
+    deep: { ...row('progress', 'Готов · пересобирается', 'B'), stage: 'rebuilding' }, confluence: null, form: { state: 'sent', url: 'https://portal.example/f' },
+  }
+  const st = docStates({ docs, bftDeep: { stage: 'ready', finishedAt: 'X' } }, when)
+  assert.deepEqual(st.deep, { tone: 'progress', label: 'Готов · пересобирается', note: 'сборка с @B · скачать можно готовую версию' }, 'docs важнее старых полей')
+  assert.deepEqual(st.fast, { tone: 'ok', label: 'Согласован', note: '@A' })
+  assert.equal(st.form.label, 'Отправлена')
+  assert.equal(docStates({ docs: { ...docs, deep: { ...row('idle', 'Не собран'), stage: 'none' } } }).deep.note, 'Соберётся после «Да, согласен» на первичных требованиях.')
+  assert.equal(docStates({ docs, form: { state: 'draft', link: null } }).form.label, 'Не отправлена', 'сводка формы sessionInfo важнее')
+})
+
+test('статус БФТ без задачи на доске — по факту документа', () => {
+  assert.equal(bftDocLabel(undefined), 'задачи проработки на доске БФТ нет')
+  assert.equal(bftDocLabel({ bft: { label: 'Полный БФТ готов', hasDocument: true } }), 'Полный БФТ готов (задачи на доске БФТ нет)')
 })
 
 test('запрос без БФТ и запрос не на доске', () => {
