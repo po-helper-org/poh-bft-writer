@@ -218,4 +218,23 @@ html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
   .bm-docview-actions { margin-left: 0; }
   .bm-docframe { height: 70vh; }
 }
+
+/* «Классификация» (ADR-0033): воронка инициатив — те же колонки и карточки, карточка раскрывается. */
+.bm-pill { margin-left: auto; padding: 1px 8px; border-radius: 999px; font-size: 11px; line-height: 18px; white-space: nowrap;
+  color: var(--bm-tone, var(--dsw-alias-label-secondary)); box-shadow: inset 0 0 0 0.5px var(--bm-tone, var(--dsw-alias-border-l2)); }
+.bm-icard { cursor: default; gap: 6px; }
+.bm-icard[data-gone] { opacity: .6; }
+.bm-icard-main { display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.bm-icard-reason { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-secondary); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.bm-icard[data-open] .bm-icard-reason { -webkit-line-clamp: unset; }
+.bm-icard-reason[data-tone="danger"] { color: var(--dsw-alias-state-error-primary); }
+.bm-icard-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bm-icard-more { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
+.bm-icard-text { margin: 0; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/16px inherit; font-family: inherit; color: var(--dsw-alias-label-secondary); }
+.bm-icard-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.bm-icard-actions:empty { display: none; }
+.bm-dot--pulse { display: inline-block; vertical-align: middle; animation: bmPulse 1s infinite; }
+@keyframes bmPulse { 50% { opacity: .25; } }
+.bm-stats a.bm-muted { text-decoration: none; }
+.bm-stats a.bm-muted:hover { text-decoration: underline; }
 `
