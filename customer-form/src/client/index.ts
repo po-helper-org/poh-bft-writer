@@ -17,6 +17,7 @@ import { PortalSettings } from './settings.js'
 import { KeysSettings } from './keys.js'
 import { ConfluencePinnedSettings } from './confluence-pinned.js'
 import { JiraSettingsView } from './jira-settings.js'
+import { InitiativeSourcesSettings } from './initiative-sources.js'
 import { RecentRequests, rememberSession, type MyRequests } from './recent.js'
 import {
   ACCEPTANCE_PREFIX, ACCEPTANCE_TAB, AcceptanceTab, AcceptanceTitle, BFT_PREFIX, BFT_TAB, BftTab, BftTitle, BftWatcher, bftWatch, bumpBft,
@@ -251,6 +252,11 @@ export function apply(ctx: ClientContext): void {
       sectionSlots.inject('settings.section', () => sectionSlots.register(
         { name: 'settings.section', id: 'customer-form-jira', order: 18, label: () => 'JIRA', inject: () => ({}) },
         JiraSettingsView as ComponentType<never>,
+      ))
+      // «Источники инициатив» (ADR-0033): таблица инициатив, промт источника и «моя зона».
+      sectionSlots.inject('settings.section', () => sectionSlots.register(
+        { name: 'settings.section', id: 'customer-form-initiatives', order: 19, label: () => 'Источники инициатив', inject: () => ({}) },
+        InitiativeSourcesSettings as ComponentType<never>,
       ))
       openPortalSettingsFromLink()
     })
