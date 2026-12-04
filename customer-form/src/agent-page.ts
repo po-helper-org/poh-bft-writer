@@ -85,6 +85,7 @@ const STYLE = `<style id="bft-agent-style">
 #bftAgent .ag-live{display:flex;align-items:center;gap:6px;margin-top:6px;color:var(--ag-mute)}
 #bftAgent .ag-spin{width:11px;height:11px;border:1.5px solid var(--ag-line);border-top-color:var(--ag-fg);border-radius:50%;animation:bftSpin .8s linear infinite}
 @keyframes bftSpin{to{transform:rotate(360deg)}}
+#bftAgent .ag-rev.open a.ag-origin{display:block}
 #bftAgent .ag-link{border:0;background:none;padding:0;margin-top:6px;color:var(--ag-mute);font:inherit;font-size:12px;text-decoration:underline;cursor:pointer}
 #bftAgent .ag-err{color:var(--ag-err);font-size:12px;white-space:pre-wrap;margin-top:6px}
 #bftAgent footer{border-top:1px solid var(--ag-line);padding:10px 14px 12px}
@@ -133,7 +134,7 @@ const MARKUP = `<button type="button" id="bftAgentBtn" aria-controls="bftAgent" 
   <header><span>ИИ-агент</span><span class="ag-head"><a id="agSettings" href="#" target="_blank" rel="noopener" hidden>Настройки</a><button type="button" id="agClose" aria-label="Закрыть">×</button></span></header>
   <div class="ag-body"><section class="ag-comments" id="agComments" hidden><div class="ag-ch"><span>Комментарии <small id="agCTotal"></small></span><button type="button" class="ag-btn" id="agSendPanel">Отправить ИИ-агенту</button></div><div id="agCBox"></div></section><div id="agList"></div></div>
   <footer>
-    <div class="ag-review" id="agReviewRow" hidden><span class="ag-rdot"></span><span>Проведите полное ревью требований для согласованности</span><button type="button" class="ag-btn" id="agReviewSend">Отправить</button></div>
+    <div class="ag-review" id="agReviewRow" hidden><span class="ag-rdot"></span><span id="agReviewText">Проведите полное ревью требований для согласованности</span><button type="button" class="ag-btn" id="agReviewSend">Отправить</button></div>
     <div class="ag-compose"><textarea id="agText" rows="1" placeholder="Что поправить в документе…"></textarea><button type="button" class="ag-send" id="agSendText" aria-label="Отправить"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></button></div>
     <div class="ag-msg" id="agMsg" hidden></div>
   </footer>
@@ -300,6 +301,8 @@ function script(cfg: AgentLayer): string {
   function renderList(data){
     $("agList").innerHTML = data.items.length ? data.items.map(function(r){
       var top = '<div class="ag-top"><span>' + esc(when(r.at)) + (r.author ? " · " + esc(r.author) : "") + "</span>" + state(r) + "</div>";
+      // Ответ формы вопросов (ADR-0027): ссылка на сам вопрос в форме.
+      var origin = r.origin && r.originUrl ? '<a class="ag-link ag-origin" href="' + esc(r.originUrl) + '" target="_blank" rel="noopener">Вопрос формы: ' + esc(String(r.origin.question || "").slice(0, 120)) + "</a>" : "";
       var head = '<div class="ag-rev' + (openRevs[r.id] ? " open" : "") + '" data-rev="' + esc(r.id) + '" title="Подробнее">';
       if(r.kind === "undo") return head + top + '<div class="ag-item"><span class="ag-ico">↺</span><span class="ag-txt">Правка отменена</span></div></div>';
       var items;
@@ -311,7 +314,7 @@ function script(cfg: AgentLayer): string {
       }
       // Запасная модель — жёлтой точкой слева от замечания, текст — подсказкой (не строкой под ним).
       var warn = r.notice && !r.error ? '<span class="ag-warn" title="' + esc(r.notice) + '" aria-label="' + esc(r.notice) + '"></span>' : "";
-      return head + warn + top + items + live(r) + (r.error ? '<div class="ag-err">' + esc(r.error) + "</div>" : "")
+      return head + warn + top + items + origin + live(r) + (r.error ? '<div class="ag-err">' + esc(r.error) + "</div>" : "")
         + (r.model && !active(r) ? '<div class="ag-model">' + esc(r.model) + (warn ? " · запасная" : "") + "</div>" : "")
         + (r.undoable ? '<button type="button" class="ag-link" data-undo="' + esc(r.id) + '">Откатить</button>' : "") + "</div>";
     }).join("") : "";
@@ -403,6 +406,9 @@ function script(cfg: AgentLayer): string {
           var busyReview = data.items.some(function(r){ return r.kind === "review" && active(r); });
           dot.hidden = !data.reviewDue || busyReview;
           $("agReviewRow").hidden = dot.hidden;
+          $("agReviewText").textContent = data.reviewAfterForm
+            ? "Ответы формы внесены — проведите полное ревью требований для согласованности"
+            : "Проведите полное ревью требований для согласованности";
           var first = known === null, prev = known || {};
           known = {};
           data.items.forEach(function(r){ known[r.id] = r.stage; });
