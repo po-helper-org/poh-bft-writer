@@ -204,3 +204,50 @@ test('шаг 4 (исправление шага 3): просьба о перес
   assert.equal(s.inbox[0].rebuild.state, 'skipped')
   assert.equal(s.stage, 'agreement')
 })
+
+// «В работу» до готового полного БФТ: цикл не закрывается, пока БФТ не готов (заявка перенесена раньше, чем собран документ).
+test('«В работу» до полного БФТ: цикл открыт, передача запомнена; готовый БФТ закрывает', () => {
+  const at = (m) => `2026-11-22T10:${String(m).padStart(2, '0')}:00.000Z`
+  const seen = (id, to, m) => ({ eventId: id, at: at(m), actor: { kind: 'po' }, kind: 'trackerObserved', data: { to } })
+  let s = run(ev('briefBuilt'))
+  s = reduce(s, seen('w1', 'В работу: влёт этого квартала', 1))
+  assert.equal(s.stage, 'brief_review', 'стадия прежняя')
+  assert.deepEqual(s.handoff, { at: at(1), column: 'В работу: влёт этого квартала' })
+  assert.deepEqual(statusOf(s).handoff, s.handoff)
+  s = reduce(s, ev('briefApproved'))
+  assert.equal(s.stage, 'deep', 'после переноса цикл ведёт сборку')
+  s = reduce(s, ev('deepStarted'))
+  s = reduce(s, ev('deepReady', { data: { artifact: { path: 'zayavka-7.md' } } }))
+  assert.equal(s.stage, 'handed_off')
+  assert.deepEqual(s.waitingFor, [])
+  assert.equal(s.handoff, undefined)
+  assert.equal(s.artifacts.deep.path, 'zayavka-7.md')
+  assert.equal(s.timeline.at(-1).stage, 'handed_off')
+})
+
+test('«В работу» во время пересборки — ждёт её; сбой сборки без готового БФТ цикл не закрывает', () => {
+  let s = run(ev('briefApproved'), ev('deepReady'), ev('deepStarted'))
+  assert.equal(s.stage, 'rebuilding')
+  s = reduce(s, ev('handedOff'))
+  assert.equal(s.stage, 'rebuilding')
+  assert.ok(s.handoff)
+  assert.equal(reduce(s, ev('deepReady')).stage, 'handed_off')
+  assert.equal(reduce(s, ev('deepFailed')).stage, 'handed_off', 'версия БФТ уже есть — сбой пересборки не держит цикл')
+
+  let first = run(ev('briefApproved'), ev('handedOff'))
+  first = reduce(first, ev('deepFailed'))
+  assert.equal(first.stage, 'deep_failed', 'полного БФТ нет — цикл ждёт «Собрать заново»')
+  assert.ok(first.handoff)
+  assert.equal(reduce(reduce(first, ev('deepStarted')), ev('deepReady')).stage, 'handed_off')
+})
+
+test('передачу отменяет возврат карточки; отмена заявки закрывает как обычно', () => {
+  const at = (m) => `2026-11-23T10:${String(m).padStart(2, '0')}:00.000Z`
+  const seen = (id, to, m) => ({ eventId: id, at: at(m), actor: { kind: 'po' }, kind: 'trackerObserved', data: { to } })
+  let s = reduce(run(ev('briefApproved')), seen('x1', 'В работу: Q1', 1))
+  assert.ok(s.handoff)
+  const back = reduce(s, seen('x2', 'Проработка БФТ', 2))
+  assert.equal(back.handoff, undefined)
+  assert.equal(reduce(back, ev('deepReady')).stage, 'agreement')
+  assert.equal(reduce(s, ev('cancelled')).stage, 'cancelled')
+})
