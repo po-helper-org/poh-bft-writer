@@ -5,7 +5,7 @@
 #   bash ~/<DEPLOY_DIR>/harness/deploy/install-sources-gateway.sh [--rotate-token] [--relaxed-sandbox] [--jira-write]
 #
 # --jira-write — второй экземпляр шлюза, «JIRA (запись)» для «Отгрузить в прод → JIRA»
-# (ADR-0031): профиль jira-write (семь инструментов заведения эпика), сервис
+# (ADR-0031): профиль jira-write (восемь инструментов: заведение эпика и закрытие истории с чек-листом), сервис
 # bft-jira-gateway на 127.0.0.1:3087/mcp — только в сети хоста, наружу nginx его не отдаёт;
 # им пользуется исполнитель публикации (сеть хоста). Свой токен: sha256 —
 # ~/.config/bft-sources-gateway/jira-write.token.sha256, сам токен — JIRA_MCP_TOKEN в
@@ -80,7 +80,7 @@ if [ "$JIRA_WRITE" = 1 ]; then
   HASH_FILE=$GW_CONF/jira-write.token.sha256
   GW_ENV=$GW_CONF/jira-write.env
   UNIT=bft-jira-gateway.service
-  WANT="jira_get_all_projects jira_get_issue jira_create_issue jira_create_remote_issue_link jira_link_to_epic jira_get_transitions jira_transition_issue"
+  WANT="jira_get_all_projects jira_get_issue jira_create_issue jira_create_remote_issue_link jira_link_to_epic jira_get_transitions jira_transition_issue jira_update_issue"
 fi
 URL=http://127.0.0.1:$GW_PORT$GW_PATH
 
