@@ -45,8 +45,8 @@ export interface JiraShipView {
   settingsUrl?: string
   connected?: boolean
   missing?: string[]
-  projects?: Array<{ key: string; name: string }>
-  project?: { key: string } | null
+  projects?: Array<{ id?: string; key: string; name: string }>
+  project?: { key: string; id?: string } | null
   shipped?: { links: Array<{ key: string; url: string; label: string }> } | null
   progress?: {
     status: 'running' | 'done' | 'failed' | 'unknown'
@@ -58,7 +58,7 @@ export interface JiraShipView {
 
 export type JiraStage =
   | { kind: 'setup'; missing: string[]; href?: string }
-  | { kind: 'pick'; projects: Array<{ key: string; name: string }> }
+  | { kind: 'pick'; projects: Array<{ id?: string; key: string; name: string }> }
   | { kind: 'ready'; project?: string }
   | { kind: 'running' }
   | { kind: 'failed'; error: string }
@@ -74,8 +74,11 @@ export function jiraStage(view: JiraShipView): JiraStage {
   const missing = view.missing ?? []
   if (missing.length) return { kind: 'setup', missing, ...(view.admin && view.settingsUrl ? { href: jiraSettingsHref(view) } : {}) }
   const projects = view.projects ?? []
-  if (view.project?.key && projects.some((p) => p.key === view.project!.key)) return { kind: 'ready', project: view.project.key }
-  if (projects.length === 1) return { kind: 'ready', project: projects[0]!.key }
+  // Проект различаем по id (две команды в одном проекте JIRA), без id — по ключу.
+  const pid = (p: { id?: string; key: string }): string => p.id || p.key
+  const last = view.project ? pid(view.project) : ''
+  if (last && projects.some((p) => pid(p) === last)) return { kind: 'ready', project: last }
+  if (projects.length === 1) return { kind: 'ready', project: pid(projects[0]!) }
   return { kind: 'pick', projects }
 }
 

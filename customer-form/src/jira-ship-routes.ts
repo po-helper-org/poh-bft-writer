@@ -146,7 +146,7 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
         const state = await readShipState(req.dir)
         // Без проекта во «Информации» — прошлый проект заявки или единственный в настройках (по id: команды в одном проекте).
         const wanted = String(body.project ?? '').trim().toUpperCase() || (once ? (state.project ? projectId(state.project) : (settings.projects.length === 1 ? projectId(settings.projects[0]!) : '')) : '')
-        const project = settings.projects.find((p) => projectId(p) === wanted)
+        const project = settings.projects.find((p) => projectId(p).toUpperCase() === wanted)
         if (!project) return json({ error: 'Выберите проект из списка настроек.' }, 400)
         const current = await progressOf(state)
         if (current && current.status === 'running') return json({ workflowId: state.workflowId, already: true })
