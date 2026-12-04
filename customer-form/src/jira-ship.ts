@@ -24,7 +24,7 @@ import { join } from 'node:path'
 /** Инструменты, которые портал вообще готов вызвать в JIRA (совпадает с профилем jira-write шлюза). */
 export const JIRA_TOOLS = [
   'jira_get_all_projects', 'jira_get_issue', 'jira_create_issue', 'jira_create_remote_issue_link',
-  'jira_link_to_epic', 'jira_get_transitions', 'jira_transition_issue',
+  'jira_link_to_epic', 'jira_get_transitions', 'jira_transition_issue', 'jira_update_issue',
 ] as const
 export type JiraTool = typeof JIRA_TOOLS[number]
 export const isJiraTool = (name: unknown): name is JiraTool => typeof name === 'string' && (JIRA_TOOLS as readonly string[]).includes(name)
@@ -85,13 +85,19 @@ export const DEFAULT_VARS: Record<string, string> = {
   closedStatus: 'Закрыт, Closed',
   /** Поле «Ссылка на эпик» при создании истории: epicKey — пусть MCP найдёт поле сам; на Jira Server — customfield_…. */
   epicLinkField: 'epicKey',
+  /**
+   * Текстовое поле чек-листа (Smart Checklist: «Checklists», customfield_…). Задано — перед закрытием
+   * все пункты истории отмечаются выполненными: шаблон DOD проекта к проработке требований не относится,
+   * а валидатор перехода без отметок историю не закрывает (решение владельца). Пусто — не трогать.
+   */
+  checklistField: '',
 }
 
 export const DEFAULT_INSTRUCTION = [
   '1. Создать эпик в выбранном проекте: название — название заявки, в описании — ссылка на документ БФТ в Confluence.',
   '2. Связать эпик с документом Confluence (ссылка в разделе «Ссылки» эпика).',
   '3. Создать в проекте историю «Проработка БФТ-требований» сразу в эпике (поле {{epicLinkField}}).',
-  '4. Довести историю до статуса «Закрыт»: на каждом статусе — переход из списка closePrefer, иначе первый не из closeAvoid (без отмены и «назад»).',
+  '4. Довести историю до статуса «Закрыт»: если задано поле чек-листа (checklistField) — сначала отметить все его пункты выполненными; затем на каждом статусе — переход из списка closePrefer, иначе первый не из closeAvoid (без отмены и «назад»).',
 ].join('\n')
 
 export const DEFAULT_STEPS: JiraStepSpec[] = [
@@ -445,11 +451,37 @@ export function chooseTransition(available: Array<{ id: string; name: string }>,
   return available.find((x) => !avoid.some((a) => x.name.toLowerCase().includes(a.toLowerCase())))
 }
 
+/**
+ * Чек-лист (разметка Smart Checklist: «- » к выполнению, «~ » в работе, «x » отменён, «+ » выполнен;
+ * «#» заголовок, «>» пояснение) — все пункты выполненными. Остальные строки — как были.
+ */
+export function checkAllItems(text: string): { text: string; checked: number } {
+  let checked = 0
+  const out = text.split('\n').map((row) => row.replace(/^(\s*)[-~xX](\s+)(?=\S)/, (_m, pad: string, gap: string) => { checked++; return `${pad}+${gap}` }))
+  return { text: out.join('\n'), checked }
+}
+
+/** Отметить все пункты чек-листа задачи (поле field); детальность — для подписи хода. */
+async function checkChecklist(
+  issueKey: string,
+  field: string,
+  run: (tool: JiraTool, args: Record<string, unknown>) => Promise<string>,
+): Promise<string> {
+  const issue = parseAnswer(await run('jira_get_issue', { issue_key: issueKey, fields: field, comment_limit: 0, update_history: false }))
+  const raw = scalar(at(issue, `${field}.value`)) ?? scalar(at(issue, field)) ?? scalar(at(issue, `fields.${field}`))
+  if (!raw) return ''
+  const { text, checked } = checkAllItems(raw)
+  if (!checked) return ''
+  await run('jira_update_issue', { issue_key: issueKey, fields: JSON.stringify({ [field]: text }) })
+  return `чек-лист: отмечено ${checked}`
+}
+
 /** Довести задачу до статуса из until: путь статусов — в подписи хода. */
 async function walkIssue(
   walk: NonNullable<JiraStepSpec['walk']>,
   run: (tool: JiraTool, args: Record<string, unknown>) => Promise<string>,
   reject: (message: string) => Error,
+  checklistField = '',
 ): Promise<{ vars: Record<string, string>; detail: string }> {
   const until = names(walk.until), prefer = names(walk.prefer), avoid = names(walk.avoid)
   const statusOf = async (): Promise<string> => {
@@ -461,16 +493,24 @@ async function walkIssue(
   const path: string[] = []
   const seen = new Map<string, number>()
   let status = await statusOf()
+  // Чек-лист — до первого перехода: валидатор «All checklist items must be checked» стоит на закрытии.
+  const note = checklistField && !until.some((u) => same(u, status)) ? await checkChecklist(walk.issue, checklistField, run) : ''
   for (let i = 0; i <= (walk.max ?? 25); i++) {
     path.push(status)
-    if (until.some((u) => same(u, status))) return { vars: {}, detail: path.join(' → ') }
+    if (until.some((u) => same(u, status))) return { vars: {}, detail: path.join(' → ') + (note ? ` · ${note}` : '') }
     seen.set(status, (seen.get(status) ?? 0) + 1)
     if ((seen.get(status) ?? 0) > 2) throw reject(`переходы ходят по кругу: ${path.join(' → ')}. Поправьте closePrefer / closeAvoid в «Настройки → Интеграции → Публикация в JIRA».`)
     const list = listOf(parseAnswer(await run('jira_get_transitions', { issue_key: walk.issue }))) ?? []
     const available = list.map((t) => ({ id: scalar(at(t, 'id')) ?? '', name: scalar(at(t, 'name')) ?? '' })).filter((t) => t.id && t.name)
     const t = chooseTransition(available, prefer, avoid)
     if (!t) throw reject(`на статусе «${status}» нет подходящего перехода (есть: ${available.map((x) => x.name).join(', ') || 'ничего'}). Путь: ${path.join(' → ')}. Добавьте нужный в closePrefer («Настройки → Интеграции → Публикация в JIRA»).`)
-    await run('jira_transition_issue', { issue_key: walk.issue, transition_id: t.id })
+    try {
+      await run('jira_transition_issue', { issue_key: walk.issue, transition_id: t.id })
+    } catch (e) {
+      const message = (e as Error).message
+      if (/checklist/i.test(message) && !checklistField) throw reject(`${message}. Переход требует отмеченного чек-листа: задайте поле чек-листа (checklistField, например customfield_…) в «Настройки → Интеграции → Публикация в JIRA» — портал отметит пункты перед закрытием.`)
+      throw e
+    }
     status = await statusOf()
   }
   throw reject(`за ${walk.max ?? 25} переходов не дошли до «${walk.until}»: ${path.join(' → ')}`)
@@ -497,7 +537,7 @@ export function jiraActivities(deps: JiraActivityDeps) {
       if (step.walk) {
         let walk: NonNullable<JiraStepSpec['walk']>
         try { walk = fill(step.walk, vars, `«${step.title}»`) as typeof walk } catch (e) { throw deps.reject((e as Error).message) }
-        return walkIssue(walk, run, deps.reject)
+        return walkIssue(walk, run, deps.reject, (vars.checklistField ?? '').trim())
       }
       let args: Record<string, unknown>
       try {
