@@ -15,7 +15,7 @@ import {
   proxyActivities, setHandler, upsertSearchAttributes, workflowInfo,
 } from '@temporalio/workflow'
 import {
-  AUTO_COLUMNS, PORTAL_TASK_QUEUE, columnFor, type BftEvent, type DeepBuildRequest, type DeepBuildResult, type InboxEntry, type LifecycleInput,
+  AUTO_COLUMNS, COLUMN_ESTIMATE, COLUMNS_BEFORE_ESTIMATE, PORTAL_TASK_QUEUE, columnFor, type BftEvent, type DeepBuildRequest, type DeepBuildResult, type InboxEntry, type LifecycleInput,
   type LifecycleState, type LifecycleStatus, type PortalActivities, type RebuildPending, type TimelineEntry,
 } from './events.js'
 import { initialState, isTerminal, reduce, statusOf } from './reduce.js'
@@ -66,6 +66,13 @@ export async function DeepBuild(request: DeepBuildRequest): Promise<DeepBuildRes
 }
 
 const system = { kind: 'system' as const }
+
+/** Патч «публикация → «Оценка»»: ставится там, где цикл применяет событие `published`. */
+export const PUBLISH_PATCH = 'publish-to-estimate'
+const PUBLISH_REASON: Record<string, string> = {
+  confluence: 'БФТ опубликован в Confluence — проработка завершена',
+  jira: 'БФТ отгружен в JIRA — проработка завершена',
+}
 
 /** Итог запроса пересборки — событием в собственную очередь (то же применение, что у сигналов). */
 function rebuildEvent(pending: RebuildPending, result: { started: boolean; reason?: string; queued?: boolean; requested?: boolean } | { error: string }, summary?: string): BftEvent {
@@ -136,6 +143,8 @@ export async function BftLifecycle(input: LifecycleInput): Promise<LifecycleStat
    * Пока колонка циклу неизвестна (до первого trackerObserved — все истории до шага 4), молчит.
    */
   const project = () => {
+    if (moving) return
+    if (state.estimate) { toEstimate(state.estimate); return }
     const from = state.column
     if (moving || from === undefined || !AUTO_COLUMNS.includes(from)) return
     const to = columnFor(state.stage)
@@ -156,6 +165,33 @@ export async function BftLifecycle(input: LifecycleInput): Promise<LifecycleStat
         failedMove = to
         const at = new Date().toISOString()
         queue.push({ eventId: `tracker:failed:${to}:${at}`, at, actor: system, kind: 'note', summary: `Не удалось перенести заявку в «${to}»: ${causeOf(e).slice(0, 160)}` })
+      },
+    )
+  }
+
+  /**
+   * Публикация в Confluence / JIRA (отметка `estimate` — только из событий, применённых с
+   * патчем PUBLISH_PATCH): карточка из колонок до «Оценки» — в «Оценку». Портал сверяет
+   * колонку в трекере сам (allowedFrom): PO успел перенести дальше — не трогает.
+   */
+  const toEstimate = (estimate: NonNullable<LifecycleState['estimate']>) => {
+    moving = true
+    const from = state.column ?? ''
+    tracker.moveTicket({ taskId: state.taskId, to: COLUMN_ESTIMATE, from, reason: PUBLISH_REASON[estimate.target] ?? 'БФТ опубликован — проработка завершена', allowedFrom: COLUMNS_BEFORE_ESTIMATE }).then(
+      (result) => {
+        moving = false
+        state = { ...state, estimate: undefined }
+        const at = new Date().toISOString()
+        queue.push({
+          eventId: `tracker:estimate:${result.column}:${at}`, at, actor: system, kind: 'trackerObserved', data: { to: result.column },
+          summary: result.moved ? `Цикл перенёс заявку в трекере: «${from || '—'}» → «${result.column}»` : `В трекере: «${result.column}»`,
+        })
+      },
+      (e: unknown) => {
+        moving = false
+        state = { ...state, estimate: undefined }
+        const at = new Date().toISOString()
+        queue.push({ eventId: `tracker:failed:${COLUMN_ESTIMATE}:${at}`, at, actor: system, kind: 'note', summary: `Не удалось перенести заявку в «${COLUMN_ESTIMATE}»: ${causeOf(e).slice(0, 160)}` })
       },
     )
   }
@@ -212,7 +248,8 @@ export async function BftLifecycle(input: LifecycleInput): Promise<LifecycleStat
     while (queue.length) {
       const event = queue.shift()!
       const before = state
-      state = reduce(state, event, rules)
+      // Публикация → «Оценка» — с этим кодом; `published`, применённый без правила, так и повторяем.
+      state = reduce(state, event, event.kind === 'published' ? { ...rules, publishToEstimate: patched(PUBLISH_PATCH) } : rules)
       if (state !== before) {
         inRun++
         // Просьба собрать (не повтор): идёт сборка — уже собираем, вторую не ставим.

@@ -321,7 +321,8 @@ export class Backlog {
    * Перенести задачу в колонку доски «Запросы» (ADR-0022, шаг 4: так переносит цикл заявки).
    * Задача стоит не в одной из `allowedFrom` (PO поставил сам) — не трогаем, отдаём, где она.
    */
-  async moveRequest(taskId: number, to: string, allowedFrom: readonly string[]): Promise<{ moved: boolean; column: string }> {
+  /** Перенос в колонку, если задача сейчас в одной из allowedFrom; from — колонка до вызова. */
+  async moveRequest(taskId: number, to: string, allowedFrom: readonly string[]): Promise<{ moved: boolean; column: string; from?: string }> {
     const view = await this.requestsView()
     if (!view) throw new Error('трекер: вида «Запросы» нет')
     const statuses = await this.statuses()
@@ -338,7 +339,7 @@ export class Backlog {
       method: 'POST', headers, body: JSON.stringify({ task_id: taskId }),
     })
     if (!moved.ok) throw new Error(`трекер: перенос в «${to}» ${moved.status}`)
-    return { moved: true, column: to }
+    return { moved: true, column: to, from: current }
   }
 
   /** Задача → колонка доски «Запросы»; ключ 0 — первая колонка (новые). */

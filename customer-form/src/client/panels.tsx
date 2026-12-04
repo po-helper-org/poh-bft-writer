@@ -14,6 +14,7 @@
  *    версия документа открывается сама, страница отправляет замечания и
  *    согласование сообщением в чат.
  */
+import type { DocRow, RequestDocs } from '../request-docs.js'
 import { useEffect, useState, type ReactElement, useSyncExternalStore } from 'react'
 import { portalHref } from './url.js'
 import { FormCard } from './info-form.js'
@@ -207,6 +208,8 @@ export interface SessionInfo {
   manage?: boolean
   /** Карточка заявки на доске «Управление БФТ» (bft-manager) — только PO. */
   board?: { hash: string } | null
+  /** Связанные документы заявки — те же, что на доске «Управление БФТ» (src/request-docs.ts). */
+  docs?: RequestDocs | null
 }
 
 export type JiraSave = { ok: true; jira: SessionInfo['jira'] } | { ok: false; error: string }
@@ -297,13 +300,18 @@ function JiraField({ sessionId, info, saveJira, onSaved, reload }: { sessionId: 
  * Статусы в разделе «Заявка» (только PO): запрос и его БФТ — теми же колонками и тем же
  * bft-manager.move, что на доске. «Ожидает PO» требует ответственного — тогда подсказка открыть доску.
  */
-function StatusField({ taskId, board, loadStatuses, moveStatus }: { taskId: number; board?: { hash: string } | null; loadStatuses: NonNullable<InfoProps['loadStatuses']>; moveStatus: NonNullable<InfoProps['moveStatus']> }): ReactElement | null {
+function StatusField({ taskId, board, docs, loadStatuses, moveStatus }: { taskId: number; board?: { hash: string } | null; docs?: RequestDocs | null | undefined; loadStatuses: NonNullable<InfoProps['loadStatuses']>; moveStatus: NonNullable<InfoProps['moveStatus']> }): ReactElement | null {
   const [st, setSt] = useState<TicketStatuses | undefined | null>(null)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [done, setDone] = useState('')
   const reload = () => loadStatuses(taskId).then((v) => setSt(v)).catch(() => setSt(undefined))
-  useEffect(() => { void reload() }, [taskId]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    void reload()
+    // Статус меняет и цикл заявки (публикация → «Оценка»), и PO на доске — догоняем, пока вкладка открыта.
+    const timer = setInterval(() => { void reload() }, STATUS_POLL_MS)
+    return () => clearInterval(timer)
+  }, [taskId]) // eslint-disable-line react-hooks/exhaustive-deps
   if (st === null) return <div data-status-field style={{ ...muted, ...fullRow }}>Статус: загружаю…</div>
   if (!st) return <div data-status-field style={{ ...muted, ...fullRow }}>Статус: заявки нет на доске «Управление БФТ».</div>
   const change = (kind: 'requests' | 'bft', id: number, status: string) => {
@@ -327,7 +335,7 @@ function StatusField({ taskId, board, loadStatuses, moveStatus }: { taskId: numb
       <span style={cellLabel}>Статус БФТ</span>
       <span>{st.bft
         ? <>{select('bft', st.bft.id, st.bft.status, st.bft.options, 'Статус БФТ')}<span style={{ ...muted, marginLeft: 8 }}>#{st.bft.id}</span></>
-        : <span style={muted}>проработки БФТ ещё нет — появится при «Ожидает PO»</span>}</span>
+        : <span data-bft-doc-state={docs?.bft.state ?? ''} style={muted}>{bftDocLabel(docs)}</span>}</span>
       {busy ? <div style={{ ...muted, ...fullRow }}>Меняю статус…</div> : null}
       {done && !busy && !error ? <div style={{ ...muted, ...fullRow }} role="status">{done}</div> : null}
       {error
@@ -338,6 +346,23 @@ function StatusField({ taskId, board, loadStatuses, moveStatus }: { taskId: numb
         : null}
     </>
   )
+}
+
+/** Опрос статусов доски во вкладке «Информация» (overview трекера — тяжелее sessionInfo). */
+const STATUS_POLL_MS = 10_000
+
+/**
+ * «Статус БФТ» без задачи проработки на доске БФТ: фактическое состояние документа и публикаций
+ * (request-docs.ts), а не обещание «появится, когда запрос перейдёт дальше» — документ мог давно быть готов и опубликован.
+ */
+export function bftDocLabel(docs: Pick<RequestDocs, 'bft'> | null | undefined): string {
+  if (!docs) return 'задачи проработки на доске БФТ нет'
+  return docs.bft.hasDocument ? `${docs.bft.label} (задачи на доске БФТ нет)` : `${docs.bft.label} · задачи на доске БФТ нет`
+}
+
+/** Строка документа из общей модели: тон, слово статуса и пометка со временем. */
+export function docStatus(row: DocRow, note?: (at: string) => string): { tone: Tone; label: string; note?: string } {
+  return { tone: row.tone, label: row.label, ...(row.at && note ? { note: note(row.at) } : {}) }
 }
 
 /** Документ: статус словом и цветом. */
@@ -360,8 +385,15 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
     return () => { alive = false; clearInterval(timer) }
   }, [sessionId, loadInfo])
   const open = (onClick: () => void, data?: string) => <button type="button" {...(data ? { [data]: '' } : {})} onClick={onClick} style={btn()}>Открыть</button>
-  const fast = info?.bftFast ? fastStatus(info.bftFast) : undefined
-  const deep = info?.bftDeep ? deepStatus(info.bftDeep) : undefined
+  // Общая модель (request-docs.ts) — та же, что на доске; старый портал без docs — по-прежнему из bftFast/bftDeep.
+  const docs = info?.docs ?? undefined
+  const fast = docs ? (docs.fast.tone === 'idle' ? undefined : docStatus(docs.fast, when)) : info?.bftFast ? fastStatus(info.bftFast) : undefined
+  const deep = docs
+    ? (docs.deep.stage === 'none' ? undefined : docStatus(docs.deep, (at) => docs.deep.stage === 'ready' ? `собран ${when(at)}` : `сборка с ${when(at)}`))
+    : info?.bftDeep ? deepStatus(info.bftDeep) : undefined
+  const deepNote = docs?.deep.stage === 'rebuilding' ? `${deep?.note ? `${deep.note} · ` : ''}скачать можно готовую версию`
+    : docs?.deep.stage === 'failed' ? 'Откройте документ, чтобы собрать заново.' : deep?.note
+  const deepDownloads = docs ? docs.deep.downloads.map((d) => d.format) : info?.bftDeep?.stage === 'ready' ? (['docx', 'pdf', 'md'] as const) : []
   return (
     <Scroll data-customer-info={sessionId}>
       <Section title="Заявка" aside={info?.board ? 'на доске «Управление БФТ»' : undefined}>
@@ -382,7 +414,7 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
           {info?.ticket
             ? <div style={{ display: 'grid', gridTemplateColumns: 'minmax(110px, auto) 1fr', gap: '8px 14px', alignItems: 'center', marginTop: 10 }}>
                 {info.manage && loadStatuses && moveStatus
-                  ? <StatusField taskId={info.ticket.taskId} board={info.board} loadStatuses={loadStatuses} moveStatus={moveStatus} />
+                  ? <StatusField taskId={info.ticket.taskId} board={info.board} docs={docs} loadStatuses={loadStatuses} moveStatus={moveStatus} />
                   : null}
                 <JiraField sessionId={sessionId} info={info} saveJira={saveJira} onSaved={(jira) => setInfo((cur) => (cur ? { ...cur, jira } : cur))} reload={reload} />
               </div>
@@ -410,11 +442,11 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
           data-bft-deep-card=""
           title="Полный БФТ"
           status={deep ? <Pill tone={deep.tone}>{deep.label}</Pill> : <Pill tone="idle">Не собран</Pill>}
-          note={deep ? deep.note : 'Соберётся после «Да, согласен» на первичных требованиях.'}
+          note={deep ? deepNote : 'Соберётся после «Да, согласен» на первичных требованиях.'}
           actions={info?.bftDeep
             ? <>
-                {info.bftDeep.stage === 'ready'
-                  ? (['docx', 'pdf', 'md'] as const).map((format) => (
+                {deepDownloads.length
+                  ? deepDownloads.map((format) => (
                       <a key={format} href={portalHref(`/api/customer-form.bftDownload?session=${encodeURIComponent(sessionId)}&doc=deep&format=${format}`)} download title={`Скачать .${format}`} style={{ ...muted, opacity: 0.8, color: 'inherit', textUnderlineOffset: 3, padding: '0 2px' }}>.{format}</a>
                     ))
                   : null}

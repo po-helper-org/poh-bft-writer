@@ -9,8 +9,8 @@
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react'
 import { Button, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ageLabel, attachmentsOf, BFT_STATUSES, documentOf, openTarget, plainText, REQUEST_STATUSES, ROLES, roleMarkLabel, sessionInfoOf,
-  type AttachmentRow, type BoardKind, type Card, type Overview, type PortalItem, type RoleKey, type SessionInfoLite,
+  ageLabel, attachmentsOf, BFT_STATUSES, documentOf, linkedBftNote, openTarget, plainText, REQUEST_DOCS_PATH, REQUEST_REFRESH_MS, requestDocsOf, REQUEST_STATUSES, ROLES, roleMarkLabel, sessionInfoOf,
+  type AttachmentRow, type BoardKind, type Card, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite,
 } from '../model.js'
 import { IconBack, IconChat, IconDoc, IconExternal, IconLink } from './icons.js'
 import { CardMenu, PersonPicker, SlaBadge, StatusTag } from './parts.js'
@@ -39,21 +39,32 @@ async function portalJson<T>(path: string): Promise<T | undefined> {
   } catch { return undefined }
 }
 
-/** Хроника цикла заявки и входящие события формы — из портала, по сессии заявки. */
-function usePortalDetail(sessionId: string | undefined): { timeline?: TimelineEntry[]; inbox?: InboxEntry[]; loading: boolean } {
-  const [state, setState] = useState<{ timeline?: TimelineEntry[]; inbox?: InboxEntry[]; loading: boolean }>({ loading: !!sessionId })
+/** Хроника цикла заявки, входящие события формы и связанные документы — из портала, по сессии заявки. */
+type PortalDetail = { timeline?: TimelineEntry[] | undefined; inbox?: InboxEntry[] | undefined; docs?: RequestDocs | undefined; loading: boolean }
+function usePortalDetail(sessionId: string | undefined): PortalDetail {
+  const [state, setState] = useState<PortalDetail>({ loading: !!sessionId })
   useEffect(() => {
     if (!sessionId) { setState({ loading: false }); return }
     let alive = true
     setState({ loading: true })
     const q = `?session=${encodeURIComponent(sessionId)}`
-    void Promise.all([
+    const load = () => void Promise.all([
       portalJson<{ timeline?: TimelineEntry[] }>(`api/customer-form.lifecycle${q}`),
       portalJson<{ items?: InboxEntry[] }>(`api/customer-form.formInbox${q}`),
-    ]).then(([cycle, inbox]) => {
-      if (alive) setState({ timeline: Array.isArray(cycle?.timeline) ? cycle.timeline : undefined, inbox: Array.isArray(inbox?.items) ? inbox.items : undefined, loading: false })
+      portalJson<{ docs?: unknown }>(`${REQUEST_DOCS_PATH}${q}`),
+    ]).then(([cycle, inbox, docs]) => {
+      // Портал не ответил на опросе — оставляем прежнее, а не пустоту.
+      if (alive) setState((prev) => ({
+        timeline: Array.isArray(cycle?.timeline) ? cycle.timeline : prev.timeline,
+        inbox: Array.isArray(inbox?.items) ? inbox.items : prev.inbox,
+        docs: requestDocsOf(docs?.docs) ?? prev.docs,
+        loading: false,
+      }))
     })
-    return () => { alive = false }
+    load()
+    // Пока страница открыта — опрос, как у «Информации» чата: публикация двигает статус и документы.
+    const timer = setInterval(load, REQUEST_REFRESH_MS)
+    return () => { alive = false; clearInterval(timer) }
   }, [sessionId])
   return state
 }
@@ -104,7 +115,9 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
   const form = portal?.artifacts.find((a) => a.kind === 'form')
   const doc = documentOf(portal)
   // Форма вопросов — в своём разделе с ответами; тикет трекера — кнопка «Vikunja» в шапке; документ — отдельно.
-  const files = attachmentsOf(card, portal, info, target.kind === 'chat' ? new URL(target.href, document.baseURI).toString() : undefined)
+  // Связанные документы: свежий опрос страницы, до него — из списка доски (одна модель с «Информацией»).
+  const docs = detail.docs ?? portal?.docs
+  const files = attachmentsOf(card, portal, info, target.kind === 'chat' ? new URL(target.href, document.baseURI).toString() : undefined, docs)
   const history = historyOf(card, detail.timeline)
 
   return (
@@ -228,8 +241,8 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
                       className="bm-select"
                     />
                   </span>
-                  {r.key === 'po' && info?.jira ? (
-                    <a className="bm-chip bm-chip--bft" href={info.jira.url} target="_blank" rel="noopener" title="PO относится к эпику JIRA заявки">эпик {info.jira.key}</a>
+                  {r.key === 'po' && (docs?.jira ?? info?.jira) ? (
+                    <a className="bm-chip bm-chip--bft" href={(docs?.jira ?? info?.jira)!.url} target="_blank" rel="noopener" title="PO относится к эпику JIRA заявки">эпик {(docs?.jira ?? info?.jira)!.key}</a>
                   ) : null}
                 </Field>
               )
@@ -255,7 +268,7 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
                 ))}
               </ul>
             ) : (
-              <p className="bm-muted bm-p">{kind === 'requests' ? 'БФТ появится, когда запрос перейдёт в «Ожидает PO».' : 'Запросов не прикреплено.'}</p>
+              <p className="bm-muted bm-p" data-bft-doc-state={docs?.bft.state ?? ''}>{kind === 'requests' ? linkedBftNote(docs, !!sessionId) : 'Запросов не прикреплено.'}</p>
             )}
           </div>
 

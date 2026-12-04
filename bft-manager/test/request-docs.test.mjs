@@ -1,0 +1,50 @@
+// Связанные документы заявки: та же модель, что во «Информации» чата (контракт — фикстура портала).
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { attachmentsOf, bftChipOf, boardRefreshMs, linkedBftNote, portalItemsOf, portalPath, REQUEST_REFRESH_MS, requestDocsOf } from '../lib/model.js'
+
+/** Ответ портала requestDocs() — тот же файл сверяет с функцией портала customer-form/test/request-docs.test.mjs. */
+const contract = JSON.parse(readFileSync(new URL('./fixtures/request-docs-published.json', import.meta.url), 'utf8'))
+const detail = readFileSync(new URL('../src/client/Detail.tsx', import.meta.url), 'utf8')
+const kanban = readFileSync(new URL('../src/client/Kanban.tsx', import.meta.url), 'utf8')
+const page = readFileSync(new URL('../src/client/BftPage.tsx', import.meta.url), 'utf8')
+
+test('ответ портала читается без потерь — доска видит те же документы, что «Информация»', () => {
+  assert.deepEqual(requestDocsOf(contract), contract)
+  assert.equal(requestDocsOf({ taskId: 1 }), undefined, 'старый портал — нет docs')
+  assert.equal(portalPath(contract.deep.downloads[0].url), 'api/customer-form.bftDownload?session=s%209&doc=deep&format=docx')
+})
+
+test('карточка: «без БФТ» не пишем, если полный БФТ есть (опубликован, отгружен в JIRA)', () => {
+  assert.deepEqual(bftChipOf(undefined, contract), { kind: 'doc', text: 'БФТ · опубликован', title: 'Полный БФТ готов · опубликован в Confluence. Задачи проработки на доске БФТ нет.' })
+  const shipped = { bft: { state: 'shipped', tone: 'ok', label: 'Полный БФТ готов · отгружен в JIRA PROJ-1', hasDocument: true } }
+  assert.equal(bftChipOf(undefined, shipped).text, 'БФТ · в JIRA')
+  assert.equal(bftChipOf(undefined, { bft: { state: 'none', tone: 'idle', label: 'Документа БФТ ещё нет', hasDocument: false } }).text, 'без БФТ')
+  assert.equal(bftChipOf(undefined, undefined).text, 'без БФТ')
+  // Задача проработки на доске БФТ есть — её статус, как раньше.
+  assert.deepEqual(bftChipOf({ id: 40, title: 'Проработка БФТ: X', status: 'Первичный БФТ' }, contract).text, 'БФТ · Первичный БФТ')
+  assert.match(kanban, /bftChipOf\(kind === 'requests' \? card\.links\[0\] : undefined, portal\?\.docs\)/)
+})
+
+test('«Связанный БФТ» без задачи: фактическое состояние документа, а не «появится в «Ожидает PO»»', () => {
+  assert.equal(linkedBftNote(contract, true), 'Полный БФТ готов · опубликован в Confluence. Задачи проработки на доске БФТ нет — её заводит перенос в «Ожидает PO».')
+  assert.doesNotMatch(detail, /БФТ появится, когда запрос перейдёт/)
+  assert.match(detail, /linkedBftNote\(docs, !!sessionId\)/)
+})
+
+test('список доски несёт docs заявки; вложения Confluence/JIRA — из них', () => {
+  const items = portalItemsOf({ items: [{ taskId: 9, sessionId: 's 9', stageLabel: 'Проработка завершена — оценка', artifacts: [], docs: contract }] })
+  assert.deepEqual(items.get(9).docs, contract)
+  const rows = attachmentsOf({ id: 9, attachments: [] }, undefined, { files: [], confluence: null, jira: null }, undefined, contract)
+  assert.deepEqual(rows.map((r) => [r.source, r.href]), [['confluence', 'https://wiki.example/pages/1']])
+})
+
+test('свежесть: детальная страница опрашивает портал, доска с открытой карточкой — чаще', () => {
+  assert.equal(REQUEST_REFRESH_MS, 5_000)
+  assert.equal(boardRefreshMs(true), 15_000)
+  assert.equal(boardRefreshMs(false), 60_000)
+  assert.match(detail, /setInterval\(load, REQUEST_REFRESH_MS\)/)
+  assert.match(detail, /REQUEST_DOCS_PATH/)
+  assert.match(page, /boardRefreshMs\(detailOpen\)/)
+})
