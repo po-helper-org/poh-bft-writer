@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { statusesOf } from '../src/client/statuses.ts'
+import { docStates, statusesOf } from '../src/client/statuses.ts'
 
 const overview = {
   requests: { columns: [
@@ -21,6 +21,30 @@ test('статус запроса, связанный БФТ и варианты
   const st = statusesOf(overview, 12)
   assert.deepEqual(st.request, { id: 12, status: 'Проработка БФТ', options: ['Создан', 'Проработка БФТ', 'Оценка'] })
   assert.deepEqual(st.bft, { id: 40, title: 'БФТ: рассылки', status: 'Первичный БФТ', options: ['Первичный БФТ', 'Ожидает согласования', 'Утвержден заказчиком'] })
+})
+
+test('роли заявки: назначенные — по имени, остальные null', () => {
+  const ov = structuredClone(overview)
+  Object.assign(ov.requests.columns[1].cards[0], { assignee: { name: 'Аналитик А.' }, roles: { po: { name: 'PO Б.' }, techlead: null } })
+  assert.deepEqual(statusesOf(ov, 12).roles, { po: 'PO Б.', techlead: null, analyst: 'Аналитик А.' })
+  assert.deepEqual(statusesOf(overview, 15).roles, { po: null, techlead: null, analyst: null })
+})
+
+test('документы: статус словом, нет данных — «не собран / не составлен»', () => {
+  const when = (iso) => `@${iso}`
+  const empty = docStates({}, when)
+  assert.deepEqual([empty.demo.label, empty.fast.label, empty.deep.label, empty.confluence.label, empty.form.label], ['Не составлен', 'Не собрана', 'Не собран', 'Не опубликован', 'Вопросов нет'])
+  const full = docStates({
+    demo: { title: 'Сценарий', approved: true }, bftFast: { approvedAt: 'A', building: false }, bftDeep: { stage: 'ready', finishedAt: 'B' },
+    confluence: { title: 'Стр', publishedAt: 'C' }, form: { state: 'draft', link: null },
+  }, when)
+  assert.deepEqual(full.demo, { tone: 'ok', label: 'Согласован', note: '«Сценарий»' })
+  assert.deepEqual(full.fast, { tone: 'ok', label: 'Согласован', note: '@A' })
+  assert.deepEqual(full.deep, { tone: 'ok', label: 'Готов', note: 'собран @B' })
+  assert.deepEqual(full.confluence, { tone: 'ok', label: 'Опубликован', note: '«Стр» · @C' })
+  assert.deepEqual(full.form, { tone: 'wait', label: 'Не отправлена' })
+  assert.equal(docStates({ bftDeep: { stage: 'failed', finishedAt: null } }).deep.label, 'Не собран')
+  assert.equal(docStates({ bftFast: { approvedAt: null, building: true } }).fast.label, 'Собирается')
 })
 
 test('запрос без БФТ и запрос не на доске', () => {

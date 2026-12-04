@@ -1,0 +1,62 @@
+/**
+ * Маршруты портала customer-form, которыми пользуется «Управление БФТ» — в одном месте
+ * (ревизия 4 декабря: было четыре самописные fetch-обёртки по компонентам).
+ *
+ *  - bftList — заявки портала: taskId → сессия, стадия документа, артефакты (ADR-0020);
+ *  - sessionInfo — сведения заявки, те же, что во вкладке «Информация» чата;
+ *  - lifecycle — хроника цикла заявки (история детальной страницы).
+ *
+ * Разбор ответов — в model.ts (portalItemsOf, sessionInfoOf): когда портал отдаст общий
+ * контракт «связанные документы заявки», меняется loadRequestInfo и его разбор, а не вёрстка.
+ * Портал не ответил — undefined: страница работает на данных трекера.
+ */
+import { portalItemsOf, sessionInfoOf, type PortalItem, type SessionInfoLite, type TimelineEntry } from '../model.js'
+
+const portalUrl = (path: string) => new URL(path, document.baseURI)
+
+async function getJson<T>(path: string): Promise<T | undefined> {
+  try {
+    const res = await fetch(portalUrl(path), { cache: 'no-store' })
+    if (!res.ok) return undefined
+    const body = await res.json() as { ok?: boolean } & T
+    return body.ok === false ? undefined : body
+  } catch { return undefined }
+}
+
+/** RPC портала (как у оболочки dsh): POST { rpcId, payload } → { result: { ok, value } }. */
+async function rpc(endpoint: string, payload: unknown): Promise<unknown> {
+  try {
+    const res = await fetch(portalUrl(`api/${endpoint}`), {
+      method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rpcId: 'bm', payload }),
+    })
+    if (!res.ok) return undefined
+    const body = await res.json() as { result?: { ok?: boolean; value?: unknown } }
+    return body.result?.ok ? body.result.value : undefined
+  } catch { return undefined }
+}
+
+export async function loadPortalItems(): Promise<Map<number, PortalItem> | undefined> {
+  const list = await getJson<unknown>('api/customer-form.bftList')
+  return list === undefined ? undefined : portalItemsOf(list)
+}
+
+/** Сведения заявки — источник вкладки «Информация». Сюда же подключится общий контракт документов. */
+export async function loadRequestInfo(sessionId: string): Promise<SessionInfoLite | undefined> {
+  const value = await rpc('customer-form.sessionInfo', { sessionId })
+  return value === undefined ? undefined : sessionInfoOf(value)
+}
+
+export async function loadTimeline(sessionId: string): Promise<TimelineEntry[] | undefined> {
+  const cycle = await getJson<{ timeline?: TimelineEntry[] }>(`api/customer-form.lifecycle?session=${encodeURIComponent(sessionId)}`)
+  return Array.isArray(cycle?.timeline) ? cycle.timeline : undefined
+}
+
+/** Перейти по адресу портала (чат заявки, страница доступа) в том же окне. */
+export function goPortal(href: string): void {
+  location.assign(portalUrl(href).toString())
+}
+
+export function portalHref(path: string): string {
+  return portalUrl(path).toString()
+}

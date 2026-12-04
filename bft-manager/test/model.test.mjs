@@ -13,11 +13,21 @@ test('отметка статуса читается обратно, в т.ч. �
   assert.equal(statusOfComment('<p>обычный комментарий</p>'), undefined)
 })
 
-test('SLA: норма до 3 суток, внимание до недели, дальше просрочка', () => {
-  assert.equal(slaTone('Ожидает PO', ago(30), NOW), 'neutral')
-  assert.equal(slaTone('Ожидает PO', ago(80), NOW), 'warning')
-  assert.equal(slaTone('Ожидает PO', ago(24 * 8), NOW), 'danger')
+test('SLA по норме статуса: разбор входящего короче проработки документа', () => {
+  assert.equal(slaTone('Ожидает PO', ago(12), NOW), 'neutral')
+  assert.equal(slaTone('Ожидает PO', ago(30), NOW), 'warning')
+  assert.equal(slaTone('Ожидает PO', ago(24 * 3), NOW), 'danger')
+  // 9 суток в «Проработке БФТ» — внимание, а не просрочка (норма — до двух недель).
+  assert.equal(slaTone('Проработка БФТ', ago(24 * 9), NOW), 'warning')
+  assert.equal(slaTone('Проработка БФТ', ago(24 * 15), NOW), 'danger')
+  assert.equal(slaTone('Создан', ago(24 * 6), NOW), 'danger')
+  assert.equal(slaTone('Незнакомый статус', ago(24 * 4), NOW), 'warning') // норма по умолчанию 3/7
   assert.equal(slaTone('Отменено', ago(24 * 30), NOW), 'neutral') // финальный статус SLA не копит
+})
+
+test('SLA: ждём только заказчика — не выше «внимания»', () => {
+  assert.equal(slaTone('Создан', ago(24 * 10), NOW, ['customer']), 'warning')
+  assert.equal(slaTone('Создан', ago(24 * 10), NOW, ['customer', 'po']), 'danger')
 })
 
 test('возраст: часы до суток, дальше дни', () => {

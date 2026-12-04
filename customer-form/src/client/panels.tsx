@@ -212,7 +212,10 @@ export interface SessionInfo {
 export type JiraSave = { ok: true; jira: SessionInfo['jira'] } | { ok: false; error: string }
 
 export { statusesOf, type StatusMove, type TicketStatuses } from './statuses.js'
-import type { StatusMove, TicketStatuses } from './statuses.js'
+import { docStates, NO_BFT_NOTE, type StatusMove, type TicketStatuses } from './statuses.js'
+
+/** Роли заявки (ADR-0032) — подписи как на детальной странице доски. */
+const ROLE_LABELS = [['po', 'PO'], ['techlead', 'Техлид'], ['analyst', 'Аналитик БФТ']] as const
 
 interface InfoProps {
   sessionId: string
@@ -327,7 +330,11 @@ function StatusField({ taskId, board, loadStatuses, moveStatus }: { taskId: numb
       <span style={cellLabel}>Статус БФТ</span>
       <span>{st.bft
         ? <>{select('bft', st.bft.id, st.bft.status, st.bft.options, 'Статус БФТ')}<span style={{ ...muted, marginLeft: 8 }}>#{st.bft.id}</span></>
-        : <span style={muted}>проработки БФТ ещё нет — появится при «Ожидает PO»</span>}</span>
+        : <span style={muted}>{NO_BFT_NOTE}</span>}</span>
+      <span style={cellLabel}>Роли</span>
+      <span data-roles style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 12px' }}>
+        {ROLE_LABELS.map(([key, label]) => <span key={key}><span style={muted}>{label}:</span> {st.roles[key] ?? <span style={muted}>не назначен</span>}</span>)}
+      </span>
       {busy ? <div style={{ ...muted, ...fullRow }}>Меняю статус…</div> : null}
       {done && !busy && !error ? <div style={{ ...muted, ...fullRow }} role="status">{done}</div> : null}
       {error
@@ -340,13 +347,6 @@ function StatusField({ taskId, board, loadStatuses, moveStatus }: { taskId: numb
   )
 }
 
-/** Документ: статус словом и цветом. */
-const fastStatus = (f: NonNullable<SessionInfo['bftFast']>): { tone: Tone; label: string; note?: string } =>
-  f.building ? { tone: 'progress', label: 'Собирается' } : f.approvedAt ? { tone: 'ok', label: 'Согласован', note: when(f.approvedAt) } : { tone: 'wait', label: 'На согласовании' }
-const deepStatus = (d: NonNullable<SessionInfo['bftDeep']>): { tone: Tone; label: string; note?: string } =>
-  d.stage === 'building' ? { tone: 'progress', label: 'Собирается' }
-    : d.stage === 'failed' ? { tone: 'error', label: 'Не собран', note: 'Откройте документ, чтобы собрать заново.' }
-      : { tone: 'ok', label: 'Готов', ...(d.finishedAt ? { note: `собран ${when(d.finishedAt)}` } : {}) }
 const MATERIAL: Record<SessionInfo['files'][number]['status'], Tone> = { ready: 'ok', pending: 'progress', error: 'error' }
 
 export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openConfluence, saveJira, loadStatuses, moveStatus }: InfoProps): ReactElement {
@@ -360,8 +360,8 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
     return () => { alive = false; clearInterval(timer) }
   }, [sessionId, loadInfo])
   const open = (onClick: () => void, data?: string) => <button type="button" {...(data ? { [data]: '' } : {})} onClick={onClick} style={btn()}>Открыть</button>
-  const fast = info?.bftFast ? fastStatus(info.bftFast) : undefined
-  const deep = info?.bftDeep ? deepStatus(info.bftDeep) : undefined
+  // Тексты и тона документов — общие с детальной страницей доски (statuses.ts, docStates).
+  const doc = docStates(info ?? {}, when)
   return (
     <Scroll data-customer-info={sessionId}>
       <Section title="Заявка" aside={info?.board ? 'на доске «Управление БФТ»' : undefined}>
@@ -395,22 +395,22 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
           first
           data-demo-card=""
           title="Сценарий приёмки"
-          status={info?.demo ? <Pill tone={info.demo.approved ? 'ok' : 'wait'}>{info.demo.approved ? 'Согласован' : 'На согласовании'}</Pill> : <Pill tone="idle">Не составлен</Pill>}
-          note={info?.demo ? `«${info.demo.title}»` : undefined}
+          status={<Pill tone={doc.demo.tone}>{doc.demo.label}</Pill>}
+          note={doc.demo.note}
           actions={info?.demo ? open(() => openAcceptance(sessionId)) : null}
         />
         <Row
           data-bft-fast-card=""
           title="Быстрая версия БФТ"
-          status={fast ? <Pill tone={fast.tone}>{fast.label}</Pill> : <Pill tone="idle">Не собрана</Pill>}
-          note={fast ? fast.note : 'Соберётся в чате после подтверждения заявки.'}
+          status={<Pill tone={doc.fast.tone}>{doc.fast.label}</Pill>}
+          note={doc.fast.note}
           actions={info?.bftFast ? open(() => openBft(sessionId), 'data-bft-fast') : null}
         />
         <Row
           data-bft-deep-card=""
           title="Полный БФТ"
-          status={deep ? <Pill tone={deep.tone}>{deep.label}</Pill> : <Pill tone="idle">Не собран</Pill>}
-          note={deep ? deep.note : 'Соберётся после «Да, согласен» на первичных требованиях.'}
+          status={<Pill tone={doc.deep.tone}>{doc.deep.label}</Pill>}
+          note={doc.deep.note}
           actions={info?.bftDeep
             ? <>
                 {info.bftDeep.stage === 'ready'
@@ -425,10 +425,8 @@ export function InfoView({ sessionId, loadInfo, openAcceptance, openBft, openCon
         <Row
           data-confluence-card=""
           title="Confluence"
-          status={info?.confluence ? <Pill tone="ok">Опубликован</Pill> : <Pill tone="idle">Не опубликован</Pill>}
-          note={info?.confluence
-            ? <>{info.confluence.title ? `«${info.confluence.title}»` : 'Страница БФТ'}{info.confluence.publishedAt ? ` · ${when(info.confluence.publishedAt)}` : ''}</>
-            : undefined}
+          status={<Pill tone={doc.confluence.tone}>{doc.confluence.label}</Pill>}
+          note={doc.confluence.note}
           actions={info?.confluence
             ? <a href={info.confluence.url} target="_blank" rel="noreferrer" style={{ ...btn(), textDecoration: 'none', display: 'inline-block', boxSizing: 'border-box' }} data-confluence-link>Открыть ↗</a>
             : null}
