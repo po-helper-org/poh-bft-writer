@@ -116,6 +116,6 @@ test('InfoView: Confluence — ссылка или «Не опубликован
 })
 
 test('InfoTab по-прежнему передаёт новые действия', () => {
-  assert.match(panels, /const \{ loadInfo, openAcceptance, openBft, openConfluence, saveJira \} = bftWatch/)
-  assert.match(client, /inject: \(sessionId: string\) => \(\{ sessionId, loadInfo, openAcceptance, openBft, openConfluence, saveJira \}\)/)
+  assert.match(panels, /const \{ loadInfo, openAcceptance, openBft, openConfluence, saveJira[^}]*\} = bftWatch/)
+  assert.match(client, /inject: \(sessionId: string\) => \(\{ sessionId, loadInfo, openAcceptance, openBft, openConfluence, saveJira[^}]*\}\)/)
 })
