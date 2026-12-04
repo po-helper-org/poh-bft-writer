@@ -16,4 +16,4 @@ echo "✓ BFT_REVIEW_AGENT_KEY записан в harness/.env"
 grep -q '^BFT_REVIEW_AGENT_URL=.' .env || echo "! BFT_REVIEW_AGENT_URL ещё не задан — впишите в server.env и выложите (deploy-server.sh)"
 export COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml COMPOSE_PROJECT_NAME=poh-bft-portal
 docker compose up -d --force-recreate customer-web > /dev/null
-echo "✓ портал пересоздан — «Настройки → Портал → ИИ-агент: полное ревью» покажет агента"
+echo "✓ портал пересоздан — «Настройки → Модели ИИ → Дополнительно → ИИ-агент: полное ревью» покажет агента"

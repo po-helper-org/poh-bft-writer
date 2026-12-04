@@ -107,7 +107,7 @@ fi
   for v in PORTAL_TRUSTED_HOSTS DATA_SOURCES_URL_ATLASSIAN SOURCES_MCP_CONFIG SOURCES_MCP_SERVER PORTAL_SUBNET \
     BFT_MEMORY_DIR BFT_MEMORY_GLOSSARY BFT_MEMORY_ITMAP BFT_MEMORY_BFT BFT_MEMORY_CURATED BFT_E2E_REQUEST_FILE BFT_FORM_PUBLIC BFT_MCP_PUBLIC \
     BFT_REVIEW_AGENT_URL BFT_REVIEW_AGENT_MODEL BFT_REVIEW_AGENT_UPSTREAM PORTAL_LOCAL_PROVIDER PORTAL_LOCAL_MODEL \
-    CONFLUENCE_PUBLISH_URL CONFLUENCE_PUBLISH_USER JIRA_BASE_URL; do
+    CONFLUENCE_PUBLISH_URL CONFLUENCE_PUBLISH_USER; do
     [ -n "${!v:-}" ] && printf '%s=%s\n' "$v" "${!v}"
   done
   true
@@ -146,6 +146,9 @@ docker compose build -q bft-flow
 docker compose up -d --force-recreate customer-web bft-flow confluence-publisher > /dev/null
 for i in \$(seq 1 60); do [ "\$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)" = 200 ] && break; sleep 2; done
 echo "▸ портал 127.0.0.1:3082 → \$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)"
+# Сторож DNS корпоративной сети: после переподключения VPN контейнеры не уходят на
+# публичные адреса Confluence/JIRA (таймер раз в минуту, идемпотентно).
+bash deploy/install-corp-dns-watch.sh || echo "⚠ сторож DNS не поставлен — bash ~/$REMOTE/harness/deploy/install-corp-dns-watch.sh"
 EOF
 echo "✓ Выложено: $REV"
 echo "  Снаружи: $PUBLIC_URL/ (после install-nginx-bft.sh)"

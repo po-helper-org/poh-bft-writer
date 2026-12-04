@@ -89,11 +89,11 @@ test('администратор: вход по паролю, штатные «�
   await expect(settings.getByRole('button', { name: /^Редактировать / }).first()).toBeVisible()
   await expect(settings.getByText('Встроенные плагины', { exact: true })).toBeVisible()
 
-  // «Настройки → Портал»: модель полного БФТ выбирается, сохраняется в узле и сбрасывается.
+  // «Настройки → Модели ИИ»: модель полного БФТ выбирается, сохраняется в узле и сбрасывается.
   type Models = { chatChoice: unknown; deep: { provider: string; model: string } | null }
   const readModels = () => page.evaluate(async () => (await fetch('api/customer-form.portalModels')).json()) as Promise<Models>
   const chatBefore = (await readModels()).chatChoice
-  await settings.getByText('Портал', { exact: true }).click()
+  await settings.getByText('Модели ИИ', { exact: true }).click()
   const deepSelect = settings.getByLabel('Модель полного БФТ')
   await expect(deepSelect).toBeVisible()
   const option = await deepSelect.locator('option').nth(1).getAttribute('value')
@@ -111,8 +111,8 @@ test('администратор: вход по паролю, штатные «�
   expect(reset.deep).toBeNull()
   expect(reset.chatChoice).toEqual(chatBefore)
 
-  // «Настройки → Источники данных» (плагин data-sources): Jira и Confluence только на чтение, без кнопок входа.
-  await settings.getByText('Источники данных', { exact: true }).click()
+  // «Настройки → Интеграции → Чтение Jira и Confluence» (шлюз плагина data-sources): только чтение, без кнопок входа.
+  await settings.getByText('Интеграции', { exact: true }).click()
   const source = settings.locator('[data-source="atlassian"]')
   await expect(source).toContainText('Jira и Confluence (только чтение)')
   await expect(source).toContainText('только чтение: confluence_search, confluence_get_page, jira_search, jira_get_issue')

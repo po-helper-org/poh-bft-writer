@@ -9,7 +9,7 @@
 # bft-jira-gateway на 127.0.0.1:3087/mcp — только в сети хоста, наружу nginx его не отдаёт;
 # им пользуется исполнитель публикации (сеть хоста). Свой токен: sha256 —
 # ~/.config/bft-sources-gateway/jira-write.token.sha256, сам токен — JIRA_MCP_TOKEN в
-# harness/.env (в «Ключи и доступы» — «окружение сервера»; адрес JIRA_MCP_URL портал берёт
+# harness/.env (в «Настройки → Интеграции» — «окружение сервера»; адрес JIRA_MCP_URL портал берёт
 # по умолчанию http://127.0.0.1:3087/mcp). Ключи Jira — из той же конфигурации MCP-клиента.
 #
 # Что делает (идемпотентно):
@@ -252,14 +252,14 @@ unset TOKEN
 # --- 5. портал подхватывает токен ---------------------------------------------------
 cd "$PORTAL/harness"
 if [ "$JIRA_WRITE" = 1 ]; then
-  # Токен читает исполнитель публикации (сеть хоста); статус — «Настройки → Ключи и доступы».
+  # Токен читает исполнитель публикации (сеть хоста); статус — «Настройки → Интеграции».
   COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml COMPOSE_PROJECT_NAME=poh-bft-portal \
     docker compose up -d --force-recreate customer-web confluence-publisher
-  echo "✓ customer-web и confluence-publisher пересозданы: «Настройки → JIRA» — подключение задано"
+  echo "✓ customer-web и confluence-publisher пересозданы: «Настройки → Интеграции → Публикация в JIRA» — подключение задано"
 else
   COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml COMPOSE_PROJECT_NAME=poh-bft-portal \
     docker compose up -d --force-recreate customer-web
-  echo "✓ customer-web пересоздан: «Настройки → Источники данных» — Jira и Confluence (только чтение)"
+  echo "✓ customer-web пересоздан: «Настройки → Интеграции» — Jira и Confluence (только чтение)"
 fi
 if [ "$TOKEN_CHANGED" = 1 ]; then echo "  токен новый — прежний (если был) больше не принимается"; fi
 [ "$JIRA_WRITE" = 1 ] && echo "  шлюз записи JIRA — только 127.0.0.1:$GW_PORT (сеть хоста), наружу не отдаётся" \

@@ -65,7 +65,7 @@ export type JiraStage =
 
 /**
  * Что показать после «Опубликовать в JIRA» по ответу GET. Не настроено — список и ссылка в
- * настройки (нет токена — «Ключи и доступы», иначе раздел «JIRA»); проектов несколько и прошлого
+ * настройки («Интеграции → Публикация в JIRA»: и токен, и проекты); проектов несколько и прошлого
  * нет — выбор; идёт заведение — ход; иначе можно заводить.
  */
 export function jiraStage(view: JiraShipView): JiraStage {
@@ -82,10 +82,9 @@ export function jiraStage(view: JiraShipView): JiraStage {
   return { kind: 'pick', projects }
 }
 
-/** Ссылка в настройки: без подключения — «Ключи и доступы», иначе «Настройки → JIRA». */
+/** Ссылка в настройки: «Настройки → Интеграции» — там и токен JIRA MCP, и проекты. */
 export function jiraSettingsHref(view: Pick<JiraShipView, 'settingsUrl' | 'connected'>): string {
-  const url = view.settingsUrl ?? 'customer-form.admin?to=settings&section=jira'
-  return view.connected === false ? url.replace(/section=[a-z]+/, 'section=keys') : url
+  return (view.settingsUrl ?? 'customer-form.admin?to=settings&section=integrations').replace(/section=[a-z-]+/, 'section=integrations')
 }
 
 /** Ошибка портала по ответу: не-JSON (502 при выкладке, страница входа) — понятным текстом. */

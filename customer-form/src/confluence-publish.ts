@@ -16,6 +16,7 @@
  * для Cloud ещё `CONFLUENCE_PUBLISH_USER`); в журнал, ответы и историю Temporal не попадают.
  */
 import { createHash } from 'node:crypto'
+import { explainNetError } from './net-error.js'
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -93,7 +94,7 @@ export class ConfluenceWriter {
         signal: AbortSignal.timeout(60_000),
       })
     } catch (e) {
-      throw new ConfluenceError(`Confluence не ответил (${(e as Error).message.slice(0, 120)}) — повторим автоматически.`, 0, true)
+      throw new ConfluenceError(`${explainNetError(e, 'Confluence')} — повторим автоматически.`, 0, true)
     }
     if (!res.ok) {
       const text = await res.text().catch(() => '')

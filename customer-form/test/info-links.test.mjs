@@ -32,10 +32,38 @@ test('Confluence: запись агента (MCP) — без названия', 
   assert.equal(await readConfluenceLink(dir), null, 'не http(s) — не ссылка')
 })
 
-test('Jira: базовый адрес — только из окружения', () => {
+test('Jira: базовый адрес — переменная jiraBrowse настроек JIRA, не окружение', () => {
+  assert.equal(jiraBase(undefined), undefined)
   assert.equal(jiraBase({}), undefined)
-  assert.equal(jiraBase({ JIRA_BASE_URL: 'https://jira.example.org/' }), BASE)
-  assert.equal(jiraBase({ JIRA_BASE_URL: 'jira.example.org' }), undefined)
+  assert.equal(jiraBase({ jiraBrowse: '' }), undefined)
+  assert.equal(jiraBase({ jiraBrowse: 'https://jira.example.org/' }), BASE)
+  assert.equal(jiraBase({ jiraBrowse: '  https://jira.example.org//  ' }), BASE)
+  assert.equal(jiraBase({ jiraBrowse: 'jira.example.org' }), undefined)
+  assert.equal(jiraBase({ JIRA_BASE_URL: BASE }), undefined, 'старая переменная окружения больше не читается')
+})
+
+test('Jira: ссылки строятся из jiraBrowse — ключ, эпик «Отгрузить в прод», проверка «своей» Jira', async () => {
+  const { JiraSettingsStore, defaultSettings, DEFAULT_VARS } = await import('../lib-test/jira-ship.js')
+  const { infoJiraLink, epicLink } = await import('../lib-test/info-publish.js')
+  const store = new JiraSettingsStore(await mkdtemp(join(tmpdir(), 'info-jira-')))
+  assert.equal(jiraBase(store.read().vars), undefined, 'настроек нет — адреса нет')
+  store.write({ ...defaultSettings(), vars: { ...DEFAULT_VARS, jiraBrowse: `${BASE}/` } })
+  const base = jiraBase(store.read().vars)
+  assert.equal(base, BASE)
+  assert.deepEqual(parseJiraLink('abc-5', base), { url: `${BASE}/browse/ABC-5`, key: 'ABC-5' })
+  assert.match(parseJiraLink('https://other.example.org/browse/ABC-1', base).error, /не в Jira портала/)
+  assert.equal(epicLink('DEMO-7', [], base, '2026-12-01T00:00:00.000Z').url, `${BASE}/browse/DEMO-7`)
+  const dir = await mkdtemp(join(tmpdir(), 'info-jira-ship-'))
+  await writeFile(join(dir, 'jira-ship.json'), JSON.stringify({ shippedAt: '2026-12-01T00:00:00.000Z', epicKey: 'DEMO-8', links: [] }))
+  assert.equal((await infoJiraLink(dir, base))?.url, `${BASE}/browse/DEMO-8`)
+})
+
+test('JIRA_BASE_URL удалён: ни в коде, ни в ключах, ни в окружении сервера', () => {
+  const root = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8')
+  for (const p of ['customer-form/src/index.ts', 'customer-form/src/keys.ts', 'customer-form/src/request-links.ts', 'customer-form/src/info-publish.ts', 'customer-form/src/jira-ship-routes.ts', 'harness/docker-compose.yml', 'harness/deploy-server.sh', 'harness/deploy/server.env.example']) {
+    assert.doesNotMatch(root(p), /JIRA_BASE_URL/, p)
+  }
+  assert.match(index, /const portalJiraBase = \(\) => jiraBase\(jiraStore\.read\(\)\.vars\)/)
 })
 
 test('Jira: ссылка …/browse/KEY-123 и ключ', () => {
@@ -87,11 +115,11 @@ test('sessionInfo: Confluence, Jira, доска — доска и правка �
   const route = index.slice(index.indexOf("path: '/api/customer-form.sessionInfo'"), index.indexOf("'customer-form: /api/customer-form.sessionInfo'"))
   assert.match(route, /const manage = isAdmin\(request\)/)
   assert.match(route, /confluence: dir \? await readConfluenceLink\(dir\)/)
-  assert.match(route, /jira: dir \? await infoJiraLink\(dir, jiraBase\(\)\)/)
+  assert.match(route, /jira: dir \? await infoJiraLink\(dir, portalJiraBase\(\)\)/)
   assert.match(route, /board: ticket && manage \? \{ hash: requestBoardHash\(ticket\.taskId\) \}/)
   const save = index.slice(index.indexOf("path: '/api/customer-form.jiraLink'"), index.indexOf("'customer-form: /api/customer-form.jiraLink'"))
   assert.match(save, /if \(!isAdmin\(request\)\) return fail/, 'ставит только PO/администратор')
-  assert.match(save, /parseJiraLink\(input, jiraBase\(\)\)/)
+  assert.match(save, /parseJiraLink\(input, portalJiraBase\(\)\)/)
 })
 
 test('InfoView: «Заявка #N» ведёт на доску в том же окне, заказчику — номер', () => {

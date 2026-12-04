@@ -250,7 +250,7 @@ test('баланс кончился и у запасной — понятная 
   const empty = (provider) => ({ label: provider, provider, complete: async () => { throw new Error(`HTTP 402: {"error":"payment required"}`) } })
   await assert.rejects(
     reviseDeep({ model: empty('requesty'), fallback: empty('zai'), health: new ProviderHealth(), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([{ section: 'Риски', text: 'фичефриз' }]), onProgress: async () => {} }),
-    /У провайдера zai закончился баланс.*Настройки → Портал/,
+    /У провайдера zai закончился баланс.*Настройки → Модели ИИ/,
   )
   assert.equal(await readFile(join(fast.dir, 'golden.md'), 'utf8'), before)
 })
@@ -261,4 +261,140 @@ test('риск, названный PO, — законная строка «Ри�
   const rk = (po) => check(doc, checkContext({ fastMd: golden, primary: { args: {} }, ...(po ? { po } : {}) })).errors.filter((f) => f.code === 'RK003' && /Фичефриз/.test(f.message))
   assert.equal(rk().length, 1, 'без слов PO строка риска без источника')
   assert.equal(rk(['Открытый риск: фичефриз перед новым годом сдвигает выпуск']).length, 0)
+})
+
+// ── Удаление требования (заявка #15: «убери ФТ-5» >30 раз «не прошли проверку шаблона») ──
+
+const FT3 = '| ФТ-3 | Поведение блока при удалении/архивации карточки | Средний (предварительно) | Судьба блока «Вопрос-ответ» при удалении или архивации карточки события, площадки, персоны не обсуждалась | `[УТОЧНИТЬ у Ивана Орлова: блок удаляется вместе с карточкой или остаётся в архиве?]` | БТ-1, ИТ-1 |'
+const FT4 = '| ФТ-4 | Конкурентное редактирование блока | Низкий (предварительно) | Поведение при одновременном редактировании блока несколькими пользователями Direct не обсуждалось на встрече | `[УТОЧНИТЬ у Ивана Орлова: что видит второй редактор при одновременной правке?]` | БТ-1, ПТ-1 |'
+const REMOVE_FT3 = { section: 'Функциональные требования* · ФТ-3', text: 'Судьба карточки — не про этот БФТ, убери ФТ-3' }
+const lint = async (path) => {
+  const { lintDoc } = await import('../lib-test/bft-deep.js')
+  return (await lintDoc(join(SKILLS, 'bft-writer/scripts/bft-lint.py'), path)).findings
+}
+
+test('каскад удаления: строка о требовании — целиком, ссылки — из ячеек и прозы, номера не сдвигаются', async () => {
+  const { cascadeRemoval, definedIds, remapIds, renumbering } = await import('../lib-test/bft-revise.js')
+  const doc = ['---', 'a: ФТ-2', '---', '## Бизнес-Требования', '| ID | Наим | Связанные |', '|---|---|---|', '| БТ-1 | x | ПТ-1, ФТ-1, ФТ-2, ФТ-3 |', '| БТ-2 | y | ФТ-2 |',
+    '## Функциональные требования', '| ID | Наим | Связанные |', '|---|---|---|', '| ФТ-1 | один | БТ-1 |', '| ФТ-3 | три | БТ-1 |', 'Модерация живёт в ФТ-1 и ФТ-2.', 'Пробел закрыт (см. ФТ-2).',
+    '## Якоря истины', '| Утверждение | Источник |', '|---|---|', '| Два (ФТ-2) | не подтверждено |', '| Один (ФТ-1) | заказчик |', ''].join('\n')
+  const out = cascadeRemoval(doc, new Set(['ФТ-2']))
+  assert.ok(out.doc.startsWith('---\na: ФТ-2\n---\n'), 'frontmatter не трогаем')
+  assert.ok(out.doc.includes('| БТ-1 | x | ПТ-1, ФТ-1, ФТ-3 |'))
+  assert.ok(out.doc.includes('| БТ-2 | y | — |'), 'пустая ячейка — «—», колонок столько же')
+  assert.ok(out.doc.includes('Модерация живёт в ФТ-1.'))
+  assert.ok(out.doc.includes('Пробел закрыт.'))
+  assert.ok(!out.doc.includes('| Два (ФТ-2)'), 'якорь удалённого требования — целиком')
+  assert.ok(out.doc.includes('| Один (ФТ-1) | заказчик |'))
+  assert.ok(out.changes.some((c) => c.replace === '' && c.find.startsWith('| Два (ФТ-2)')))
+  assert.deepEqual([...definedIds(doc)], ['БТ-1', 'БТ-2', 'ФТ-1', 'ФТ-3'])
+  // Модель удалила ФТ-2 и перенумеровала ФТ-3 → ФТ-2: отображение назад.
+  const renum = renumbering(doc, doc.replace('| ФТ-3 | три |', '| ФТ-2 | три |'))
+  assert.deepEqual([...renum], [['ФТ-2', 'ФТ-3']])
+  assert.equal(remapIds('ФТ-2, ФТ-3, ФТ-20', new Map([['ФТ-2', 'ФТ-3'], ['ФТ-3', 'ФТ-4']])), 'ФТ-3, ФТ-4, ФТ-20')
+})
+
+test('удаление строки таблицы не оставляет пустую строку — следующие строки остаются в таблице', () => {
+  const doc = '## ФТ\n| ID | Наим |\n|---|---|\n| ФТ-1 | a |\n| ФТ-2 | b |\n| ФТ-3 | c |\n'
+  const out = applyScoped(doc, [], [{ find: '| ФТ-2 | b |', replace: '' }])
+  assert.equal(out.doc, '## ФТ\n| ID | Наим |\n|---|---|\n| ФТ-1 | a |\n| ФТ-3 | c |\n')
+  assert.deepEqual(out.changes, [{ find: '| ФТ-2 | b |\n', replace: '' }])
+  assert.equal(applyScoped(doc, [], [{ find: 'b', replace: '' }]).doc.includes('| ФТ-2 |  |'), true, 'часть строки — как раньше')
+})
+
+test('что просит убрать замечание: ID после глагола, «убери это требование» — строка раздела; итог — по документу', async () => {
+  const { removalRequest, settleResult } = await import('../lib-test/bft-revise.js')
+  assert.deepEqual(removalRequest({ section: 'Функциональные требования* · ФТ-5', text: 'Доставка билета никак не связана с этим БФТ, убери ФТ-5' }), ['ФТ-5'])
+  assert.deepEqual(removalRequest({ section: 'Документ', text: 'удали ФТ-5 и ФТ-7, а в ПТ-1 поправь формулировку' }), ['ФТ-5', 'ФТ-7'])
+  assert.deepEqual(removalRequest({ section: 'Функциональные требования* · ФТ-5', text: 'убери это требование' }), ['ФТ-5'])
+  assert.deepEqual(removalRequest({ section: 'Функциональные требования* · ФТ-5', text: 'Механизм отправки не входит в зону БФТ' }), [])
+  const applied = { n: 1, status: 'applied', note: 'ФТ-5 удалён' }
+  const none = { changed: true, failed: [], stillThere: [], cascaded: [], opened: [] }
+  assert.equal(settleResult(applied, { ...none, changed: false, failed: ['не найден: «x»'] }).status, 'skipped', 'ложного «внесено» без правок нет')
+  assert.match(settleResult(applied, { ...none, changed: false, failed: ['не найден: «x»'] }).note, /документ не изменился \(не найден/)
+  const left = settleResult({ n: 1, status: 'already', note: '' }, { ...none, changed: false, stillThere: ['ФТ-5'] })
+  assert.deepEqual([left.status, left.note], ['skipped', 'ФТ-5 остался в документе — правка не внесена'])
+  const opened = settleResult(applied, { ...none, cascaded: ['ФТ-5'], opened: ['Бронирование не проходит'] })
+  assert.equal(opened.status, 'question')
+  assert.match(opened.note, /ссылки на ФТ-5 в других разделах убраны; открыто: ветка «Бронирование не проходит»/)
+})
+
+test('«убери ФТ-3»: модель правит только свой раздел — ссылки в БТ-1 и «что если» убираются каскадом, TR001 нет', { skip: !existsSync(GOLDEN) }, async () => {
+  const fast = await request()
+  const llm = fakeLlm([`${edit(FT3, '')}\n@@@ ОТЧЁТ\n[{"n":1,"status":"applied","note":"ФТ-3 удалён"}]`])
+  const done = await reviseDeep({ model: dshModel(llm, { provider: 'x', model: 'y' }), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([REMOVE_FT3]), onProgress: async () => {} })
+  assert.equal(done.stage, 'ready', done.error)
+  assert.equal(llm.calls.length, 1, 'с первого круга')
+  assert.equal(done.scope, 'Функциональные требования*')
+  assert.equal(done.results[0].status, 'applied')
+  assert.match(done.results[0].note, /ссылки на ФТ-3 в других разделах убраны/)
+  const md = await readFile(join(fast.dir, 'golden.md'), 'utf8')
+  assert.ok(!/ФТ-3(?!\d)/.test(md), 'ни строки, ни ссылок')
+  assert.ok(md.includes(FT4), 'ФТ-4 остался ФТ-4')
+  assert.ok(md.includes('(см. ФТ-4)'))
+  assert.ok(md.includes('| ПТ-1, ПТ-2, ФТ-1, ФТ-2, ФТ-4 |'), 'БТ-1 «Связанные» без ФТ-3')
+  assert.deepEqual((await lint(join(fast.dir, 'golden.md'))).filter((f) => f.code === 'TR001'), [])
+})
+
+test('«убери ФТ-3» с перенумерацией ФТ-4 → ФТ-3: номер возвращается, ссылки на ФТ-4 целы', { skip: !existsSync(GOLDEN) }, async () => {
+  const fast = await request()
+  const llm = fakeLlm([`${edit(`${FT3}\n${FT4}`, FT4.replace('| ФТ-4 |', '| ФТ-3 |'))}\n@@@ ОТЧЁТ\n[{"n":1,"status":"applied","note":"удалён, номера сдвинуты"}]`])
+  const done = await reviseDeep({ model: dshModel(llm, { provider: 'x', model: 'y' }), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([REMOVE_FT3]), onProgress: async () => {} })
+  assert.equal(done.stage, 'ready', done.error)
+  const md = await readFile(join(fast.dir, 'golden.md'), 'utf8')
+  assert.ok(md.includes(FT4))
+  assert.ok(!md.includes(FT3))
+  assert.ok(md.includes('(см. ФТ-4)'))
+  assert.deepEqual((await lint(join(fast.dir, 'golden.md'))).filter((f) => f.code === 'TR001'), [])
+})
+
+test('модель удалила лишнее требование — круг повторяется, ссылки на лишнее не тронуты', { skip: !existsSync(GOLDEN) }, async () => {
+  const fast = await request()
+  const llm = fakeLlm([
+    `${edit(`${FT3}\n${FT4}`, '')}\n@@@ ОТЧЁТ\n[{"n":1,"status":"applied","note":"удалил ФТ-3 и ФТ-4"}]`,
+    `${edit('| ФТ-2 |', '| ФТ-2 |')}\n@@@ ОТЧЁТ\n[]`,
+  ])
+  await assert.rejects(reviseDeep({ model: dshModel(llm, { provider: 'x', model: 'y' }), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([REMOVE_FT3]), onProgress: async () => {} }), /удалены ФТ-4 — замечание о них не говорит/)
+  assert.match(llm.calls[1], /удалены ФТ-4 — замечание о них не говорит: верни их строки/)
+  assert.ok((await readFile(join(fast.dir, 'golden.md'), 'utf8')).includes(FT3), 'документ не тронут')
+})
+
+test('ложного «без правок ✓» нет: агент отчитался «внесено», а фрагмент не лёг — «не внесено» с причиной', { skip: !existsSync(GOLDEN) }, async () => {
+  const fast = await request()
+  const llm = fakeLlm([`${edit('| ФТ-3 | нет такой строки |', '')}\n@@@ ОТЧЁТ\n[{"n":1,"status":"applied","note":"ФТ-3 удалён"}]`])
+  const done = await reviseDeep({ model: dshModel(llm, { provider: 'x', model: 'y' }), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([REMOVE_FT3]), onProgress: async () => {} })
+  assert.equal(done.stage, 'ready')
+  assert.equal(done.edits, 0)
+  assert.equal(done.results[0].status, 'skipped')
+  assert.match(done.results[0].note, /^ФТ-3 остался в документе — правка не внесена \(не найден/)
+})
+
+test('очередь: то же замечание не ставится второй раз; дважды не вышедшее на этой версии — отказ с причиной', async () => {
+  const { planQueue } = await import('../lib-test/bft-revise.js')
+  const remark = { section: 'Функциональные требования* · ФТ-5', text: 'убери ФТ-5' }
+  const same = { ...remark, text: '  Убери  ФТ-5 ' }
+  const [a] = queueRemarks([remark])
+  const first = planQueue([], [a, ...queueRemarks([same])])
+  assert.equal(first.add.length, 1, 'дубль в одном запросе схлопнут')
+  assert.deepEqual(first.ids, [a.id, a.id])
+  const again = planQueue([{ ...a, stage: 'writing' }], queueRemarks([same]))
+  assert.deepEqual([again.add.length, again.ids], [0, [a.id]], 'в работе — его id, новой задачи нет')
+  const fail = (at) => ({ ...newRevision([remark]), stage: 'failed', error: 'правки не прошли проверку шаблона:\n142: ERROR TR001 x', finishedAt: at })
+  const list = [fail('2026-12-04T10:00:00Z'), fail('2026-12-04T10:01:00Z')]
+  const refused = planQueue(list, queueRemarks([remark]), '2026-12-04T09:00:00Z')
+  assert.equal(refused.add.length, 0)
+  assert.match(refused.refused[0], /уже 2 раза не прошло на этой версии документа: правки не прошли проверку шаблона:; 142: ERROR TR001 x/)
+  assert.equal(planQueue(list, queueRemarks([remark]), '2026-12-04T11:00:00Z').add.length, 1, 'после выкладки — можно снова')
+  const changed = { ...newRevision([{ section: 'Риски', text: 'x' }]), stage: 'ready', edits: 1, finishedAt: '2026-12-04T10:05:00Z' }
+  assert.equal(planQueue([...list, changed], queueRemarks([remark])).add.length, 1, 'документ изменился — можно снова')
+  assert.equal(planQueue(list, queueRemarks([{ section: 'Риски', text: 'другое' }]), '').add.length, 1)
+})
+
+test('колонка: не вышедшее замечание само не уходит снова (ни из этой вкладки, ни из соседней)', () => {
+  const page = withAgent('<html><body></body></html>', { sessionId: 's', store: 'k', reviseUrl: 'r', statusUrl: 's', undoUrl: 'u', sectionUrl: 'x', reviewUrl: 'v', settingsUrl: '', deepAt: null })
+  assert.match(page, /FAIL_KEY = CFG\.store \+ "-agent-failed"/)
+  assert.match(page, /function pending\(\)\{[^\n]*failed\.indexOf\(c\.ts\) < 0/, 'автоотправка не берёт не вышедшие')
+  assert.match(page, /if\(again\.length\) markFailed\(again\)/)
+  assert.ok(!/sentSet\(\)\.filter\(function\(ts\)\{ return !retry/.test(page), 'неудача больше не снимает отметку «отправлено»')
+  assert.match(page, /list = list \|\| pending\(\)\.concat\(retryable\(\)\)/, 'кнопка — с не вышедшими')
 })

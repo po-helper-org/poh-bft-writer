@@ -14,7 +14,7 @@
  *    `jiraProjects` (проекты для настроек), `jiraWhoAmI` (проверка связи);
  *  - состояние заведения у заявки — `jira-ship.json` в папке заявки.
  *
- * Адрес и токен подключения к JIRA MCP — «Настройки → Ключи и доступы» (JIRA_MCP_URL,
+ * Адрес и токен подключения к JIRA MCP — «Настройки → Интеграции» (JIRA_MCP_URL,
  * JIRA_MCP_TOKEN): токен есть только у исполнителя публикации, порталу — признак «задан».
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -499,16 +499,16 @@ async function walkIssue(
     path.push(status)
     if (until.some((u) => same(u, status))) return { vars: {}, detail: path.join(' → ') + (note ? ` · ${note}` : '') }
     seen.set(status, (seen.get(status) ?? 0) + 1)
-    if ((seen.get(status) ?? 0) > 2) throw reject(`переходы ходят по кругу: ${path.join(' → ')}. Поправьте closePrefer / closeAvoid в «Настройки → JIRA».`)
+    if ((seen.get(status) ?? 0) > 2) throw reject(`переходы ходят по кругу: ${path.join(' → ')}. Поправьте closePrefer / closeAvoid в «Настройки → Интеграции → Публикация в JIRA».`)
     const list = listOf(parseAnswer(await run('jira_get_transitions', { issue_key: walk.issue }))) ?? []
     const available = list.map((t) => ({ id: scalar(at(t, 'id')) ?? '', name: scalar(at(t, 'name')) ?? '' })).filter((t) => t.id && t.name)
     const t = chooseTransition(available, prefer, avoid)
-    if (!t) throw reject(`на статусе «${status}» нет подходящего перехода (есть: ${available.map((x) => x.name).join(', ') || 'ничего'}). Путь: ${path.join(' → ')}. Добавьте нужный в closePrefer («Настройки → JIRA»).`)
+    if (!t) throw reject(`на статусе «${status}» нет подходящего перехода (есть: ${available.map((x) => x.name).join(', ') || 'ничего'}). Путь: ${path.join(' → ')}. Добавьте нужный в closePrefer («Настройки → Интеграции → Публикация в JIRA»).`)
     try {
       await run('jira_transition_issue', { issue_key: walk.issue, transition_id: t.id })
     } catch (e) {
       const message = (e as Error).message
-      if (/checklist/i.test(message) && !checklistField) throw reject(`${message}. Переход требует отмеченного чек-листа: задайте поле чек-листа (checklistField, например customfield_…) в «Настройки → JIRA» — портал отметит пункты перед закрытием.`)
+      if (/checklist/i.test(message) && !checklistField) throw reject(`${message}. Переход требует отмеченного чек-листа: задайте поле чек-листа (checklistField, например customfield_…) в «Настройки → Интеграции → Публикация в JIRA» — портал отметит пункты перед закрытием.`)
       throw e
     }
     status = await statusOf()
@@ -519,7 +519,7 @@ async function walkIssue(
 export function jiraActivities(deps: JiraActivityDeps) {
   const client = (): JiraCall => {
     const call = deps.call()
-    if (!call) throw deps.reject('Подключение к JIRA MCP не настроено: «Настройки → Ключи и доступы» — JIRA_MCP_URL и JIRA_MCP_TOKEN.')
+    if (!call) throw deps.reject('Подключение к JIRA MCP не настроено: «Настройки → Интеграции → Публикация в JIRA» — JIRA_MCP_URL и JIRA_MCP_TOKEN.')
     return call
   }
   const run = async (tool: JiraTool, args: Record<string, unknown>): Promise<string> => {

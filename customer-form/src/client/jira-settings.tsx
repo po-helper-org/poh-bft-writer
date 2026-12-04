@@ -1,13 +1,15 @@
 /**
- * «Настройки → JIRA» (ADR-0031): всё, что нужно «Отгрузить в прод → JIRA», — здесь, не в коде.
- *  - подключение к JIRA MCP — статус (адрес и токен задаются в «Ключи и доступы»);
+ * «Настройки → Интеграции → Публикация в JIRA» (ADR-0031): всё, что нужно «Отгрузить в прод →
+ * JIRA», — здесь, не в коде.
+ *  - подключение к JIRA MCP — статус и токен (`token`); адрес MCP — под «Дополнительно» (`advanced`);
  *  - проекты команды — куда можно заводить эпик (можно подтянуть из JIRA);
- *  - переменные — типы задач, название истории, переход «закрыть», адрес JIRA для ссылок;
+ *  - переменные — типы задач, название истории, переход «закрыть», адрес JIRA для ссылок
+ *    (jiraBrowse — им же строятся ссылки «Информации»);
  *  - инструкция — что и в какой последовательности делается, словами;
- *  - шаблон шагов — вызовы инструментов JIRA MCP с подстановками {{…}}, которые по порядку
- *    выполняет Temporal.
+ *  - шаблон шагов — под «Дополнительно»: вызовы инструментов JIRA MCP с подстановками {{…}},
+ *    которые по порядку выполняет Temporal.
  */
-import { useEffect, useState, type CSSProperties, type ReactElement } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react'
 import { portalHref } from './url.js'
 
 const SETTINGS_ROUTE = '/api/customer-form.jiraSettings'
@@ -36,7 +38,7 @@ const VAR_LABELS: Record<string, string> = {
   storyType: 'Тип задачи истории',
   storyTitle: 'Название истории',
   epicTitle: 'Название эпика ({{requestTitle}} — название заявки)',
-  jiraBrowse: 'Адрес JIRA для ссылок (https://jira.example.ru)',
+  jiraBrowse: 'Адрес JIRA для ссылок: эпик, «Ссылка на JIRA» в «Информации» (https://jira.example.ru)',
   epicLinkField: 'Поле «Ссылка на эпик» у истории (epicKey — найти само; Jira Server — customfield_…)',
   closePrefer: 'Закрытие истории: переходы по предпочтению, через запятую (как в JIRA)',
   closeAvoid: 'Каких переходов избегать (часть названия, через запятую)',
@@ -47,7 +49,8 @@ const VAR_LABELS: Record<string, string> = {
 const line = 'color-mix(in srgb, currentColor 14%, transparent)'
 const s: Record<string, CSSProperties> = {
   wrap: { display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 760 },
-  title: { fontSize: 18, fontWeight: 600, margin: 0 },
+  title: { fontSize: 15, fontWeight: 600, margin: 0 },
+  summary: { fontSize: 13, fontWeight: 600, cursor: 'pointer', margin: '8px 0 0' },
   h3: { fontSize: 14, fontWeight: 600, margin: '8px 0 0' },
   lead: { opacity: 0.7, margin: '4px 0 0', fontSize: 13, lineHeight: 1.5 },
   item: { display: 'flex', alignItems: 'center', gap: 10, padding: '6px 0', borderTop: `1px solid ${line}` },
@@ -72,7 +75,7 @@ async function api<T>(route: string, init?: RequestInit): Promise<T> {
   return j
 }
 
-export function JiraSettingsView(): ReactElement {
+export function JiraSettingsView(props: { token?: ReactNode; advanced?: ReactNode }): ReactElement {
   const [view, setView] = useState<View | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
   const [vars, setVars] = useState<Record<string, string>>({})
@@ -133,7 +136,7 @@ export function JiraSettingsView(): ReactElement {
   return (
     <div style={s.wrap} data-jira-settings>
       <div>
-        <h2 style={s.title}>JIRA</h2>
+        <h3 style={s.title}>Публикация в JIRA</h3>
         <p style={s.lead}>«Отгрузить в прод → JIRA» на странице БФТ: эпик в проекте команды, связь эпика с документом в Confluence,
           история «Проработка БФТ-требований» в эпике и её закрытие. Шаги выполняет Temporal по шаблону ниже, без модели.
           Всё про конкретную JIRA — здесь: перенос коробки на другую систему — правка этих настроек.</p>
@@ -142,9 +145,10 @@ export function JiraSettingsView(): ReactElement {
       <div>
         <h3 style={s.h3}>Подключение к JIRA MCP</h3>
         {view.connected
-          ? <p style={s.ok} data-jira-connected>Токен подключения задан. Проверить связь — «Ключи и доступы → JIRA → Проверить».</p>
-          : <p style={s.warn} data-jira-connected="no">Не настроено: задайте «Токен JIRA MCP» (и при необходимости адрес) в разделе «Ключи и доступы».
-              Шлюз записи на этом сервере ставит harness/deploy/install-sources-gateway.sh --jira-write. Пока подключения нет, заводить в JIRA нельзя.</p>}
+          ? <p style={s.ok} data-jira-connected>Токен подключения задан. Проверить связь — кнопка «Проверить связь» ниже.</p>
+          : <p style={s.warn} data-jira-connected="no">Не настроено: задайте «Токен JIRA MCP» ниже (адрес — в «Дополнительно», пусто — шлюз записи на этом сервере).
+              Шлюз записи ставит harness/deploy/install-sources-gateway.sh --jira-write. Пока подключения нет, заводить в JIRA нельзя.</p>}
+        {props.token}
       </div>
 
       <div>
@@ -204,7 +208,9 @@ export function JiraSettingsView(): ReactElement {
         <textarea style={{ ...s.area, minHeight: 110, font: 'inherit', fontSize: 13 }} value={instruction} onChange={(e) => { setInstruction(e.target.value); dirty() }} data-jira-instruction />
       </div>
 
-      <div>
+      <details data-jira-advanced>
+        <summary style={s.summary}>Дополнительно: адрес MCP и шаблон шагов</summary>
+        {props.advanced}
         <h3 style={s.h3}>Шаблон шагов (JIRA MCP)</h3>
         <p style={s.lead}>Каждый шаг — вызов инструмента: tool, args (с подстановками), save — что запомнить из ответа (путь в JSON),
           pick — выбрать элемент списка (например, переход по имени). Разрешены только инструменты заведения эпика.</p>
@@ -212,7 +218,7 @@ export function JiraSettingsView(): ReactElement {
         <div style={{ ...s.row, marginTop: 6 }}>
           <button type="button" style={s.ghost} onClick={() => { setStepsText(pretty(view.defaults.steps)); setInstruction(view.defaults.instruction); dirty() }}>Вернуть шаблон по умолчанию</button>
         </div>
-      </div>
+      </details>
 
       <div style={s.row}>
         <button type="button" style={s.button} disabled={busy} onClick={() => void save()} data-jira-save>Сохранить</button>

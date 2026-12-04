@@ -20,7 +20,7 @@ export function epicKeyOf(state: Pick<JiraShipState, 'epicKey' | 'links'>, progr
   return key && KEY.test(key) ? key : undefined
 }
 
-/** Ссылка на эпик: адрес из хода (jiraBrowse в настройках JIRA), иначе JIRA_BASE_URL; нет обоих — пустой. */
+/** Ссылка на эпик: адрес из хода (jiraBrowse в настройках JIRA), иначе jiraBrowse из настроек JIRA; нет обоих — пустой. */
 export function epicLink(key: string, links: JiraShipState['links'], base: string | undefined, at: string, by?: string): JiraLink {
   const known = links?.find((l) => l.key === key && /^https?:\/\//.test(l.url))?.url
   const url = known ?? (base ? `${base.replace(/\/+$/, '')}/browse/${key}` : '')
