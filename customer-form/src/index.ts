@@ -31,6 +31,7 @@ import { FAST_ROOT, fastFiles, fastPagePath, fastProgress, fastSlug, fastState, 
 import { customerDeepPage, customerFastPage, deepFailedPage, waitingPage } from './fast-page.js'
 import { requestsError, requestsList, requestsShell } from './requests-page.js'
 import { failStaleDeep, requestDeep } from './deep-watch.js'
+import { exhaustedMessage, screenRemarks } from './revise-guard.js'
 import { buildDeep, type DeepJudgeInput, fixQueries, goldenCanon, saveDeepState, searchQueries, deepFiles, readDeepState, readIntake, reconSubject, sourcesForModel, triageFindings, type DeepRoute, type DeepState, type LlmLike, type ReconSubject, type SourcesStatus, type TriageItem, type TriageVerdict } from './bft-deep.js'
 import { EXPORT_TYPES, exportDocument, type ExportFormat } from './export.js'
 import { buildFastFromPrimary, type PrimaryDoc } from './primary.js'
@@ -1830,10 +1831,16 @@ export function apply(ctx: HarnessContext): void {
         const remarks = normalizeRemarks(body.remarks)
         if (typeof remarks === 'string') return Response.json({ error: remarks }, { status: 400 })
         const author = typeof body.author === 'string' ? body.author.trim() : ''
-        const tasks = queueRemarks(remarks, author || undefined)
-        await withRevisions(got.slug, async (list) => ({ list: [...list, ...tasks], value: undefined }))
-        drainQueue(got.ticket, got.slug, sessionId)
-        return Response.json({ ok: true, ids: tasks.map((t) => t.id) })
+        // То же замечание (ref) второй раз не заводим: в работе или внесено — его id; не вышло 3 раза — отказ (revise-guard.ts).
+        const screen = await withRevisions(got.slug, async (list) => {
+          const s = screenRemarks(list, remarks, reviseRunning.has(got.slug))
+          const tasks = queueRemarks(s.fresh, author || undefined)
+          return { ...(tasks.length ? { list: [...list, ...tasks] } : {}), value: { ...s, ids: tasks.map((t) => t.id) } }
+        })
+        if (screen.exhausted.length) console.error(`[customer-form] ИИ-агент правок ${got.slug}: замечание не принято повторно — ${screen.exhausted.length} шт., не вышло ${screen.exhausted[0]!.failures} раза`)
+        if (!screen.ids.length && !screen.known.length) return Response.json({ error: exhaustedMessage(screen.exhausted) }, { status: 409 })
+        if (screen.ids.length) drainQueue(got.ticket, got.slug, sessionId)
+        return Response.json({ ok: true, ids: [...screen.ids, ...screen.known], ...(screen.exhausted.length ? { refused: exhaustedMessage(screen.exhausted) } : {}) })
       },
     }), 'customer-form: /api/customer-form.bftRevise')
 

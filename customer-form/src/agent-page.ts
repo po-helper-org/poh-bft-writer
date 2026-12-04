@@ -146,13 +146,15 @@ function script(cfg: AgentLayer): string {
   return `<script id="bft-agent">
 (function(){
   var CFG = ${json};
-  var SENT_KEY = CFG.store + "-agent-sent", WHO_KEY = "bft-agent-author", OPEN_KEY = "bft-agent-open";
+  var SENT_KEY = CFG.store + "-agent-sent", TRIED_KEY = CFG.store + "-agent-tried", WHO_KEY = "bft-agent-author", OPEN_KEY = "bft-agent-open";
   function $(id){ return document.getElementById(id); }
   function esc(s){ return String(s == null ? "" : s).replace(/[&<>"]/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); }
   function get(k, d){ try{ var v = localStorage.getItem(k); return v == null ? d : v; }catch(e){ return d; } }
   function put(k, v){ try{ localStorage.setItem(k, v); }catch(e){} }
   function comments(){ try{ return JSON.parse(get(CFG.store, "[]")) || []; }catch(e){ return []; } }
   function sentSet(){ try{ return JSON.parse(get(SENT_KEY, "[]")) || []; }catch(e){ return []; } }
+  // Замечания, которые уже хоть раз уходили агенту (общие для всех вкладок): сами второй раз не уходят.
+  function triedSet(){ try{ return JSON.parse(get(TRIED_KEY, "[]")) || []; }catch(e){ return []; } }
   function pending(){ var sent = sentSet(); return comments().filter(function(c){ return !c.closedAt && sent.indexOf(c.ts) < 0; }); }
   function when(iso){ try{ return new Date(iso).toLocaleString("ru-RU", { day:"numeric", month:"short", hour:"2-digit", minute:"2-digit" }); }catch(e){ return ""; } }
 
@@ -193,7 +195,7 @@ function script(cfg: AgentLayer): string {
     message(""); btn.classList.remove("fail");
     fetch(CFG.reviseUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: CFG.sessionId, remarks: remarks, author: who() }) })
       .then(function(r){ return r.json().then(function(v){ if(!r.ok) throw new Error(v.error || ("HTTP " + r.status)); return v; }); })
-      .then(function(){ onSent && onSent(); btn.classList.add("busy"); poll(true); })
+      .then(function(v){ onSent && onSent(); btn.classList.add("busy"); if(v && v.refused){ btn.classList.add("fail"); message(v.refused); } poll(true); })
       .catch(function(e){ onFail && onFail(); btn.classList.add("fail"); message("Не отправилось: " + e.message); });
   }
   // Замечания со страницы — агенту. Отмечаем отправленными до ответа (опрос не
@@ -203,18 +205,22 @@ function script(cfg: AgentLayer): string {
     if(!list.length) return;
     var ts = list.map(function(c){ return c.ts; });
     put(SENT_KEY, JSON.stringify(sentSet().concat(ts).slice(-500)));
+    put(TRIED_KEY, JSON.stringify(triedSet().concat(ts).slice(-500)));
     send(list.map(function(c){ return { section: c.section, quote: c.quote || "", text: c.text, ref: String(c.ts) }; }), null, function(){
       // Не ушли — не повторять по кругу: дальше только кнопкой «Отправить ИИ-агенту» в колонке.
       if(baseline) baseline = baseline.concat(ts);
       put(SENT_KEY, JSON.stringify(sentSet().filter(function(t){ return ts.indexOf(t) < 0; })));
     });
   }
-  // Новое замечание (выделение, точка у [УТОЧНИТЬ]) уходит агенту сразу.
-  // Те, что лежали до открытия страницы, — кнопкой «Отправить ИИ-агенту» в разделе «Комментарии» колонки.
+  // Новое замечание (выделение, точка у [УТОЧНИТЬ]) уходит агенту сразу — один раз.
+  // Те, что лежали до открытия страницы, и те, что агенту уже уходили (не вышло — вернулись
+  // в «к отправке»), — только кнопкой «Отправить ИИ-агенту» в разделе «Комментарии» колонки:
+  // иначе другая вкладка или перезагруженная страница отправляла неудавшееся по кругу.
   var baseline = null;
   function autoSend(){
     if(baseline === null) return;
-    var fresh = pending().filter(function(c){ return baseline.indexOf(c.ts) < 0; });
+    var tried = triedSet();
+    var fresh = pending().filter(function(c){ return baseline.indexOf(c.ts) < 0 && tried.indexOf(c.ts) < 0; });
     if(fresh.length) sendComments(fresh);
   }
   window.addEventListener("storage", function(e){ if(e.key === CFG.store) autoSend(); });
