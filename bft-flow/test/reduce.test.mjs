@@ -251,3 +251,13 @@ test('передачу отменяет возврат карточки; отм�
   assert.equal(reduce(back, ev('deepReady')).stage, 'agreement')
   assert.equal(reduce(s, ev('cancelled')).stage, 'cancelled')
 })
+
+test('истории до правила «В работу ждёт БФТ» читаются по-старому (handoffWaitsDeep: false) — повтор не расходится', () => {
+  const old = { handoffWaitsDeep: false }
+  const s = reduce(run(ev('briefBuilt')), ev('handedOff'), old)
+  assert.equal(s.stage, 'handed_off')
+  assert.equal(s.handoff, undefined)
+  const seen = { eventId: 'o1', at: '2026-11-24T10:00:00.000Z', actor: { kind: 'po' }, kind: 'trackerObserved', data: { to: 'В работу: Q1' } }
+  assert.equal(reduce(run(ev('briefApproved')), seen, old).stage, 'handed_off')
+  assert.equal(reduce(run(ev('briefApproved')), seen).stage, 'deep', 'без опций — новое правило')
+})
