@@ -2,7 +2,7 @@
  * Состояние цикла из событий — чистая функция без Temporal (тестируется отдельно,
  * workflow только применяет её). Правила стадий — спека, раздел «Стадии».
  */
-import { COLUMN_CANCELLED, COLUMN_ESTIMATE, COLUMN_NEEDS_PO, COLUMN_TO_WORK_PREFIX, TERMINAL_STAGES, type BftEvent, type InboxEntry, type InboxRebuild, type LifecycleInput, type LifecycleState, type LifecycleStatus, type RebuildPending, type Stage, type Wait } from './events.js'
+import { COLUMN_CANCELLED, COLUMN_ESTIMATE, COLUMNS_BEFORE_ESTIMATE, COLUMN_NEEDS_PO, COLUMN_TO_WORK_PREFIX, TERMINAL_STAGES, type BftEvent, type InboxEntry, type InboxRebuild, type LifecycleInput, type LifecycleState, type LifecycleStatus, type RebuildPending, type Stage, type Wait } from './events.js'
 
 export const TIMELINE_MAX = 200
 export const SEEN_MAX = 500
@@ -34,7 +34,10 @@ const SUMMARY: Partial<Record<BftEvent['kind'], string>> = {
   validated: 'БФТ согласован',
   handedOff: 'БФТ передан в исполнение',
   cancelled: 'Заявка отменена',
+  published: 'БФТ опубликован',
 }
+
+const PUBLISHED: Record<string, string> = { confluence: 'Опубликовано в Confluence', jira: 'Отгружено в JIRA' }
 
 export function initialState(input: LifecycleInput): LifecycleState {
   return {
@@ -60,9 +63,25 @@ export interface ReduceOptions {
    * иначе повтор истории расходится с записанным завершением (nondeterminism).
    */
   handoffWaitsDeep: boolean
+  /**
+   * Публикация в Confluence / JIRA переводит заявку из колонок до «Оценки» в «Оценку».
+   * false — событие только в хронику: так читаются истории, где `published` применил
+   * воркер без этого правила (workflow решает по патчу в месте события).
+   */
+  publishToEstimate?: boolean
 }
 
-const DEFAULTS: ReduceOptions = { handoffWaitsDeep: true }
+const DEFAULTS: ReduceOptions = { handoffWaitsDeep: true, publishToEstimate: true }
+
+/**
+ * Публикация двигает заявку в «Оценку»: колонка известна — она до «Оценки»; неизвестна
+ * (цикл не видел трекер) — стадия ещё не «Оценка». Решение о переносе всё равно сверяет
+ * портал с трекером (moveTicket, allowedFrom).
+ */
+export function publishMoves(state: Pick<LifecycleState, 'column' | 'stage'>): boolean {
+  if (state.column !== undefined) return COLUMNS_BEFORE_ESTIMATE.includes(state.column)
+  return state.stage !== 'validated' && !isTerminal(state.stage)
+}
 
 /** Полный БФТ готов и не пересобирается: передача «В работу» закрывает цикл. */
 const deepSettled = (state: Pick<LifecycleState, 'stage' | 'round'>): boolean =>
@@ -113,6 +132,8 @@ function transition(state: LifecycleState, event: BftEvent, opts: ReduceOptions)
       if (to === COLUMN_NEEDS_PO) return { stage: state.stage, waitingFor: ['po'] }
       return undefined
     }
+    case 'published':
+      return opts.publishToEstimate !== false && publishMoves(state) ? { stage: 'validated', waitingFor: ['po'] } : undefined
     case 'validated':
       return { stage: 'validated', waitingFor: ['po'] }
     case 'handedOff':
@@ -201,6 +222,13 @@ export function nextInbox(inbox: readonly InboxEntry[], event: BftEvent, pending
   }
 }
 
+/** Строка хроники: публикация с переносом — «Опубликовано в Confluence → статус «Оценка»». */
+function summaryOf(event: BftEvent, publishing: boolean): string {
+  if (event.kind !== 'published') return event.summary ?? SUMMARY[event.kind] ?? event.kind
+  const base = event.summary ?? PUBLISHED[String(event.data?.target)] ?? SUMMARY.published!
+  return publishing ? `${base} → статус «${COLUMN_ESTIMATE}»` : base
+}
+
 /** Применить событие. Повтор (тот же eventId) и события после закрытия цикла — без изменений. */
 export function reduce(state: LifecycleState, event: BftEvent, options?: ReduceOptions): LifecycleState {
   // events.reduce(reduce, …) передаёт третьим аргументом индекс — это не правила.
@@ -225,17 +253,34 @@ export function reduce(state: LifecycleState, event: BftEvent, options?: ReduceO
     if (event.kind === 'deepReady' || event.kind === 'reviseApplied') artifacts.deep = artifact
     if (event.kind === 'formPublished' || event.kind === 'formEdited') artifacts.form = artifact
   }
-  const entry = { at: event.at, kind: event.kind, actor: event.actor.kind, summary: event.summary ?? SUMMARY[event.kind] ?? event.kind, stage }
+  // Публикация: перенос в «Оценку» запрошен — цикл сделает его (moveTicket) и снимет отметку.
+  const publishing = event.kind === 'published' && opts.publishToEstimate !== false && publishMoves(state)
+  const observed = event.kind === 'trackerObserved' && typeof event.data?.to === 'string' ? event.data.to : undefined
+  const column = observed !== undefined ? { column: observed, columnAt: event.at } : {}
+  // Факт публикации — только с правилом (patched): иначе повтор старой истории разойдётся.
+  // Более ранняя публикация, дошедшая позже, факт не перезаписывает.
+  const published = event.kind === 'published' && opts.publishToEstimate !== false && !(state.published && event.at < state.published.at)
+    ? { target: String(event.data?.target ?? ''), at: event.at, ...(typeof event.data?.url === 'string' && event.data.url ? { url: event.data.url } : {}), ...(publishing ? {} : { settled: true }) }
+    : state.published && observed !== undefined && !COLUMNS_BEFORE_ESTIMATE.includes(observed) ? { ...state.published, settled: true }
+      : state.published
+  // Автопроверка: опубликовано, не сверено, а карточку видно в колонке до «Оценки» — перенести.
+  const unsettled = !!published && !published.settled && observed !== undefined && COLUMNS_BEFORE_ESTIMATE.includes(observed)
+  const estimate = publishing ? { at: event.at, target: String(event.data?.target ?? '') }
+    // Карточка ушла из колонок до «Оценки» (перенёс цикл или PO) — переносить нечего.
+    : observed !== undefined && !COLUMNS_BEFORE_ESTIMATE.includes(observed) ? undefined
+      : unsettled && !state.estimate ? { at: event.at, target: published!.target } : state.estimate
+  const entry = { at: event.at, kind: event.kind, actor: event.actor.kind, summary: summaryOf(event, publishing), stage }
   const formOpen = event.kind === 'formPublished' ? { addressees: event.data?.addressees ?? [] }
     : event.kind === 'formRevoked' ? undefined : state.formOpen
   const rebuild = nextRebuild(state, event)
-  const column = event.kind === 'trackerObserved' && typeof event.data?.to === 'string' ? { column: event.data.to, columnAt: event.at } : {}
   const inbox = nextInbox(state.inbox ?? [], event, rebuild)
   return {
     ...state,
     ...column,
     ...(handoff && stage !== 'handed_off' ? { handoff } : { handoff: undefined }),
     ...(formOpen ? { formOpen } : { formOpen: undefined }),
+    ...(estimate ? { estimate } : { estimate: undefined }),
+    ...(published ? { published } : {}),
     rebuild,
     ...(inbox.length ? { inbox } : {}),
     stage,
@@ -251,6 +296,6 @@ export function reduce(state: LifecycleState, event: BftEvent, options?: ReduceO
 }
 
 export function statusOf(state: LifecycleState): LifecycleStatus {
-  const { taskId, slug, title, stage, waitingFor, round, questions, artifacts, rebuild, build, column, handoff, events, createdAt, updatedAt } = state
-  return { taskId, slug, title, stage, waitingFor, round, ...(questions ? { questions } : {}), artifacts, ...(rebuild ? { rebuild } : {}), ...(build ? { build } : {}), ...(column ? { column } : {}), ...(handoff ? { handoff } : {}), events, createdAt, updatedAt }
+  const { taskId, slug, title, stage, waitingFor, round, questions, artifacts, rebuild, build, column, handoff, estimate, published, events, createdAt, updatedAt } = state
+  return { taskId, slug, title, stage, waitingFor, round, ...(questions ? { questions } : {}), artifacts, ...(rebuild ? { rebuild } : {}), ...(build ? { build } : {}), ...(column ? { column } : {}), ...(handoff ? { handoff } : {}), ...(estimate ? { estimate } : {}), ...(published ? { published } : {}), events, createdAt, updatedAt }
 }

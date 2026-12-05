@@ -1,7 +1,7 @@
 // Теневой режим жизненного цикла (ADR-0022, шаг 1): события заявки из её файлов.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { historyEvents, trackerObservedEvent } from '../lib-test/lifecycle-history.js'
+import { historyEvents, publishedEventId, trackerObservedEvent } from '../lib-test/lifecycle-history.js'
 
 const base = { taskId: 7, title: 'Поток заказов', created: '2026-11-19T09:00:00Z', now: '2026-11-24T12:00:00Z' }
 
@@ -80,4 +80,19 @@ test('шаг 4: колонку трекера — циклу, только ес�
   const moved = trackerObservedEvent('Ожидает PO', '2026-11-24T12:01:00Z', 'Проработка БФТ')
   assert.equal(moved.eventId, 'tracker:seen:Ожидает PO:2026-11-24T12:01:00Z')
   assert.equal(moved.actor.kind, 'po')
+})
+
+test('публикации из файлов заявки → события published (автопроверка цикла); eventId — тот же, что шлёт итог отправки', () => {
+  const events = historyEvents({
+    ...base,
+    confluence: { publishedAt: '2026-11-28T10:00:00+03:00', url: 'https://wiki.example/pages/1' },
+    ship: { shippedAt: '2026-11-30T12:00:00.000Z', url: 'https://jira.example/browse/ABC-1', project: 'ABC' },
+  })
+  const published = events.filter((e) => e.kind === 'published')
+  assert.deepEqual(published.map((e) => e.eventId), ['published:confluence:2026-11-28T07:00:00.000Z', 'published:jira:2026-11-30T12:00:00.000Z'])
+  assert.deepEqual(published.map((e) => e.data.target), ['confluence', 'jira'])
+  assert.equal(published[0].data.url, 'https://wiki.example/pages/1')
+  assert.equal(published[1].data.project, 'ABC')
+  assert.equal(publishedEventId('confluence', '2026-11-28T10:00:00+03:00'), published[0].eventId)
+  assert.equal(historyEvents(base).some((e) => e.kind === 'published'), false, 'не публиковали — событий нет')
 })

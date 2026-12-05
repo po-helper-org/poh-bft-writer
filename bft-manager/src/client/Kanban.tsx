@@ -4,7 +4,7 @@
  * меню «⋯»; клик — детальная страница задачи.
  */
 import { useState, type DragEvent, type ReactElement } from 'react'
-import { BFT_STATUSES, laneCollapsed, lanesOf, REQUEST_STATUSES, roleSpec, slaTone, type Board, type BoardKind, type Card, type PortalItem } from '../model.js'
+import { BFT_STATUSES, bftChipOf, laneCollapsed, lanesOf, REQUEST_STATUSES, roleSpec, slaTone, type Board, type BoardKind, type Card, type PortalItem } from '../model.js'
 import { IconChat, IconDoc } from './icons.js'
 import { Avatar, CardMenu, SlaBadge, statusTone } from './parts.js'
 
@@ -138,7 +138,7 @@ function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDra
   onMove(status: string): void
 }): ReactElement {
   const title = card.title.replace(/^Проработка БФТ:\s*/, '')
-  const bft = kind === 'requests' ? card.links[0] : undefined
+  const chip = bftChipOf(kind === 'requests' ? card.links[0] : undefined, portal?.docs)
   return (
     <article
       className={`bm-card${dragging ? ' bm-card--dragging' : ''}`}
@@ -184,9 +184,10 @@ function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDra
           : <Avatar person={null} />}
         <span className="bm-spacer" />
         {kind === 'requests'
-          ? bft
-            ? <span className="bm-chip bm-chip--bft" title={`БФТ #${bft.id}: ${bft.title}${bft.status ? ` — ${bft.status}` : ''}`}><IconDoc size={12} />БФТ{bft.status ? ` · ${bft.status}` : ''}</span>
-            : <span className="bm-chip bm-chip--none" title="БФТ ещё не заведён">без БФТ</span>
+          ? chip.kind === 'none'
+            ? <span className="bm-chip bm-chip--none" title={chip.title}>{chip.text}</span>
+            // Задача проработки или (без неё) сам документ — «без БФТ» при готовом БФТ не пишем.
+            : <span className="bm-chip bm-chip--bft" data-bft-chip={chip.kind} title={chip.title}><IconDoc size={12} />{chip.text}</span>
           : (
             <>
               {card.links.length ? <span className="bm-chip" title={card.links.map((l) => `#${l.id} ${l.title}`).join('\n')}>Запросов: {card.links.length}</span> : null}

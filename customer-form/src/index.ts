@@ -52,14 +52,14 @@ import { PublishFlow, registerConfluencePublish } from './confluence-publish-rou
 import { withConfluence } from './confluence-publish-page.js'
 import { PinnedStore, registerConfluencePinned } from './confluence-pinned.js'
 import { FunnelStore, InitiativeFunnel, registerInitiatives, SourcesStore } from './initiatives.js'
-import { JiraSettingsStore, updateShipState } from './jira-ship.js'
+import { JiraSettingsStore, readShipState, updateShipState } from './jira-ship.js'
 import { registerJiraShip, type JiraShipRequest } from './jira-ship-routes.js'
 import { infoJiraLink, linkShippedEpic } from './info-publish.js'
 import { applyKeys, KeyStore } from './keys.js'
 import { checkGoogleKey, registerKeys } from './keys-routes.js'
 import { registeredEvent, sharedLifecycle } from './lifecycle.js'
 import { AUTO_COLUMNS, startPortalWorker, type MoveTicketRequest, type MoveTicketResult, type DeepBuildRequest, type DeepBuildResult, type RebuildRequest, type RebuildResult } from './lifecycle-worker.js'
-import { historyEvents, isoUtc, trackerObservedEvent, type RequestSnapshot } from './lifecycle-history.js'
+import { historyEvents, isoUtc, publishedEventId, trackerObservedEvent, type RequestSnapshot } from './lifecycle-history.js'
 import { lifecyclePage } from './lifecycle-page.js'
 import { inboxView } from './form-inbox.js'
 import { formInfo, type FormInfo } from './info-form.js'
@@ -76,6 +76,7 @@ import { mirrorAll, mirrorRequest } from './workspace-mirror.js'
 import { approveFastRequest, portalHooks, releaseFastAsk } from './fast-approval.js'
 import { titleSession, useSessionTitles } from './session-title.js'
 import { jiraBase, parseJiraLink, readConfluenceLink, requestBoardHash, writeJiraLink } from './request-links.js'
+import { REQUEST_DOCS_ROUTE, requestDocs, type RequestDocs } from './request-docs.js'
 
 export const name = 'customer-form'
 
@@ -305,9 +306,10 @@ export function apply(ctx: HarnessContext): void {
     const snapshotOf = async (item: { sessionId: string; taskId: number; title: string; created: string; status?: string | undefined }): Promise<RequestSnapshot> => {
       const slug = fastSlug(item.taskId)
       const files = fastFiles(FAST_ROOT, slug)
-      const [fast, deep, form, revisions, ticket] = await Promise.all([
+      const [fast, deep, form, revisions, ticket, confluence, ship] = await Promise.all([
         fastState(files), readDeepState(deepFiles(files, slug)), formOfRequest(files.dir).catch(() => undefined),
         readRevisions(files).catch(() => []), backlog.find(item.sessionId).catch(() => undefined),
+        readConfluenceLink(files.dir).catch(() => null), readShipState(files.dir).catch(() => null),
       ])
       const builtAt = fast ? await stat(files.md).then((st) => st.mtime.toISOString(), () => undefined) : undefined
       const demo = sharedDemos().get(item.sessionId)
@@ -326,6 +328,8 @@ export function apply(ctx: HarnessContext): void {
         } } : {}),
         revisions: revisions.map((r) => ({ id: r.id, kind: r.kind, at: r.at, stage: r.stage,
           ...(r.finishedAt ? { finishedAt: r.finishedAt } : {}), ...(r.edits !== undefined ? { edits: r.edits } : {}), ...(r.error ? { error: r.error } : {}) })),
+        ...(confluence?.publishedAt ? { confluence: { publishedAt: confluence.publishedAt, url: confluence.url } } : {}),
+        ...(ship?.shippedAt ? { ship: { shippedAt: ship.shippedAt, ...(ship.links?.[0]?.url ? { url: ship.links[0].url } : {}), ...(ship.project?.key ? { project: ship.project.key } : {}) } } : {}),
       }
     }
     const deliver = async (sessionIds: string[]) => {
@@ -697,6 +701,34 @@ export function apply(ctx: HarnessContext): void {
     const pretty = process.env.BFT_FORM_PUBLIC === '1' ? publicPortalUrl(`/form?id=${id}`) : undefined
     return pretty ?? portalUrl(`/api/customer-form.form?id=${encodeURIComponent(id)}`)
   }
+  /**
+   * Связанные документы заявки (request-docs.ts) — одни и те же для «Информации» чата
+   * (sessionInfo.docs) и доски «Управление БФТ» (bftList[].docs, customer-form.requestDocs).
+   * Без кэша: каждый вызов читает файлы заявки заново.
+   */
+  const requestDocsFor = async (taskId: number, sessionId: string): Promise<RequestDocs> => {
+    const slug = fastSlug(taskId)
+    const files = fastFiles(FAST_ROOT, slug)
+    const record = sharedDemos().get(sessionId)
+    const [fast, building, form, confluence, jira, ship] = await Promise.all([
+      fastState(files),
+      stillBuilding(fastProgress.get(sessionId), files),
+      formOfRequest(files.dir).catch(() => undefined),
+      readConfluenceLink(files.dir).catch(() => null),
+      infoJiraLink(files.dir, portalJiraBase()).catch(() => null),
+      readShipState(files.dir).catch(() => null),
+    ])
+    const deep = fast?.approvedAt ? await readDeepState(deepFiles(files, slug)) : undefined
+    const deepFile = deep ? await stat(deepFiles(files, slug).md).then((st) => st.size > 0, () => false) : false
+    const questions = form ? latestVersion(form)?.questions ?? [] : []
+    return requestDocs({
+      taskId, sessionId, deepFile, confluence, jira, ship, formUrl,
+      demo: record ? { title: record.demo.title, approved: !!record.approvedAt, approvedAt: record.approvedAt ?? null } : null,
+      fast: building ? { building: true } : fast ? { approvedAt: fast.approvedAt ?? null, building: false } : null,
+      deep: deep ? { stage: deep.stage, startedAt: deep.startedAt, finishedAt: deep.finishedAt ?? null } : null,
+      form: form ? { id: form.id, publishedAt: form.publishedAt ?? null, revokedAt: form.revokedAt ?? null, total: questions.length, answered: questions.filter((q) => form.answers[q.qid]?.status === 'answer').length } : null,
+    })
+  }
   /** Готовый полный БФТ заявки — то, из чего форма берёт вопросы. */
   const deepDocOf = async (slug: string) => {
     const files = fastFiles(FAST_ROOT, slug)
@@ -786,9 +818,11 @@ export function apply(ctx: HarnessContext): void {
   /** Активность цикла (шаг 4): перенос карточки между авто-колонками + строка в задачу. */
   const escapeHtml = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
   const moveTicket = async (req: MoveTicketRequest): Promise<MoveTicketResult> => {
-    const result = await backlog.moveRequest(req.taskId, req.to, AUTO_COLUMNS)
+    const { from: was, ...result } = await backlog.moveRequest(req.taskId, req.to, req.allowedFrom ?? AUTO_COLUMNS)
     if (result.moved) {
-      await backlog.comment({ taskId: req.taskId, url: '' }, `<p>Статус: «${escapeHtml(req.from)}» → «${escapeHtml(req.to)}» — ${escapeHtml(req.reason)} (жизненный цикл заявки).</p>`)
+      // Колонку, из которой ушли, цикл мог не знать (перенос по публикации) — берём из трекера.
+      const from = was || req.from
+      await backlog.comment({ taskId: req.taskId, url: '' }, `<p>Статус: «${escapeHtml(from)}» → «${escapeHtml(req.to)}» — ${escapeHtml(req.reason)} (жизненный цикл заявки).</p>`)
         .catch((e) => console.error(`[customer-form] трекер #${req.taskId}: комментарий о переносе не ушёл:`, e))
     }
     return result
@@ -801,9 +835,11 @@ export function apply(ctx: HarnessContext): void {
     const ticket = await backlog.find(req.sessionId).catch(() => undefined)
     const safe = page.url.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
     if (ticket) await backlog.comment(ticket, `<p><strong>📘 БФТ опубликован в Confluence</strong>${page.mode === 'update' ? ' (страница обновлена)' : ''}: <a href="${safe}">${safe}</a> (портал${req.by ? `, ${req.by}` : ''})</p>`)
-    const at = new Date().toISOString()
+    // Время публикации — из файла заявки: тот же eventId шлёт и сверка файлов (historyEvents).
+    const at = (await readConfluenceLink(fastFiles(FAST_ROOT, req.slug).dir).catch(() => null))?.publishedAt ?? new Date().toISOString()
     if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: at },
-      { eventId: `confluence:published:${req.run}`, at, actor: { kind: 'system' }, kind: 'note', summary: `БФТ опубликован в Confluence: ${page.url}`, data: { url: page.url, run: req.run } })
+      // `published` (не note): цикл переводит заявку в «Оценку», если она ещё до неё (bft-flow, патч publish-to-estimate).
+      { eventId: publishedEventId('confluence', at), at, actor: { kind: 'system' }, kind: 'published', summary: 'Опубликовано в Confluence', data: { target: 'confluence', url: page.url, run: req.run } })
   }
   /**
    * «Отгрузить в прод → JIRA» (ADR-0031): эпик и историю заводит исполнитель публикации (шлюз записи
@@ -822,7 +858,7 @@ export function apply(ctx: HarnessContext): void {
     const ticket = await backlog.find(req.sessionId).catch(() => undefined)
     if (ticket) await backlog.comment(ticket, `<p><strong>🚀 Отгружено в JIRA</strong>, проект ${esc(req.project.key)}: ${list || 'задачи заведены'}; история закрыта (портал${req.by ? `, ${esc(req.by)}` : ''})</p>`)
     if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: at },
-      { eventId: `jira:shipped:${req.run}`, at, actor: { kind: 'system' }, kind: 'note', summary: `Заведено в JIRA (${req.project.key}): ${result.links.map((l) => `${l.label} ${l.key}`).join(', ')}`, data: { project: req.project.key, run: req.run, links: result.links } })
+      { eventId: publishedEventId('jira', at), at, actor: { kind: 'system' }, kind: 'published', summary: `Отгружено в JIRA (${req.project.key}${result.links.length ? `: ${result.links.map((l) => `${l.label} ${l.key}`).join(', ')}` : ''})`, data: { target: 'jira', url: result.links[0]?.url ?? '', project: req.project.key, run: req.run, links: result.links } })
   }
   if (lifecycle.enabled) {
     const stopWorker = startPortalWorker({ rebuildFromAnswers, buildDeep: buildDeepActivity, moveTicket, ...{ confluenceAnnounce, jiraAnnounce } })
@@ -1374,7 +1410,8 @@ export function apply(ctx: HarnessContext): void {
           ...(deep ? { deep: { stage: deep.stage, startedAt: deep.startedAt, finishedAt: deep.finishedAt } } : {}),
           ...(form ? { form: { id: form.id, publishedAt: form.publishedAt, revokedAt: form.revokedAt, total: questions.length, answered: questions.filter((q) => form.answers[q.qid]?.status === 'answer').length } } : {}),
         }
-        return bftCard(item, state, { portal: portalUrl, form: formUrl, ticket: item.url && !isLoopbackUrl(item.url) ? item.url : undefined, lifecycle: lifecycle.enabled ? portalUrl(`/api/customer-form.lifecyclePage?session=${encodeURIComponent(item.sessionId)}`) : undefined })
+        const docs = await requestDocsFor(item.taskId, item.sessionId).catch(() => undefined)
+        return { ...bftCard(item, state, { portal: portalUrl, form: formUrl, ticket: item.url && !isLoopbackUrl(item.url) ? item.url : undefined, lifecycle: lifecycle.enabled ? portalUrl(`/api/customer-form.lifecyclePage?session=${encodeURIComponent(item.sessionId)}`) : undefined }), ...(docs ? { docs } : {}) }
       }))
     }
 
@@ -1406,6 +1443,21 @@ export function apply(ctx: HarnessContext): void {
         return Response.json({ ok: true, newUrl: portalUrl('/'), items: cards }, { headers })
       },
     }), 'customer-form: /api/customer-form.bftList')
+
+    // Связанные документы заявки (request-docs.ts): детальная страница доски «Управление БФТ»
+    // опрашивает их, пока открыта; тот же ответ — в sessionInfo.docs «Информации» чата.
+    scoped.effect(() => register({
+      path: REQUEST_DOCS_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        const headers = { 'cache-control': 'no-store' }
+        const sessionId = new URL(request.url).searchParams.get('session') ?? ''
+        const ticket = sessionId ? await backlog.find(sessionId).catch(() => undefined) : undefined
+        if (!ticket) return Response.json({ ok: false, error: 'нет такой заявки' }, { status: 404, headers })
+        return Response.json({ ok: true, docs: await requestDocsFor(ticket.taskId, sessionId) }, { headers })
+      },
+    }), `customer-form: ${REQUEST_DOCS_ROUTE}`)
 
     // Жизненный цикл заявки (ADR-0022): стадия, ожидания и хроника из workflow Temporal.
     // За входом портала, как «Все заявки»; цикла нет или Temporal недоступен — 404/503.
@@ -2079,6 +2131,8 @@ export function apply(ctx: HarnessContext): void {
           manage,
           board: ticket && manage ? { hash: requestBoardHash(ticket.taskId) } : null,
           form: ticket ? await formInfoOf(ticket.taskId, sessionId).catch((e) => { console.error('[customer-form] «Информация»: форма запросов:', e); return null }) : null,
+          // Связанные документы — та же функция, что у доски (customer-form.requestDocs).
+          docs: ticket ? await requestDocsFor(ticket.taskId, sessionId).catch((e) => { console.error('[customer-form] «Информация»: документы заявки:', e); return null }) : null,
         }
         return Response.json({ type: 'server-response', rpcId, result: { ok: true, value } })
       },
