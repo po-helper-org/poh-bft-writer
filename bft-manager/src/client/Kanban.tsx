@@ -4,9 +4,9 @@
  * меню «⋯»; клик — детальная страница задачи.
  */
 import { useState, type DragEvent, type ReactElement } from 'react'
-import { BFT_STATUSES, bftChipOf, laneCollapsed, lanesOf, REQUEST_STATUSES, roleSpec, slaTone, type Board, type BoardKind, type Card, type PortalItem } from '../model.js'
+import { BFT_STATUSES, cardView, laneCollapsed, lanesOf, REQUEST_STATUSES, type Board, type BoardKind, type Card, type PortalItem } from '../model.js'
 import { IconChat, IconDoc } from './icons.js'
-import { Avatar, CardMenu, SlaBadge, statusTone } from './parts.js'
+import { Avatar, CardMenu, statusTone } from './parts.js'
 
 const DRAG_TYPE = 'text/bft-card'
 
@@ -14,12 +14,14 @@ function storedChoice(kind: BoardKind): Record<string, boolean> {
   try { return JSON.parse(localStorage.getItem(`bft-manager.lanes.${kind}`) ?? '{}') as Record<string, boolean> } catch { return {} }
 }
 
-export function Kanban({ kind, board, match, portal, onOpen, onChat, onMove }: {
+export function Kanban({ kind, board, match, portal, onOpen, onOpenLinked, onChat, onMove }: {
   kind: BoardKind
   board: Board
   match(card: Card): boolean
   portal: ReadonlyMap<number, PortalItem>
   onOpen(card: Card): void
+  /** Клик по связи карточки: БФТ запроса — на «Доске БФТ». */
+  onOpenLinked(kind: BoardKind, id: number): void
   onChat(card: Card): void
   onMove(card: Card, status: string): void
 }): ReactElement {
@@ -106,6 +108,7 @@ export function Kanban({ kind, board, match, portal, onOpen, onChat, onMove }: {
                   }}
                   onDragEnd={() => { setDragging(null); setOver(null) }}
                   onOpen={() => onOpen(card)}
+                  onOpenLinked={onOpenLinked}
                   onChat={() => onChat(card)}
                   onMove={(status) => onMove(card, status)}
                 />
@@ -119,13 +122,7 @@ export function Kanban({ kind, board, match, portal, onOpen, onChat, onMove }: {
   )
 }
 
-/** «Анна Петрова» → «Анна П.»: в карточке хватает имени и инициала. */
-function shortName(name: string): string {
-  const [first, second] = name.split(/\s+/)
-  return second ? `${first} ${second[0]}.` : name
-}
-
-function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDragEnd, onOpen, onChat, onMove }: {
+function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDragEnd, onOpen, onOpenLinked, onChat, onMove }: {
   kind: BoardKind
   card: Card
   portal: PortalItem | undefined
@@ -134,16 +131,20 @@ function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDra
   onDragStart(e: DragEvent): void
   onDragEnd(): void
   onOpen(): void
+  onOpenLinked(kind: BoardKind, id: number): void
   onChat(): void
   onMove(status: string): void
 }): ReactElement {
   const title = card.title.replace(/^Проработка БФТ:\s*/, '')
-  const chip = bftChipOf(kind === 'requests' ? card.links[0] : undefined, portal?.docs)
+  // Что показать — решает модель (cardView): SLA — только при внимании или просрочке,
+  // роли — только назначенные, связь с БФТ — когда она есть или её уже не хватает.
+  const view = cardView(kind, card, portal)
+  const link = view.link
   return (
     <article
       className={`bm-card${dragging ? ' bm-card--dragging' : ''}`}
       data-card={card.id}
-      data-tone={slaTone(card.status, card.since)}
+      data-tone={view.sla?.tone ?? 'neutral'}
       draggable
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
@@ -152,10 +153,11 @@ function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDra
       tabIndex={0}
       role="button"
       aria-label={`#${card.id} ${title}`}
+      title={`В статусе «${card.status}» ${view.age}. Перетащите карточку, чтобы сменить статус`}
     >
       <div className="bm-card-top">
         <span className="bm-card-id">#{card.id}</span>
-        <SlaBadge card={card} />
+        {view.sla ? <span className="bm-sla" data-tone={view.sla.tone} title={view.sla.tone === 'danger' ? 'Просрочено по норме статуса' : 'Подходит к сроку статуса'}>{view.sla.label}</span> : null}
         <span className="bm-spacer" />
         <CardMenu
           statuses={statuses}
@@ -166,35 +168,30 @@ function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDra
         />
       </div>
       <div className="bm-card-title">{title}</div>
-      {portal?.stageLabel ? <div className="bm-card-stage" title="Стадия документа в портале">{portal.stageLabel}</div> : null}
-      {card.roles.po || card.roles.techlead ? (
-        <div className="bm-card-roles">
-          {(['po', 'techlead'] as const).map((key) => {
-            const person = card.roles[key]
-            const spec = roleSpec(key)
-            return person
-              ? <span key={key} className="bm-role" data-role={key} title={`${spec.label}: ${person.name}`}><i>{spec.short}</i><Avatar person={person} size={18} /></span>
-              : null
-          })}
+      {view.stage ? <div className="bm-card-stage" data-mine={view.stage.mine ? '' : undefined} title="Стадия документа в портале">{view.stage.text}</div> : null}
+      {view.roles.length || link || view.hasHtml ? (
+        <div className="bm-card-foot">
+          {view.roles.length ? (
+            <span className="bm-faces" aria-label={view.roles.map((r) => `${r.role.label}: ${r.person.name}`).join(', ')}>
+              {view.roles.map((r) => (
+                <span key={r.role.key} className="bm-face" data-role={r.role.key} title={`${r.role.label}: ${r.person.name}`}>
+                  <Avatar person={r.person} size={20} /><i>{r.role.short}</i>
+                </span>
+              ))}
+            </span>
+          ) : null}
+          <span className="bm-spacer" />
+          {link?.kind === 'bft' ? (
+            <button type="button" className="bm-chip bm-chip--bft" title="Открыть проработку на «Доске БФТ»" onClick={(e) => { e.stopPropagation(); onOpenLinked('bft', link.id) }}>
+              <IconDoc size={12} />{link.text}
+            </button>
+          ) : link?.kind === 'doc' ? (
+            // Задачи проработки нет, а документ есть — его состояние (связанные документы заявки).
+            <span className="bm-chip bm-chip--bft" data-bft-chip="doc" title={link.title}><IconDoc size={12} />{link.text}</span>
+          ) : link ? <span className={`bm-chip${link.kind === 'missing' ? ' bm-chip--missing' : ''}`} title={link.kind === 'missing' ? 'Статус дальше «Ожидает PO», а ни задачи проработки, ни документа БФТ нет' : card.links.map((l) => `#${l.id} ${l.title}`).join('\n')}>{link.text}</span> : null}
+          {view.hasHtml ? <span className="bm-chip bm-chip--bft" title="Приложен .html-шаблон БФТ"><IconDoc size={12} />.html</span> : null}
         </div>
       ) : null}
-      <div className="bm-card-foot">
-        {card.assignee
-          ? <span className="bm-owner" title={`Аналитик БФТ: ${card.assignee.name}`}><Avatar person={card.assignee} /><span>{shortName(card.assignee.name)}</span></span>
-          : <Avatar person={null} />}
-        <span className="bm-spacer" />
-        {kind === 'requests'
-          ? chip.kind === 'none'
-            ? <span className="bm-chip bm-chip--none" title={chip.title}>{chip.text}</span>
-            // Задача проработки или (без неё) сам документ — «без БФТ» при готовом БФТ не пишем.
-            : <span className="bm-chip bm-chip--bft" data-bft-chip={chip.kind} title={chip.title}><IconDoc size={12} />{chip.text}</span>
-          : (
-            <>
-              {card.links.length ? <span className="bm-chip" title={card.links.map((l) => `#${l.id} ${l.title}`).join('\n')}>Запросов: {card.links.length}</span> : null}
-              {card.hasHtml ? <span className="bm-chip bm-chip--bft" title="Приложен .html-шаблон БФТ"><IconDoc size={12} />.html</span> : null}
-            </>
-          )}
-      </div>
     </article>
   )
 }

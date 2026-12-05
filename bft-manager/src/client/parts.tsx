@@ -1,10 +1,10 @@
 /**
- * Общие мелкие части страницы «Управление БФТ»: аватар, SLA, тон статуса,
+ * Общие мелкие части страницы «Управление БФТ»: аватар, тон статуса,
  * меню смены статуса и выбор ответственного.
  */
 import { useState, type MouseEvent, type ReactElement, type ReactNode } from 'react'
 import { Button, Menu, Tag, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
-import { ageLabel, slaTone, STATUS_NEEDS_ASSIGNEE, type Card, type Person } from '../model.js'
+import { STATUS_NEEDS_ASSIGNEE, type Person } from '../model.js'
 import { IconMore, IconUser } from './icons.js'
 
 export function initials(name: string): string {
@@ -23,23 +23,6 @@ export function Avatar({ person, size = 20 }: { person: Person | null; size?: nu
   return (
     <span className="bm-avatar" style={{ width: size, height: size, fontSize: Math.round(size * 0.42), ['--bm-hue' as string]: String(hue(person.name)) }} title={person.name} aria-label={person.name}>
       {initials(person.name)}
-    </span>
-  )
-}
-
-export function PersonLabel({ person }: { person: Person | null }): ReactElement {
-  return person
-    ? <span className="bm-person" title={person.name}><Avatar person={person} /><span>{person.name}</span></span>
-    : <span className="bm-person bm-none"><Avatar person={null} /><span>Без ответственного</span></span>
-}
-
-/** Сколько висит в статусе: тон по SLA, «≥» — если точного момента нет. */
-export function SlaBadge({ card }: { card: Card }): ReactElement {
-  const tone = slaTone(card.status, card.since)
-  const age = `${card.sinceExact ? '' : '≥ '}${ageLabel(card.since)}`
-  return (
-    <span className="bm-sla" data-tone={tone} title={`В статусе «${card.status}» с ${new Date(card.since).toLocaleString('ru-RU')}${card.sinceExact ? '' : ' (не позже)'}`}>
-      {age}
     </span>
   )
 }

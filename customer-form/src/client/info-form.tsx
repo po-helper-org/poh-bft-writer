@@ -14,6 +14,7 @@ import { useState, type ReactElement } from 'react'
 import type { FormInfo } from '../info-form.js'
 import { portalHref } from './url.js'
 import { btn, errorText, Fold, muted, Pill, Progress, Row, Section, type Tone } from './info-ui.js'
+import { FORM_STATE } from './statuses.js'
 
 declare module './panels.js' {
   interface SessionInfo {
@@ -50,12 +51,7 @@ export interface FormCardActions {
   toQuestions(): void
 }
 
-const STATE: Record<FormInfo['state'], { tone: Tone; label: string }> = {
-  sent: { tone: 'ok', label: 'Отправлена' },
-  draft: { tone: 'wait', label: 'Не отправлена' },
-  revoked: { tone: 'error', label: 'Ссылка отозвана' },
-  none: { tone: 'idle', label: 'Вопросов нет' },
-}
+const STATE = FORM_STATE
 
 export function FormCardView({ form, loaded, ui, act }: { form: FormInfo | null | undefined; loaded: boolean; ui: FormCardUi; act: FormCardActions }): ReactElement {
   if (!form || form.state === 'none') {

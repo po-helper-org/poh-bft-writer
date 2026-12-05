@@ -78,7 +78,7 @@ test('одна функция — во всех местах: sessionInfo.docs, 
 test('«Информация»: противоречивого «появится при «Ожидает PO»» нет; статус БФТ и строки документов — из docs; статус опрашивается', () => {
   assert.doesNotMatch(panels, /появится при «Ожидает PO»/)
   assert.match(panels, /bftDocLabel\(docs\)/)
-  assert.match(panels, /docStatus\(docs\.deep/)
+  assert.match(panels, /const doc = docStates\(info \?\? \{\}, when\)/, 'строки документов — docStates: при docs слово и тон из них (info-status.test.mjs)')
   assert.match(panels, /setInterval\(\(\) => \{ void reload\(\) \}, STATUS_POLL_MS\)/)
   assert.match(panels, /const timer = setInterval\(tick, 3000\)/, 'sessionInfo — как прежде, раз в 3 с')
 })

@@ -210,28 +210,208 @@ export function documentOf(portal: Pick<PortalItem, 'artifacts'> | undefined): B
   return undefined
 }
 
-/** Ответ customer-form.sessionInfo: что из него берёт детальная страница. Полей может не быть (старый портал). */
+/**
+ * Сведения заявки для детальной страницы — те же, что у вкладки «Информация» чата
+ * (customer-form.sessionInfo): документы, Confluence, JIRA, форма запросов, материалы.
+ *
+ * Единственный адаптер данных портала: когда появится общий контракт «связанные документы
+ * заявки» (customer-form), меняется только этот разбор и его загрузчик в client/portalApi.ts.
+ * Полей может не быть (старый портал) — тогда null/пусто.
+ */
 export interface SessionInfoLite {
   files: { id: string; name: string; status: string; label: string }[]
   confluence: { url: string; title: string | null; publishedAt: string | null } | null
   jira: { url: string; key: string } | null
+  demo?: { title: string; approved: boolean } | null
+  bftFast?: { approvedAt: string | null; building: boolean } | null
+  bftDeep?: { stage: 'building' | 'ready' | 'failed'; finishedAt: string | null } | null
+  form?: FormLite | null
+  /** Связанные документы заявки (общий контракт customer-form/src/request-docs.ts); старый портал — нет. */
+  docs?: RequestDocs
+}
+
+/** Форма запросов (поле `form` sessionInfo, customer-form/src/info-form.ts) — что показывает доска. */
+export interface FormLite {
+  state: 'none' | 'draft' | 'sent' | 'revoked'
+  link: string | null
+  publishedAt: string | null
+  to: string[]
+  total: number
+  answered: number
+  unknown: number
+  requiredOpen: number
+  inbox: { id: string; at: string; author: string | null; addressees: string[]; saved: number; unknown: number; rebuild: { state: string; label: string } }[]
 }
 
 export function sessionInfoOf(value: unknown): SessionInfoLite {
   const v = (value ?? {}) as Record<string, unknown>
   const http = (u: unknown): u is string => typeof u === 'string' && /^https?:\/\//i.test(u)
+  const str = (u: unknown): string | null => (typeof u === 'string' && u ? u : null)
+  const obj = (u: unknown): Record<string, unknown> | undefined => (u && typeof u === 'object' ? u as Record<string, unknown> : undefined)
   const files = Array.isArray(v.files)
     ? (v.files as Record<string, unknown>[]).filter((f) => typeof f?.id === 'string' && typeof f.name === 'string').map((f) => ({
         id: f.id as string, name: f.name as string, status: String(f.status ?? ''), label: String(f.label ?? ''),
       }))
     : []
-  const c = v.confluence as Record<string, unknown> | null | undefined
-  const j = v.jira as Record<string, unknown> | null | undefined
-  return {
+  const c = obj(v.confluence)
+  const j = obj(v.jira)
+  const out: SessionInfoLite = {
     files,
-    confluence: c && http(c.url) ? { url: c.url, title: typeof c.title === 'string' ? c.title : null, publishedAt: typeof c.publishedAt === 'string' ? c.publishedAt : null } : null,
+    confluence: c && http(c.url) ? { url: c.url, title: str(c.title), publishedAt: str(c.publishedAt) } : null,
     jira: j && http(j.url) && typeof j.key === 'string' ? { url: j.url, key: j.key } : null,
   }
+  // Поля нового портала: нет поля — не знаем (undefined), null — портал сказал «нет».
+  if ('demo' in v) { const d = obj(v.demo); out.demo = d ? { title: String(d.title ?? ''), approved: d.approved === true } : null }
+  if ('bftFast' in v) { const f = obj(v.bftFast); out.bftFast = f ? { approvedAt: str(f.approvedAt), building: f.building === true } : null }
+  if ('bftDeep' in v) {
+    const d = obj(v.bftDeep)
+    const stage = d?.stage === 'building' || d?.stage === 'ready' || d?.stage === 'failed' ? d.stage : undefined
+    out.bftDeep = d && stage ? { stage, finishedAt: str(d.finishedAt) } : null
+  }
+  if ('form' in v) out.form = formLiteOf(v.form)
+  const docs = requestDocsOf(v.docs)
+  if (docs) out.docs = docs
+  return out
+}
+
+function formLiteOf(value: unknown): FormLite | null {
+  const f = (value && typeof value === 'object' ? value : null) as Record<string, unknown> | null
+  const state = f?.state
+  if (!f || (state !== 'none' && state !== 'draft' && state !== 'sent' && state !== 'revoked')) return null
+  const num = (u: unknown) => (typeof u === 'number' && Number.isFinite(u) ? u : 0)
+  const inbox = ((f.inbox as { items?: unknown } | undefined)?.items)
+  return {
+    state,
+    link: typeof f.link === 'string' && /^https?:\/\//i.test(f.link) ? f.link : null,
+    publishedAt: typeof f.publishedAt === 'string' ? f.publishedAt : null,
+    to: Array.isArray(f.to) ? f.to.filter((t): t is string => typeof t === 'string') : [],
+    total: num(f.total), answered: num(f.answered), unknown: num(f.unknown),
+    requiredOpen: Array.isArray(f.requiredOpen) ? f.requiredOpen.length : 0,
+    inbox: Array.isArray(inbox)
+      ? (inbox as Record<string, unknown>[]).filter((i) => typeof i?.id === 'string' && typeof i.at === 'string').map((i) => {
+          const r = (i.rebuild ?? {}) as Record<string, unknown>
+          return {
+            id: i.id as string, at: i.at as string, author: typeof i.author === 'string' ? i.author : null,
+            addressees: Array.isArray(i.addressees) ? i.addressees.filter((a): a is string => typeof a === 'string') : [],
+            saved: num(i.saved), unknown: num(i.unknown), rebuild: { state: String(r.state ?? 'unknown'), label: String(r.label ?? '') },
+          }
+        })
+      : [],
+  }
+}
+
+// ── Документы заявки — словами вкладки «Информация» ─────────────────────────
+// Тексты и тона — те же, что в customer-form/src/client/statuses.ts (docStates): тест
+// test/info-parity.test.mjs сверяет обе стороны на одних данных.
+
+export type DocTone = 'ok' | 'wait' | 'progress' | 'error' | 'idle'
+export interface DocState { tone: DocTone; label: string; note?: string }
+export interface DocStates { demo: DocState; fast: DocState; deep: DocState; confluence: DocState; form: DocState }
+
+/**
+ * «Статус БФТ» без задачи проработки на доске БФТ — по факту документа и публикаций
+ * (связанные документы), тем же текстом, что во «Информации» чата.
+ */
+export function bftDocLabel(docs: Pick<RequestDocs, 'bft'> | null | undefined): string {
+  if (!docs) return 'задачи проработки на доске БФТ нет'
+  return docs.bft.hasDocument ? `${docs.bft.label} (задачи на доске БФТ нет)` : `${docs.bft.label} · задачи на доске БФТ нет`
+}
+
+const FORM_STATE: Record<FormLite['state'], DocState> = {
+  sent: { tone: 'ok', label: 'Отправлена' },
+  draft: { tone: 'wait', label: 'Не отправлена' },
+  revoked: { tone: 'error', label: 'Ссылка отозвана' },
+  none: { tone: 'idle', label: 'Вопросов нет' },
+}
+const FAST_IDLE_NOTE = 'Соберётся в чате после подтверждения заявки.'
+const DEEP_IDLE_NOTE = 'Соберётся после «Да, согласен» на первичных требованиях.'
+const DEEP_FAILED_NOTE = 'Откройте документ, чтобы собрать заново.'
+
+const confluenceState = (c: SessionInfoLite['confluence'] | RequestDocs['confluence'] | undefined, when: (iso: string) => string): DocState => c
+  ? { tone: 'ok', label: 'Опубликован', note: `${c.title ? `«${c.title}»` : 'Страница БФТ'}${c.publishedAt ? ` · ${when(c.publishedAt)}` : ''}` }
+  : { tone: 'idle', label: 'Не опубликован' }
+
+/**
+ * Статусы документов заявки. Есть связанные документы (`docs`) — слово и тон оттуда (их считает
+ * портал), здесь только пометки со временем; старый портал — по полям sessionInfo.
+ * Форма — по сводке «Формы запросов» (`form`), если она есть: там же черновик.
+ */
+export function docStates(info: Partial<Pick<SessionInfoLite, 'demo' | 'bftFast' | 'bftDeep' | 'confluence' | 'form' | 'docs'>>, when: (iso: string) => string = shortWhen): DocStates {
+  const formState = (): DocState => {
+    const f = info.form ?? info.docs?.form
+    if (!f || f.state === 'none') return FORM_STATE.none
+    const link = 'link' in f ? f.link : f.url
+    return FORM_STATE[link ? 'sent' : f.state]
+  }
+  const docs = info.docs
+  if (docs) {
+    const { scenario, fast, deep } = docs
+    const deepNote = deep.stage === 'none' ? DEEP_IDLE_NOTE
+      : deep.stage === 'failed' ? DEEP_FAILED_NOTE
+        : deep.stage === 'ready' ? (deep.at ? `собран ${when(deep.at)}` : undefined)
+          : [deep.at ? `сборка с ${when(deep.at)}` : '', deep.stage === 'rebuilding' ? 'скачать можно готовую версию' : ''].filter(Boolean).join(' · ') || undefined
+    const fastNote = fast.tone === 'idle' ? FAST_IDLE_NOTE : fast.at ? when(fast.at) : undefined
+    return {
+      demo: { tone: scenario.tone, label: scenario.label, ...(scenario.title ? { note: `«${scenario.title}»` } : {}) },
+      fast: { tone: fast.tone, label: fast.label, ...(fastNote ? { note: fastNote } : {}) },
+      deep: { tone: deep.tone, label: deep.label, ...(deepNote ? { note: deepNote } : {}) },
+      confluence: confluenceState(docs.confluence, when),
+      form: formState(),
+    }
+  }
+  const { demo, bftFast: f, bftDeep: d } = info
+  return {
+    demo: demo
+      ? { tone: demo.approved ? 'ok' : 'wait', label: demo.approved ? 'Согласован' : 'На согласовании', ...(demo.title ? { note: `«${demo.title}»` } : {}) }
+      : { tone: 'idle', label: 'Не составлен' },
+    fast: f
+      ? f.building ? { tone: 'progress', label: 'Собирается' }
+        : f.approvedAt ? { tone: 'ok', label: 'Согласован', note: when(f.approvedAt) } : { tone: 'wait', label: 'На согласовании' }
+      : { tone: 'idle', label: 'Не собрана', note: FAST_IDLE_NOTE },
+    deep: d
+      ? d.stage === 'building' ? { tone: 'progress', label: 'Собирается' }
+        : d.stage === 'failed' ? { tone: 'error', label: 'Не собран', note: DEEP_FAILED_NOTE }
+          : { tone: 'ok', label: 'Готов', ...(d.finishedAt ? { note: `собран ${when(d.finishedAt)}` } : {}) }
+      : { tone: 'idle', label: 'Не собран', note: DEEP_IDLE_NOTE },
+    confluence: confluenceState(info.confluence, when),
+    form: formState(),
+  }
+}
+
+/** «4 дек., 18:00» — как в «Информации». */
+export function shortWhen(iso: string): string {
+  const t = Date.parse(iso)
+  return Number.isFinite(t) ? new Date(t).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : iso
+}
+
+/** Кого ждёт заявка: «заказчика», «PO», команды — для шапки детальной страницы. */
+const WAIT: Record<string, string> = { customer: 'заказчика', po: 'PO', model: 'модель' }
+export function waitingLabel(waitingFor: readonly string[] | undefined): string {
+  return (waitingFor ?? []).map((w) => WAIT[w] ?? w.replace(/^team:/, '')).join(', ')
+}
+
+// ── История детальной страницы ──────────────────────────────────────────────
+
+/** Событие хроники заявки (customer-form.lifecycle → timeline). */
+export interface TimelineEntry { at: string; kind?: string; actor?: string; summary?: string }
+export interface HistoryRow { at: string; text: string; sub: string; kind: 'portal' | 'role' | 'task'; now?: boolean }
+
+const ACTOR: Record<string, string> = { customer: 'Заказчик', po: 'PO', model: 'Модель', system: 'Портал', team: 'Команда', board: 'Доска' }
+
+/** История: хроника портала (нет — создание задачи и текущий статус) + отметки ролей доски, новые сверху. */
+export function historyOf(card: Pick<Card, 'created' | 'since' | 'sinceExact' | 'status' | 'roleLog'>, timeline: readonly TimelineEntry[] | undefined, when: (iso: string) => string = shortWhen): HistoryRow[] {
+  const base: HistoryRow[] = timeline?.length
+    ? timeline.map((t) => ({ at: t.at, text: t.summary || t.kind || '', sub: `${when(t.at)}${t.actor ? ` · ${ACTOR[t.actor] ?? t.actor}` : ''}`, kind: 'portal' as const }))
+    : [
+        { at: card.created, text: 'Задача заведена', sub: when(card.created), kind: 'task' },
+        { at: card.since, text: `В статусе «${card.status}»`, sub: `с ${when(card.since)}${card.sinceExact ? '' : ' (не позже)'}`, kind: 'task', now: true },
+      ]
+  const roles: HistoryRow[] = (card.roleLog ?? []).map((m) => ({ at: m.at, text: roleMarkLabel(m), sub: `${when(m.at)} · ${ACTOR.board}`, kind: 'role' }))
+  return [...base, ...roles]
+    .map((row, i) => ({ row, i }))
+    .sort((a, b) => (Date.parse(b.row.at) || 0) - (Date.parse(a.row.at) || 0) || b.i - a.i)
+    .map(({ row }) => row)
+    .slice(0, 40)
 }
 
 /** Вложение заявки в списке: откуда, подпись, ссылка или скачивание. */
@@ -309,11 +489,34 @@ export function ageLabel(iso: string, now: number = Date.now()): string {
 
 export type SlaTone = 'neutral' | 'warning' | 'danger'
 
-/** SLA в статусе: до 3 суток — норма, 3–7 — внимание, больше недели — просрочка. */
-export function slaTone(status: string, iso: string, now: number = Date.now()): SlaTone {
+/**
+ * Норма статуса в сутках: [внимание, просрочка]. Проработка документа законно идёт дольше
+ * разбора входящего — единая планка «неделя» красила почти всю доску, и красное перестало
+ * что-то значить. Статуса нет в таблице — 3 и 7 суток.
+ */
+export const SLA_DAYS: Readonly<Record<string, readonly [warn: number, overdue: number]>> = {
+  'Создан': [2, 5],
+  'Ожидает PO': [1, 3],
+  'Проработка БФТ': [7, 14],
+  'Оценка': [3, 7],
+  'Backlog': [3, 7],
+  'Взято в аналитику': [7, 14],
+  'Первичный БФТ': [3, 7],
+  'Ожидает согласования': [3, 7],
+}
+const SLA_DEFAULT = [3, 7] as const
+
+/**
+ * SLA в статусе по норме статуса (SLA_DAYS). Финальные статусы SLA не копят.
+ * Ждём только заказчика — часы идут у него: не выше «внимания».
+ */
+export function slaTone(status: string, iso: string, now: number = Date.now(), waitingFor: readonly string[] = []): SlaTone {
   if (FINAL_STATUSES.includes(status)) return 'neutral'
+  const [warn, overdue] = SLA_DAYS[status] ?? SLA_DEFAULT
   const days = daysSince(iso, now)
-  return days >= 7 ? 'danger' : days >= 3 ? 'warning' : 'neutral'
+  const tone: SlaTone = days >= overdue ? 'danger' : days >= warn ? 'warning' : 'neutral'
+  const customerOnly = waitingFor.length > 0 && waitingFor.every((w) => w === 'customer')
+  return tone === 'danger' && customerOnly ? 'warning' : tone
 }
 
 /**
@@ -399,20 +602,111 @@ export function lanesOf(board: Pick<Board, 'columns'>, match: (card: Card) => bo
   return [...lanes.filter((l) => !l.final), ...lanes.filter((l) => l.final)]
 }
 
-/** Свёрнута ли колонка: решение PO (по статусу) важнее умолчания — пустые и финальные свёрнуты. */
+/**
+ * Свёрнута ли колонка. Пустая — всегда узкая полоса (место на доске — карточкам; бросить
+ * карточку на полосу можно). Непустую сворачивает и разворачивает PO — его выбор важнее
+ * умолчания «финальные свёрнуты».
+ */
 export function laneCollapsed(lane: Pick<Lane, 'title' | 'total' | 'final'>, choice: Readonly<Record<string, boolean>> = {}): boolean {
-  return choice[lane.title] ?? (lane.final || lane.total === 0)
+  if (lane.total === 0) return true
+  return choice[lane.title] ?? lane.final
 }
 
-/** Сводка над доской: сколько в работе, просрочено, без ответственного. */
-export function boardStats(board: Pick<Board, 'columns'>, now: number = Date.now()): { active: number; overdue: number; warning: number; unassigned: number } {
+/** Никто не назначен: ни PO, ни техлида, ни аналитика (ADR-0032). */
+export const unassigned = (card: Pick<Card, 'assignee' | 'roles'>): boolean => !card.assignee && !card.roles?.po && !card.roles?.techlead
+
+/** Чего ждёт заявка портала (lifecycle.waitingFor) — для SLA и подсказки на карточке. */
+const waitingOf = (portal: ReadonlyMap<number, Pick<PortalItem, 'lifecycle'>> | undefined, card: Pick<Card, 'id' | 'links'>): string[] =>
+  (portal?.get(card.id) ?? card.links.map((l) => portal?.get(l.id)).find(Boolean))?.lifecycle?.waitingFor ?? []
+
+/** Сводка над доской: сколько в работе, просрочено, требует внимания, без ответственных. */
+export function boardStats(board: Pick<Board, 'columns'>, now: number = Date.now(), portal?: ReadonlyMap<number, Pick<PortalItem, 'lifecycle'>>): { active: number; overdue: number; warning: number; unassigned: number } {
   const cards = board.columns.flatMap((c) => c.cards).filter((c) => !FINAL_STATUSES.includes(c.status))
-  const tones = cards.map((c) => slaTone(c.status, c.since, now))
+  const tones = cards.map((c) => slaTone(c.status, c.since, now, waitingOf(portal, c)))
   return {
     active: cards.length,
     overdue: tones.filter((t) => t === 'danger').length,
     warning: tones.filter((t) => t === 'warning').length,
-    unassigned: cards.filter((c) => !c.assignee).length,
+    unassigned: cards.filter(unassigned).length,
+  }
+}
+
+// ── Фильтры доски ────────────────────────────────────────────────────────────
+
+/** Быстрый фильтр сводки: цифры сводки — они же фильтры. */
+export type QuickFilter = 'all' | 'overdue' | 'warning' | 'unassigned'
+
+/**
+ * Карточка проходит поиск, фильтр «Участник» и быстрый фильтр.
+ * owner: 'all' | 'none' (никто не назначен) | id человека — в любой из трёх ролей:
+ * PO находит свои заявки, даже если исполнитель в трекере — аналитик.
+ */
+export function cardFilter(query: string, owner: string, quick: QuickFilter = 'all', now: number = Date.now(), portal?: ReadonlyMap<number, Pick<PortalItem, 'lifecycle'>>): (card: Card) => boolean {
+  const q = query.trim().toLowerCase().replace(/^#/, '')
+  return (card) => {
+    if (owner === 'none' && !unassigned(card)) return false
+    if (owner !== 'all' && owner !== 'none' && !rolePeople(card).some((r) => String(r.person.id) === owner)) return false
+    if (quick === 'unassigned' && !unassigned(card)) return false
+    if (quick === 'overdue' || quick === 'warning') {
+      const tone = slaTone(card.status, card.since, now, waitingOf(portal, card))
+      if (tone !== (quick === 'overdue' ? 'danger' : 'warning')) return false
+    }
+    return !q || card.title.toLowerCase().includes(q) || String(card.id) === q
+  }
+}
+
+/** Подпись фильтра «Участник». */
+export function ownerLabel(owner: string, people: readonly Person[]): string {
+  if (owner === 'all') return 'Все'
+  if (owner === 'none') return 'Никто не назначен'
+  return people.find((p) => String(p.id) === owner)?.name ?? '…'
+}
+
+// ── Карточка доски: только важное ───────────────────────────────────────────
+
+/** Назначенные роли задачи по порядку ROLES; пустые не показываем. */
+export function rolePeople(card: Pick<Card, 'assignee' | 'roles'>): { role: RoleSpec; person: Person }[] {
+  return ROLES.flatMap((role) => {
+    const person = role.key === 'analyst' ? card.assignee : card.roles?.[role.key]
+    return person ? [{ role, person }] : []
+  })
+}
+
+/** Статусы запроса, на которых у него уже должна быть проработка БФТ: её нет — это сигнал. */
+const BFT_EXPECTED: readonly string[] = ['Оценка', 'В работу: влёт этого квартала', 'В работу: в следующий квартал']
+
+export interface CardView {
+  /** Бейдж SLA — только когда есть что сказать (внимание или просрочка); иначе возраст — в подсказке. */
+  sla?: { tone: Exclude<SlaTone, 'neutral'>; label: string }
+  age: string
+  roles: { role: RoleSpec; person: Person }[]
+  /** Стадия документа в портале; mine — ждут PO: действие за владельцем доски. */
+  stage?: { text: string; mine: boolean }
+  /**
+   * Связь с другой воронкой: у запроса — задача проработки; её нет, но документ есть — его
+   * состояние (связанные документы, bftChipOf); нет ничего, а пора — «без БФТ». У БФТ — число запросов.
+   */
+  link?: { kind: 'bft'; id: number; text: string } | { kind: 'doc'; text: string; title: string } | { kind: 'missing'; text: string } | { kind: 'requests'; text: string }
+  hasHtml: boolean
+}
+
+export function cardView(kind: BoardKind, card: Card, portal: Pick<PortalItem, 'stageLabel' | 'lifecycle' | 'docs'> | undefined, now: number = Date.now()): CardView {
+  const waiting = portal?.lifecycle?.waitingFor ?? []
+  const tone = slaTone(card.status, card.since, now, waiting)
+  const age = `${card.sinceExact ? '' : '≥ '}${ageLabel(card.since, now)}`
+  const bft = card.links[0]
+  const link: CardView['link'] = kind === 'requests'
+    ? bft ? { kind: 'bft', id: bft.id, text: `БФТ #${bft.id}${bft.status ? ` · ${bft.status}` : ''}` }
+      : portal?.docs?.bft.hasDocument ? (({ text, title }) => ({ kind: 'doc' as const, text, title }))(bftChipOf(undefined, portal.docs))
+        : BFT_EXPECTED.includes(card.status) ? { kind: 'missing', text: 'без БФТ' } : undefined
+    : card.links.length ? { kind: 'requests', text: `Запросов: ${card.links.length}` } : undefined
+  return {
+    ...(tone !== 'neutral' ? { sla: { tone, label: age } } : {}),
+    age,
+    roles: rolePeople(card),
+    ...(portal?.stageLabel ? { stage: { text: portal.stageLabel, mine: waiting.includes('po') } } : {}),
+    ...(link ? { link } : {}),
+    hasHtml: kind === 'bft' && card.hasHtml,
   }
 }
 
@@ -474,7 +768,6 @@ export function plainText(html: string | undefined): string {
  * customer-form.sessionInfo (`docs`) и customer-form.requestDocs (GET ?session=, без кэша).
  * Пути `url` — от корня портала с ведущим «/» (portalPath делает их относительными для доски).
  */
-export type DocTone = 'ok' | 'progress' | 'wait' | 'error' | 'idle'
 export interface DocRow { tone: DocTone; label: string; at?: string; url?: string }
 export type BftDocState = 'shipped' | 'published' | 'ready' | 'building' | 'failed' | 'fast' | 'none'
 export interface RequestDocs {

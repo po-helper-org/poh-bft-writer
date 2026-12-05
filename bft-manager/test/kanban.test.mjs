@@ -32,17 +32,19 @@ test('поиск сужает карточки, но счётчик колонк
   assert.equal(lane.total, 2)
 })
 
-test('свёрнуты по умолчанию пустые и финальные; выбор PO важнее', () => {
+test('пустая колонка — всегда узкая полоса; финальные свёрнуты, выбор PO важнее', () => {
   const [created, waiting, , cancelled] = lanesOf(requests)
   assert.equal(laneCollapsed(created), false)
   assert.equal(laneCollapsed(waiting), true)
+  assert.equal(laneCollapsed(waiting, { 'Ожидает PO': false }), true, 'пустую не развернуть: место — карточкам')
   assert.equal(laneCollapsed(cancelled), true)
   assert.equal(laneCollapsed(cancelled, { 'Отменено': false }), false)
   assert.equal(laneCollapsed(created, { 'Создан': true }), true)
 })
 
-test('сводка: в работе, просрочено, внимание, без ответственного — без финальных', () => {
-  assert.deepEqual(boardStats(requests, NOW), { active: 3, overdue: 1, warning: 1, unassigned: 2 })
+test('сводка: в работе, просрочено, внимание, никто не назначен — без финальных', () => {
+  // #1 «Создан» 12 дн — просрочка (норма 5), #3 — 1 день, #5 «Проработка БФТ» 4 дн — норма (внимание с 7).
+  assert.deepEqual(boardStats(requests, NOW), { active: 3, overdue: 1, warning: 0, unassigned: 2 })
 })
 
 test('адреса: раздел и детальная страница, «Назад» восстанавливает', () => {

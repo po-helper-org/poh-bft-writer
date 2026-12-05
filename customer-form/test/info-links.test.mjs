@@ -130,7 +130,8 @@ test('InfoView: «Заявка #N» ведёт на доску в том же о
 
 test('InfoView: Confluence — ссылка или «Не опубликован» с окном отправки', () => {
   assert.match(panels, /data-confluence-link>Открыть ↗</)
-  assert.match(panels, /Не опубликован/)
+  // «Не опубликован» — общий текст статусов документов (statuses.ts, docStates; проверка — info-status.test.mjs).
+  assert.match(panels, /note=\{doc\.confluence\.note\}/)
   // «Опубликовать в Confluence» — client/info-publish.tsx (кнопка зовёт openConfluence).
   assert.match(panels, /<ConfluencePublish sessionId=\{sessionId\} info=\{info\} openConfluence=\{openConfluence\} \/>/)
   assert.match(client, /bumpBft\(sessionId, 'confluence'\)/)
