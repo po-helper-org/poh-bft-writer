@@ -84,7 +84,9 @@ test('«Информация»: противоречивого «появитс�
 })
 
 test('публикация в Confluence и JIRA — событие `published` в цикл (перенос в «Оценку»), перенос — из колонок до «Оценки»', () => {
-  assert.match(index, /eventId: `published:confluence:\$\{req\.run\}`[^\n]*kind: 'published'[^\n]*target: 'confluence'/)
-  assert.match(index, /eventId: `published:jira:\$\{req\.run\}`[^\n]*kind: 'published'[^\n]*target: 'jira'/)
+  // eventId — по времени из файла заявки: тот же шлёт сверка файлов (historyEvents), событие одно.
+  assert.match(index, /eventId: publishedEventId\('confluence', at\)[^\n]*kind: 'published'[^\n]*target: 'confluence'/)
+  assert.match(index, /eventId: publishedEventId\('jira', at\)[^\n]*kind: 'published'[^\n]*target: 'jira'/)
+  assert.match(index, /confluence: \{ publishedAt: confluence\.publishedAt, url: confluence\.url \}/, 'снимок заявки несёт публикацию')
   assert.match(index, /backlog\.moveRequest\(req\.taskId, req\.to, req\.allowedFrom \?\? AUTO_COLUMNS\)/)
 })

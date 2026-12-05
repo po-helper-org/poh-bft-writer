@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { TestWorkflowEnvironment } from '@temporalio/testing'
 import { Worker } from '@temporalio/worker'
+import { ApplicationFailure } from '@temporalio/common'
 import { ensureSearchAttributes } from '../lib/setup.js'
 
 test('BftLifecycle: события → стадия, хроника, атрибуты поиска, повтор', { skip: process.env.BFT_FLOW_E2E !== '1', timeout: 180_000 }, async () => {
@@ -199,7 +200,12 @@ test('публикация → «Оценка»: из «Проработки Б�
       activities: {
         async rebuildFromAnswers() { throw new Error('не нужно') },
         async buildDeep(req) { return { stage: 'skipped', startedAt: req.startedAt, reason: 'тест' } },
-        async moveTicket(req) { moves.push(req); return (req.allowedFrom ?? []).includes(req.from) ? { moved: true, column: req.to } : { moved: false, column: req.from } },
+        async moveTicket(req) {
+          moves.push(req)
+          // Заявка 32: первый перенос не удаётся (трекер недоступен) — повторит автопроверка.
+          if (req.taskId === 32 && moves.filter((m) => m.taskId === 32).length === 1) throw ApplicationFailure.nonRetryable('трекер недоступен')
+          return (req.allowedFrom ?? []).includes(req.from) ? { moved: true, column: req.to } : { moved: false, column: req.from }
+        },
       },
     })
     const workflowsPath = new URL('../lib/workflows.js', import.meta.url).pathname
@@ -240,6 +246,28 @@ test('публикация → «Оценка»: из «Проработки Б�
       const workStatus = await work.query('status')
       assert.equal(workStatus.column, 'В работу: влёт этого квартала')
       assert.equal(moves.filter((m) => m.taskId === 31).length, 0)
+
+      // Автопроверка: перенос не удался — карточку снова видят до «Оценки» → цикл переносит ещё раз;
+      // перенесена и сверена — PO вернул в «Проработку» — цикл не спорит.
+      const sendRetry = cycle(32)
+      const retry = await sendRetry({ eventId: 'ready', at: '2026-11-19T10:05:00Z', actor: { kind: 'system' }, kind: 'deepReady' })
+      await sendRetry({ eventId: 'seen-1', at: now(), actor: { kind: 'po' }, kind: 'trackerObserved', data: { to: 'Проработка БФТ' } })
+      await until(retry, (s) => s.column === 'Проработка БФТ')
+      await sendRetry(published('confluence'))
+      const failed = await until(retry, (s) => !s.estimate && moves.some((m) => m.taskId === 32))
+      assert.equal(failed.column, 'Проработка БФТ')
+      assert.equal(failed.published.settled, undefined, 'не сверено')
+      await sendRetry({ eventId: 'seen-2', at: now(), actor: { kind: 'po' }, kind: 'trackerObserved', data: { to: 'Ожидает PO' } })
+      const fixed = await until(retry, (s) => s.column === 'Оценка')
+      assert.equal(fixed.published.settled, true)
+      assert.deepEqual(moves.filter((m) => m.taskId === 32).map((m) => m.from), ['Проработка БФТ', 'Ожидает PO'])
+      await sendRetry({ eventId: 'seen-3', at: now(), actor: { kind: 'po' }, kind: 'trackerObserved', data: { to: 'Проработка БФТ' } })
+      await until(retry, (s) => s.column === 'Проработка БФТ')
+      await new Promise((r) => setTimeout(r, 500))
+      assert.equal(moves.filter((m) => m.taskId === 32).length, 2, 'возврат PO после сверки — его решение')
+      await sendRetry({ eventId: 'cancel', at: now(), actor: { kind: 'po' }, kind: 'cancelled' })
+      await retry.result()
+      await Worker.runReplayHistory({ workflowsPath }, await retry.fetchHistory(), 'bft-32')
 
       // История с патчем повторяется новым кодом.
       await send({ eventId: 'cancel', at: now(), actor: { kind: 'po' }, kind: 'cancelled' })

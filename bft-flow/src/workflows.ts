@@ -180,7 +180,8 @@ export async function BftLifecycle(input: LifecycleInput): Promise<LifecycleStat
     tracker.moveTicket({ taskId: state.taskId, to: COLUMN_ESTIMATE, from, reason: PUBLISH_REASON[estimate.target] ?? 'БФТ опубликован — проработка завершена', allowedFrom: COLUMNS_BEFORE_ESTIMATE }).then(
       (result) => {
         moving = false
-        state = { ...state, estimate: undefined }
+        // Сверено: перенёс или PO успел дальше. Вернёт назад — его решение (до новой публикации).
+        state = { ...state, estimate: undefined, ...(state.published ? { published: { ...state.published, settled: true } } : {}) }
         const at = new Date().toISOString()
         queue.push({
           eventId: `tracker:estimate:${result.column}:${at}`, at, actor: system, kind: 'trackerObserved', data: { to: result.column },
@@ -189,6 +190,7 @@ export async function BftLifecycle(input: LifecycleInput): Promise<LifecycleStat
       },
       (e: unknown) => {
         moving = false
+        // Не сверено: повторит автопроверка, когда карточку снова увидят в колонке до «Оценки».
         state = { ...state, estimate: undefined }
         const at = new Date().toISOString()
         queue.push({ eventId: `tracker:failed:${COLUMN_ESTIMATE}:${at}`, at, actor: system, kind: 'note', summary: `Не удалось перенести заявку в «${COLUMN_ESTIMATE}»: ${causeOf(e).slice(0, 160)}` })
