@@ -4,6 +4,10 @@ status: draft-for-review
 date: 2026-10-23
 rounds: grilling 1–3 (все ответы «да»), ADR 0001–0003, GLOSSARY
 ---
+
+> **Legacy: прежний контур (Коробка, Matrix/Element; ADR-0001…0006, частично заменены ADR-0012).**
+> Актуально для портала БФТ: `harness/README.md`, `harness/docs/HOWTODEMO-kanban.md`, индекс решений `harness/docs/adr/README.md`.
+
 # Спека: автономный UI-режим poh-bft-writer (harness/)
 
 ## Problem Statement
