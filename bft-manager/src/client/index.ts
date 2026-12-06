@@ -2,16 +2,18 @@
  * bft-manager · браузерная половина (ADR-0009).
  *
  * Одна запись в слое оверлеев оболочки (`shell.overlay`, как страницы
- * poh-bft-plugin): кнопка-меню в левом верхнем углу главной и полноэкранная
- * страница «Управление БФТ» поверх неё.
+ * poh-bft-plugin): кнопка-меню заказчика и полноэкранная страница «Управление
+ * БФТ» поверх главной. Администратору те же пункты — строками левого меню dsh
+ * (nav.tsx) вместо «Плагинов» и «Ещё».
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { ComponentType } from 'react'
 import { BftManager, type Call } from './BftPage.js'
+import { AccessIcon, AccessLauncher, BoardIcon, BoardLauncher, type LayoutLike, NAV_ACCESS, NAV_BOARD, navHost } from './nav.js'
 import { CSS } from './styles.js'
 
 // Имена СЛУЖБ cordis, не пакетов (грабля «pending» — ADR-0007 rev3).
-export const inject = ['slots', 'connection']
+export const inject = ['slots', 'connection', 'layout']
 
 interface SlotsLike {
   inject(name: string, register: () => () => void): void
@@ -44,4 +46,18 @@ export function apply(ctx: ClientContext): void {
     { name: 'shell.overlay', id: 'bft-manager', inject: () => ({ call }) },
     BftManager as ComponentType<never>,
   ))
+
+  // Левое меню администратора: строка выбирает главную панель с тем же id, панель запускает действие.
+  navHost.layout = ctx.get('layout') as unknown as LayoutLike
+  const NAV = [
+    { id: NAV_BOARD, order: 10, label: 'Управление БФТ', icon: BoardIcon, launcher: BoardLauncher },
+    { id: NAV_ACCESS, order: 20, label: 'Доступ для ИИ-агентов', icon: AccessIcon, launcher: AccessLauncher },
+  ]
+  for (const item of NAV) {
+    slots.inject('sidebar.panellist', () => slots.register(
+      { name: 'sidebar.panellist', id: item.id, order: item.order, label: () => item.label },
+      item.icon as ComponentType<never>,
+    ))
+    slots.inject('main', () => slots.register({ name: 'main', key: item.id }, item.launcher as ComponentType<never>))
+  }
 }

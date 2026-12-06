@@ -43,6 +43,7 @@ export type EventKind =
   | 'mailSent' | 'mailDelivered' | 'mailBounced' | 'mailReplied'
   | 'trackerMoved'      // перенос колонки в «Управлении БФТ» (теневой режим, шаг 1)
   | 'trackerObserved'   // колонка задачи в трекере, как её видит портал или поставил цикл (шаг 4)
+  | 'published'         // БФТ опубликован в Confluence или заведён в JIRA: проработка завершена → «Оценка»
   | 'validated' | 'handedOff' | 'cancelled'
   | 'note'              // произвольная запись в хронику
 
@@ -71,6 +72,9 @@ export interface BftEvent {
     rebuildAfterMs?: number
     /** formAnswered: ответы вносит ИИ-агент точечными правками (ADR-0027, дополнение) — пересборки нет. */
     applyBy?: 'agent'
+    /** published: куда отправлен БФТ и ссылка на страницу / эпик. */
+    target?: 'confluence' | 'jira'
+    url?: string
     /** formAnswered: одна отправка формы — кто, кому были вопросы, сколько ответов (тексты — в файле формы). */
     submission?: FormSubmission
     [key: string]: unknown
@@ -147,6 +151,18 @@ export interface LifecycleState {
    * собирается: цикл не закрываем — закроется, когда полный БФТ будет готов.
    */
   handoff?: { at: string; column?: string }
+  /**
+   * БФТ опубликован (Confluence / JIRA), а карточка в колонке до «Оценки»: цикл переносит её
+   * в «Оценку» (активность moveTicket) и снимает отметку. Нет у циклов до этого правила.
+   */
+  estimate?: { at: string; target: string }
+  /**
+   * Последняя публикация (Confluence / JIRA) и сверка с колонкой: пока `settled` нет, цикл
+   * переносит в «Оценку» карточку, замеченную в колонке до неё (автопроверка). Сверено —
+   * карточка была в «Оценке» или дальше, или цикл её перенёс: возврат PO назад — его решение,
+   * до следующей публикации цикл его не трогает. Нет у циклов до этого правила.
+   */
+  published?: { target: string; at: string; url?: string; settled?: boolean }
   /** Последние записи хроники (не больше TIMELINE_MAX). */
   timeline: TimelineEntry[]
   /** Входящие события (отправки формы) со статусом пересборки, не больше INBOX_MAX. Нет у циклов до этого кода. */
@@ -191,6 +207,11 @@ export const COLUMN_CANCELLED = 'Отменено'
 export const COLUMN_ESTIMATE = 'Оценка'
 export const COLUMN_NEEDS_PO = 'Ожидает PO'
 export const COLUMN_TO_WORK_PREFIX = 'В работу'
+/**
+ * Колонки до «Оценки»: из них публикация в Confluence или JIRA переносит заявку в «Оценку»
+ * (правило владельца: отправка = проработка БФТ завершена). Дальше («В работу…», «Отменено») — не трогаем.
+ */
+export const COLUMNS_BEFORE_ESTIMATE: readonly string[] = ['Создан', COLUMN_NEEDS_PO, 'Проработка БФТ']
 
 /** Колонка, в которой карточке быть на этой стадии; undefined — решает PO. */
 export function columnFor(stage: Stage): string | undefined {
@@ -201,7 +222,11 @@ export function columnFor(stage: Stage): string | undefined {
   }
 }
 
-export interface MoveTicketRequest { taskId: number; to: string; from: string; reason: string }
+export interface MoveTicketRequest {
+  taskId: number; to: string; from: string; reason: string
+  /** Из каких колонок переносить; нет — AUTO_COLUMNS (публикация: COLUMNS_BEFORE_ESTIMATE). */
+  allowedFrom?: readonly string[]
+}
 export interface MoveTicketResult { moved: boolean; /** Колонка после вызова (PO мог уже перенести сам). */ column: string }
 
 export interface PortalActivities {
@@ -209,7 +234,7 @@ export interface PortalActivities {
   rebuildFromAnswers(request: RebuildRequest): Promise<RebuildResult>
   /** Собрать полный БФТ; пульс раз в 20 с — рестарт портала посреди сборки → повтор. */
   buildDeep(request: DeepBuildRequest): Promise<DeepBuildResult>
-  /** Перенести карточку в колонку, если она сейчас в одной из AUTO_COLUMNS (иначе — не трогать). */
+  /** Перенести карточку в колонку, если она сейчас в одной из allowedFrom (по умолчанию AUTO_COLUMNS), иначе — не трогать. */
   moveTicket(request: MoveTicketRequest): Promise<MoveTicketResult>
 }
 
@@ -226,6 +251,8 @@ export interface LifecycleStatus {
   build?: LifecycleState['build']
   column?: string
   handoff?: LifecycleState['handoff']
+  estimate?: LifecycleState['estimate']
+  published?: LifecycleState['published']
   events: number
   createdAt: string
   updatedAt: string

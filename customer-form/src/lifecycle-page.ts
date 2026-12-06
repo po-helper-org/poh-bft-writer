@@ -15,7 +15,7 @@ export const STAGE_LABEL: Record<string, string> = {
   deep_failed: 'Полный БФТ не собран',
   agreement: 'Согласование',
   rebuilding: 'Пересборка по ответам',
-  validated: 'Согласован',
+  validated: 'Проработка завершена — оценка',
   handed_off: 'Передан в исполнение',
   cancelled: 'Отменён',
 }

@@ -35,6 +35,10 @@ export interface RequestSnapshot {
     answers: Array<{ at: string; status: 'answer' | 'unknown'; author?: string; addressee?: string }>
   }
   revisions?: Array<{ id: string; kind: string; at: string; stage: string; finishedAt?: string; edits?: number; error?: string }>
+  /** Страница Confluence заявки (отправка портала или запись агента через MCP): когда опубликована. */
+  confluence?: { publishedAt: string; url: string }
+  /** «Отгрузить в прод → JIRA»: когда отгружено, ссылка на эпик (первая из заведённых). */
+  ship?: { shippedAt: string; url?: string; project?: string }
   /** Время снимка — для событий без своего времени (перенос в трекере). */
   now: string
   /** Пауза после ответа формы до пересборки полного БФТ — её отсчитывает цикл (шаг 2). */
@@ -71,6 +75,9 @@ export function submissionOf(formId: string, answers: ReadonlyArray<{ status: 'a
     saved: answers.length, unknown: answers.filter((a) => a.status === 'unknown').length,
   }
 }
+
+/** Публикация БФТ для цикла: одно событие на отправку — по времени, записанному в файл заявки. */
+export const publishedEventId = (target: 'confluence' | 'jira', at: string): string => `published:${target}:${isoUtc(at) || at}`
 
 export function historyEvents(s: RequestSnapshot): LifecycleEvent[] {
   const out: LifecycleEvent[] = []
@@ -125,6 +132,11 @@ export function historyEvents(s: RequestSnapshot): LifecycleEvent[] {
       summary: r.stage === 'ready' ? `${what}: внесено ${r.edits ?? 0}` : `${what} не внесены${r.error ? `: ${r.error.slice(0, 120)}` : ''}`,
     })
   }
+  // Публикации — и старые (до правила «публикация → «Оценка»»), и записанные агентом через MCP:
+  // цикл сверяет их с колонкой сам (автопроверка, bft-flow). eventId — время из файла, то же
+  // шлёт итог отправки (publishedEventId): событие одно, сколько бы раз ни пришло.
+  if (s.confluence?.publishedAt) push({ eventId: publishedEventId('confluence', s.confluence.publishedAt), at: s.confluence.publishedAt, actor: system, kind: 'published', data: { target: 'confluence', url: s.confluence.url } })
+  if (s.ship?.shippedAt) push({ eventId: publishedEventId('jira', s.ship.shippedAt), at: s.ship.shippedAt, actor: system, kind: 'published', data: { target: 'jira', url: s.ship.url ?? '', ...(s.ship.project ? { project: s.ship.project } : {}) } })
   // Цикл применяет события по порядку прихода — отправляем в порядке времени.
   return out.sort((a, b) => a.at.localeCompare(b.at))
 }
