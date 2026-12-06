@@ -65,10 +65,10 @@ test('подключение к шлюзу агентов из настроек:
   assert.equal(reviewAgentFrom({}, {}), undefined)
 })
 
-test('вход администратора с ?to=settings — сразу «Настройки → Портал»', async () => {
+test('вход администратора с ?to=settings — сразу «Настройки → Модели ИИ»', async () => {
   const { afterLogin } = await import('../lib-test/admin.js')
   assert.equal(afterLogin(new Request('http://p/bft/api/customer-form.admin?to=settings')), '../?settings=portal')
   assert.equal(afterLogin(new Request('http://p/bft/api/customer-form.admin')), '../')
-  assert.equal(afterLogin(new Request('http://p/bft/api/customer-form.admin?to=settings&section=jira')), '../?settings=jira', '«Настроить подключение» — сразу «Настройки → JIRA»')
+  assert.equal(afterLogin(new Request('http://p/bft/api/customer-form.admin?to=settings&section=jira')), '../?settings=jira', '«Настроить подключение» — сразу «Настройки → Интеграции → JIRA»')
   assert.equal(afterLogin(new Request('http://p/bft/api/customer-form.admin?to=settings&section=evil')), '../?settings=portal')
 })

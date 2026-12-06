@@ -154,8 +154,8 @@ export function JiraSettingsView(props: { token?: ReactNode; advanced?: ReactNod
       <div>
         <h3 style={s.h3}>Проекты команды</h3>
         <p style={s.lead}>Из них пользователь выбирает команду при заведении эпика. «Поля» — своё у команды: id (когда у нескольких команд
-          один проект: TLND-LIVE), vars — свои значения переменных (storyType, closePrefer…), epicFields и storyFields — поля JIRA,
-          которые выделяют команду в проекте ({'{"customfield_12345": {"value": "Live"}}'}): они уходят в эпик и в историю.</p>
+          один проект: DEMO-LIVE), vars — свои значения переменных (storyType, closePrefer…), epicFields и storyFields — поля JIRA,
+          которые выделяют команду в проекте ({'{"customfield_12345": {"value": "Alpha"}}'}): они уходят в эпик и в историю.</p>
         {projects.length === 0 && <p style={s.lead}>Проектов нет — без них заводить в JIRA нельзя.</p>}
         {projects.map((p) => (
           <div key={pid(p)} data-jira-project={pid(p)}>

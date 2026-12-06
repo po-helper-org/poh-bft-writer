@@ -60,7 +60,7 @@ test('Jira: ссылки строятся из jiraBrowse — ключ, эпик
 
 test('JIRA_BASE_URL удалён: ни в коде, ни в ключах, ни в окружении сервера', () => {
   const root = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8')
-  for (const p of ['customer-form/src/index.ts', 'customer-form/src/keys.ts', 'customer-form/src/request-links.ts', 'customer-form/src/info-publish.ts', 'customer-form/src/jira-ship-routes.ts', 'harness/docker-compose.yml', 'harness/deploy-server.sh', 'harness/deploy/server.env.example']) {
+  for (const p of ['customer-form/src/index.ts', 'customer-form/src/keys.ts', 'customer-form/src/request-links.ts', 'customer-form/src/info-publish.ts', 'customer-form/src/jira-ship-routes.ts', 'harness/docker-compose.yml', 'harness/deploy-server.sh', 'harness/deploy/server.env.example', 'harness/deploy/corp-dns-watch.sh']) {
     assert.doesNotMatch(root(p), /JIRA_BASE_URL/, p)
   }
   assert.match(index, /const portalJiraBase = \(\) => jiraBase\(jiraStore\.read\(\)\.vars\)/)

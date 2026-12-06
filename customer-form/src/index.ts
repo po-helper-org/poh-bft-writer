@@ -53,7 +53,7 @@ import { PublishFlow, registerConfluencePublish } from './confluence-publish-rou
 import { withConfluence } from './confluence-publish-page.js'
 import { PinnedStore, registerConfluencePinned } from './confluence-pinned.js'
 import { FunnelStore, InitiativeFunnel, registerInitiatives, SourcesStore } from './initiatives.js'
-import { JiraSettingsStore, readShipState, updateShipState } from './jira-ship.js'
+import { JiraSettingsStore, jiraWorkflowId, readShipState, updateShipState } from './jira-ship.js'
 import { registerJiraShip, type JiraShipRequest } from './jira-ship-routes.js'
 import { infoJiraLink, linkShippedEpic } from './info-publish.js'
 import { applyKeys, KeyStore } from './keys.js'
@@ -399,7 +399,7 @@ export function apply(ctx: HarnessContext): void {
   const voice = new VoiceContext(materials)
 
   // Модели портала (ADR-0012, models.ts): выбор администратора в «Настройках →
-  // Портал» хранится в томе. Чат — модель dsh по умолчанию; полный БФТ —
+  // Модели ИИ» хранится в томе. Чат — модель dsh по умолчанию; полный БФТ —
   // PORTAL_DEEP_PROVIDER/MODEL → выбор администратора → модель чата.
   let portalModels: PortalModels = {}
   // «Закончился баланс» у провайдера (ADR-0024): правки сразу идут на запасную модель, настройки предупреждают.
@@ -999,7 +999,7 @@ export function apply(ctx: HarnessContext): void {
     const register = connection.fetch?.register
     if (typeof register !== 'function') return
 
-    // Модели портала (ADR-0012): раздел «Портал» в «Настройках». Читать может
+    // Модели портала (ADR-0012): раздел «Модели ИИ» в «Настройках». Читать может
     // любой (раздел видит только администратор), менять — только администратор.
     scoped.effect(() => register({
       path: MODELS_ROUTE,
@@ -1563,6 +1563,7 @@ export function apply(ctx: HarnessContext): void {
         // Настроено — адрес и ключ записи (ключ — у исполнителя: порталу признак или «Ключи и доступы»).
         configured: () => !!(process.env.CONFLUENCE_PUBLISH_URL ?? '').trim() && (process.env.CONFLUENCE_PUBLISH_TOKEN_SET === '1' || !!keyStore.values().CONFLUENCE_PUBLISH_TOKEN),
         flow: publishFlow,
+        isAdmin,
         who: (request) => whoIs(request, users, mode),
         request: async (sessionId) => {
           const ticket = sessionId ? await backlog.find(sessionId).catch(() => undefined) : undefined
@@ -1605,7 +1606,7 @@ export function apply(ctx: HarnessContext): void {
         started: async (req) => {
           const at = new Date().toISOString()
           if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: at },
-            { eventId: `jira:started:${req.run}`, at, actor: { kind: 'po', ...(req.by ? { name: req.by } : {}) }, kind: 'note', summary: `Заведение в JIRA, проект ${req.project.key} (Temporal: bft-${req.taskId}-jira-${req.run})` })
+            { eventId: `jira:started:${req.run}`, at, actor: { kind: 'po', ...(req.by ? { name: req.by } : {}) }, kind: 'note', summary: `Заведение в JIRA, проект ${req.project.key} (Temporal: ${jiraWorkflowId(req.taskId, req.run)})` })
         },
       })
       return () => offs.forEach((off) => off())
@@ -1631,7 +1632,7 @@ export function apply(ctx: HarnessContext): void {
       const hourly = setInterval(tick, 3_600_000)
       return () => { clearTimeout(first); clearInterval(hourly); offs.forEach((off) => off()) }
     }, 'customer-form: источники инициатив')
-    // «Настройки → Confluence»: рекомендуемые страницы-родители — первыми в окне отправки.
+    // «Настройки → Интеграции → Confluence»: рекомендуемые страницы-родители — первыми в окне отправки.
     scoped.effect(() => {
       const offs = registerConfluencePinned(register, { store: pinnedStore, isAdmin, who: (request) => whoIs(request, users, mode), confluence: () => materials.confluence })
       return () => offs.forEach((off) => off())
@@ -1640,7 +1641,7 @@ export function apply(ctx: HarnessContext): void {
     scoped.effect(() => {
       const offs = registerKeys(register, {
         store: keyStore, baseline: ENV_BASELINE, env: process.env, isAdmin,
-        // Ключ агента ревью, сохранённый в «Настройки → Портал», — тоже «задан» (значение не читаем наружу).
+        // Ключ агента ревью, сохранённый в «Настройки → Модели ИИ», — тоже «задан» (значение не читаем наружу).
         external: (): Record<string, string> => ({
           ...(portalModels.agent?.key ? { BFT_REVIEW_AGENT_KEY: '«Настройки → Модели ИИ»' } : {}),
           // Ключ записи из окружения сервера есть только у исполнителя публикации; порталу — признак.
