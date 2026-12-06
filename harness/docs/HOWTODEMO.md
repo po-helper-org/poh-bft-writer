@@ -1,5 +1,9 @@
 # HOWTODEMO — автономная система БФТ (8 шагов владельца)
 
+> **Legacy: прежний контур (Коробка, Matrix/Element; ADR-0001…0006, частично заменены ADR-0012).**
+> Актуально для портала БФТ: `harness/README.md`, `HOWTODEMO-kanban.md`, `HOWTODEMO-confluence.md`,
+> `HOWTODEMO-jira.md`, индекс решений `harness/docs/adr/README.md`.
+
 Приёмочный сценарий: свежий человек проходит путь установки до validated
 БФТ по этому документу, без подсказок извне. Автоматическая часть —
 `./acceptance.sh` и `python3 smoke-e2e.py` (demo-профиль, без ключа);

@@ -1,5 +1,9 @@
 # Тикеты: автономная система БФТ (harness/)
 
+> **Legacy: прежний контур (Коробка, Matrix/Element; ADR-0001…0006, частично заменены ADR-0012).**
+> Актуально для портала БФТ: `harness/README.md`, `HOWTODEMO-kanban.md`, `HOWTODEMO-confluence.md`,
+> `HOWTODEMO-jira.md`, индекс решений `harness/docs/adr/README.md`.
+
 Спека: `specs/2026-10-23-harness-ui-mode.md` (46 story) · ADR 0001–0006 ·
 components.md. Тикет-трассер: каждый — сквозной результат с проверяемым
 критерием готовности. Порядок работы — по blocking-рёбрам; полосы А/Б/В,

@@ -1,5 +1,9 @@
 # Как компоненты взаимодействуют: карта продукта
 
+> **Legacy: прежний контур (Коробка, Matrix/Element; ADR-0001…0006, частично заменены ADR-0012).**
+> Актуально для портала БФТ: `harness/README.md`, `HOWTODEMO-kanban.md`, `HOWTODEMO-confluence.md`,
+> `HOWTODEMO-jira.md`, индекс решений `harness/docs/adr/README.md`.
+
 Один источник правды о взаимодействиях. Модули и термины — в GLOSSARY;
 решения — в ADR 0001–0005. Диаграмма ниже — верхний уровень: детали
 implementation (temporal, worker, postgres, светофор) спрятаны внутри Коробки.

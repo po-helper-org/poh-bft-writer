@@ -25,7 +25,8 @@ source: pr
 
 ## Решение
 
-- Раздел «Настройки → Confluence» (только администратору): вставить ссылку на страницу или её
+- Раздел «Настройки → Confluence» (только администратору; с 2026-12 — «Настройки → Интеграции →
+  Запись в Confluence», дополнение ADR-0030): вставить ссылку на страницу или её
   номер → «Добавить» → «Сохранить». Название и пространство читаются через шлюз чтения;
   порядок — кнопкой ↑, не больше 10 страниц.
 - Хранилище — `<том данных>/portal-settings/confluence-pinned.json`: адреса реальных страниц
@@ -38,7 +39,7 @@ source: pr
 
 ```bash
 cd customer-form && npm test          # test/confluence-pinned.test.mjs
-bash ~/Projects/poh-bft-portal/harness/e2e-confluence-pinned.sh <ссылка на страницу> [<сессия заявки>]   # на сервере
+bash ~/<DEPLOY_DIR>/harness/e2e-confluence-pinned.sh <ссылка на страницу> [<сессия заявки>]   # на сервере
 ```
 
 Вручную — шаг 2а в `harness/docs/HOWTODEMO-confluence.md`.
