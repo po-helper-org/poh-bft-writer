@@ -85,7 +85,7 @@ apply() {
   say "== дампы прежних баз"
   for db in temporal temporal_visibility; do
     docker exec "$OLD_PG" pg_dump -U "$OLD_USER" -Fc "$db" > "$STATE/old-$db.dump"
-    docker exec "$NEW_PG" pg_dump -U temporal -Fc "$db" > "$STATE/new-$db.dump"
+    [ -s "$STATE/new-$db.dump" ] || docker exec "$NEW_PG" pg_dump -U temporal -Fc "$db" > "$STATE/new-$db.dump"   # повтор не затирает исходный дамп
     say "  $db: $(du -h "$STATE/old-$db.dump" | cut -f1)"
   done
 
@@ -98,7 +98,8 @@ apply() {
   docker start "$NEW" "$NEW_UI" >/dev/null
   for _ in $(seq 1 60); do docker exec "$NEW" tctl --address "$NEW_ADDR" cluster health 2>/dev/null | grep -q SERVING && break; sleep 3; done
   docker exec "$NEW" tctl --address "$NEW_ADDR" cluster health 2>/dev/null | grep -q SERVING || die "общий Temporal не поднялся — --rollback"
-  bash "$INFRA/deploy/temporal-up.sh" | tail -2
+  # без COMPOSE_* портала: иначе компоуз общего кластера примет проект poh-bft-portal за свой
+  env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME bash "$INFRA/deploy/temporal-up.sh" | tail -2
   NEW_TOTAL=$(count "$NEW" "$NEW_ADDR"); NEW_RUN=$(count "$NEW" "$NEW_ADDR" "ExecutionStatus='Running'")
   say "  общий кластер: циклов $NEW_TOTAL, живых $NEW_RUN"
   [ "$NEW_TOTAL" = "$OLD_TOTAL" ] && [ "$NEW_RUN" = "$OLD_RUN" ] || die "число циклов не сошлось — --rollback"
