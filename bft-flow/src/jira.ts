@@ -3,7 +3,7 @@
  * документом БФТ в Confluence, история «Проработка БФТ-требований» в эпике и её закрытие.
  *
  * Отдельный короткий workflow на каждое заведение: `bft-<taskId>-jira-<n>`. Что и в каком
- * порядке делать — не код, а шаблон шагов из «Настройки → JIRA» (снимок кладётся во вход
+ * порядке делать — не код, а шаблон шагов из «Настройки → Интеграции → JIRA» (снимок кладётся во вход
  * workflow при старте): каждый шаг — один вызов инструмента JIRA MCP с подстановками
  * ({{project}}, {{confluenceUrl}}, {{epicKey}} …). Шаг исполняет исполнитель публикации
  * (очередь bft-confluence: он в сети хоста, где шлюз записи JIRA слушает только 127.0.0.1,
@@ -12,7 +12,7 @@
  * детерминированно, повтор истории безопасен. Отказ JIRA, который повтором не лечится
  * (нет прав, нет поля, нет перехода), приходит типом `JiraRejected` и не повторяется.
  */
-import { ApplicationFailure, defineQuery, proxyActivities, setHandler, upsertSearchAttributes } from '@temporalio/workflow'
+import { ApplicationFailure, defineQuery, isCancellation, proxyActivities, setHandler, upsertSearchAttributes } from '@temporalio/workflow'
 import { PORTAL_TASK_QUEUE } from './events.js'
 import { CONFLUENCE_TASK_QUEUE } from './publish.js'
 import { BFT_TASK_ID } from './search-attributes.js'
@@ -87,13 +87,22 @@ export interface JiraProgress {
 export const jiraProgressQuery = defineQuery<JiraProgress>('progress')
 
 const REJECTED = 'JiraRejected'
+const STEP_TIMEOUTS = { taskQueue: CONFLUENCE_TASK_QUEUE, startToCloseTimeout: '2 minutes', scheduleToCloseTimeout: '20 minutes' } as const
+/** Шаги, которые сами по себе ничего не создают (переходы, чтение): сетевой сбой — до трёх попыток. */
 const jira = proxyActivities<JiraActivities>({
-  taskQueue: CONFLUENCE_TASK_QUEUE,
-  startToCloseTimeout: '2 minutes',
-  scheduleToCloseTimeout: '20 minutes',
-  // Создание задач не идемпотентно: повтор — только сетевой сбой, не больше трёх попыток.
+  ...STEP_TIMEOUTS,
   retry: { initialInterval: '10 seconds', backoffCoefficient: 2, maximumInterval: '1 minute', maximumAttempts: 3, nonRetryableErrorTypes: [REJECTED] },
 })
+/**
+ * Шаги создания (эпик, история, ссылка) не идемпотентны: после таймаута JIRA могла задачу уже
+ * завести, и повтор дал бы дубль. Поэтому одна попытка; сбой — шаг «failed», а «Повторить»
+ * решает человек, посмотрев в JIRA.
+ */
+const jiraOnce = proxyActivities<JiraActivities>({ ...STEP_TIMEOUTS, retry: { maximumAttempts: 1 } })
+
+/** Шаг создаёт что-то в JIRA (jira_create_issue, jira_create_remote_issue_link, jira_add_comment …). */
+export const isCreateStep = (step: Pick<JiraStepSpec, 'tool' | 'walk'>): boolean =>
+  !step.walk && /(^|_)(create|add)(_|$)/.test(step.tool)
 /** Проекты и проверка связи для «Настроек» — у исполнителя (у него токен и сеть до шлюза записи). */
 export interface JiraLookupActivities {
   jiraProjects(): Promise<Array<{ key: string; name: string }>>
@@ -101,7 +110,7 @@ export interface JiraLookupActivities {
 }
 const lookup = proxyActivities<JiraLookupActivities>({ taskQueue: CONFLUENCE_TASK_QUEUE, startToCloseTimeout: '30 seconds', scheduleToCloseTimeout: '40 seconds', retry: { maximumAttempts: 1 } })
 
-/** Проекты, видные подключению JIRA MCP (выбор в «Настройки → JIRA»). */
+/** Проекты, видные подключению JIRA MCP (выбор в «Настройки → Интеграции → JIRA»). */
 export async function JiraProjects(): Promise<Array<{ key: string; name: string }>> {
   return lookup.jiraProjects()
 }
@@ -153,12 +162,21 @@ export async function JiraShip(req: JiraShipRequest): Promise<JiraProgress> {
     row.status = 'running'
     row.label = fillTitle(step.title, vars)
     try {
-      const result = await jira.jiraStep(req, step, { ...vars })
+      const result = await (isCreateStep(step) ? jiraOnce : jira).jiraStep(req, step, { ...vars })
       Object.assign(vars, result.vars)
       row.status = 'done'
       if (result.detail) row.detail = result.detail
       progress.links = linksOf(vars)
     } catch (e) {
+      // Отмену workflow (Temporal UI, terminate портала) не выдаём за отказ JIRA.
+      if (isCancellation(e)) {
+        row.status = 'failed'
+        row.detail = 'отменено'
+        progress.status = 'failed'
+        progress.error = `${row.label}: отменено`
+        progress.finishedAt = new Date().toISOString()
+        throw e
+      }
       row.status = 'failed'
       row.detail = causeOf(e)
       progress.status = 'failed'

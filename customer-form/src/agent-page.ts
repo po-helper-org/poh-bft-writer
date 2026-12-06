@@ -22,7 +22,7 @@ export interface AgentLayer {
   sectionUrl: string
   /** Поставить полное ревью согласованности. */
   reviewUrl: string
-  /** «Настройки» в шапке колонки: вход администратора → «Настройки → Портал». */
+  /** «Настройки» в шапке колонки: вход администратора → «Настройки → Модели ИИ». */
   settingsUrl?: string
   /** deep.json finishedAt на момент отдачи страницы: изменился — документ обновили. */
   deepAt: string | null
@@ -180,7 +180,7 @@ function script(cfg: AgentLayer): string {
   function setOpen(open){
     drawer.classList.toggle("open", open); drawer.setAttribute("aria-hidden", open ? "false" : "true"); btn.setAttribute("aria-expanded", open ? "true" : "false");
     try{ open ? sessionStorage.setItem(OPEN_KEY, "1") : sessionStorage.removeItem(OPEN_KEY); }catch(e){}
-    if(open){ renderPending(); poll(true); }
+    if(open) poll(true);
   }
   btn.addEventListener("click", function(){ setOpen(!drawer.classList.contains("open")); });
   $("agClose").addEventListener("click", function(){ setOpen(false); });
@@ -191,7 +191,6 @@ function script(cfg: AgentLayer): string {
   if(CFG.settingsUrl){ $("agSettings").href = CFG.settingsUrl; $("agSettings").hidden = false; }
 
   function message(text){ var m = $("agMsg"); m.textContent = text || ""; m.hidden = !text; }
-  function renderPending(){}
 
   // Колонку не открываем: замечание уходит агенту, ход — точкой на кнопке «ИИ-агент»,
   // ошибка — красной точкой и строкой в колонке (владелец: «не нужно каждый раз открывать панель»).
@@ -386,7 +385,6 @@ function script(cfg: AgentLayer): string {
     var again = comments().filter(function(c){ return retry[String(c.ts)] && !c.closedAt; }).map(function(c){ return c.ts; });
     if(again.length) markFailed(again);
     if(changed && window.bftReview) window.bftReview.render();
-    renderPending();
   }
 
   // seenAt — версия документа, которую показывает страница; resync — после своей правки
@@ -402,7 +400,7 @@ function script(cfg: AgentLayer): string {
           running = !!data.running;
           btn.classList.toggle("busy", running);
           if(running) btn.classList.remove("fail");
-          renderList(data); renderPending();
+          renderList(data);
           var busyReview = data.items.some(function(r){ return r.kind === "review" && active(r); });
           dot.hidden = !data.reviewDue || busyReview;
           $("agReviewRow").hidden = dot.hidden;
@@ -440,7 +438,6 @@ function script(cfg: AgentLayer): string {
     baseline = pending().map(function(c){ return c.ts; });
     moveComments();
     placeDot();
-    renderPending();
     try{
       var y = sessionStorage.getItem("bft-agent-scroll");
       if(y){ sessionStorage.removeItem("bft-agent-scroll"); window.scrollTo(0, parseInt(y, 10) || 0); }

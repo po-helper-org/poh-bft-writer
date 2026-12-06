@@ -18,7 +18,7 @@ const FORM = {
   teams: 'TeamA/Платформа',
   techLeads: '',
   executors: 'Иванов',
-  comment: 'Ждём Финтех',
+  comment: 'Ждём команду Б',
 }
 
 function parsed(body: unknown): OkrHandoff {
@@ -28,9 +28,9 @@ function parsed(body: unknown): OkrHandoff {
 }
 
 test('форма разбирается: строки обрезаются, план и комментарий как есть', () => {
-  const value = parsed({ ...FORM, teams: '  TeamA/Платформа ', comment: ' Ждём Финтех ' })
+  const value = parsed({ ...FORM, teams: '  TeamA/Платформа ', comment: ' Ждём команду Б ' })
   assert.equal(value.teams, 'TeamA/Платформа')
-  assert.equal(value.comment, 'Ждём Финтех')
+  assert.equal(value.comment, 'Ждём команду Б')
   assert.deepEqual(value.stages.analyze, { sprint: 2, resources: 'SA' })
 })
 
@@ -73,7 +73,7 @@ test('одна команда task edit: стадия, план, коммент�
   assert.deepEqual(args, [
     'task', 'edit', 'PO-140', '-s', 'OKR-ADDED',
     '--plan', formatOkrPlan(parsed(FORM)),
-    '--append-notes', 'OKR: Ждём Финтех',
+    '--append-notes', 'OKR: Ждём команду Б',
     '--add-ref', FORM.confluence,
     '--plain',
   ])

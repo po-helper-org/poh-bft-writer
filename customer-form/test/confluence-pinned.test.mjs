@@ -1,4 +1,4 @@
-// «Настройки → Confluence»: рекомендуемые страницы-родители — первыми в окне отправки БФТ.
+// «Настройки → Интеграции → Confluence»: рекомендуемые страницы-родители — первыми в окне отправки БФТ.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp } from 'node:fs/promises'
