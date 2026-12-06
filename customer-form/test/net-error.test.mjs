@@ -32,7 +32,7 @@ test('скрипты сторожа синтаксически целы и по�
 })
 
 // Сторож на подставных docker/getent: сервер видит внутренний адрес, контейнер — публичный.
-function runWatch(containerIp, rounds) {
+function runWatch(containerIp, rounds, { lock = 'free' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dnswatch-'))
   const harness = join(root, 'harness'), bin = join(root, 'bin'), state = join(root, 'state')
   mkdirSync(join(harness, 'deploy'), { recursive: true }); mkdirSync(bin)
@@ -43,8 +43,11 @@ function runWatch(containerIp, rounds) {
   sh('getent', 'echo "10.1.2.3 $2"')
   sh('pgrep', 'exit 1')
   sh('logger', 'exit 0')
+  // Замок выкладки: свободен — flock берёт его, занят — отказ.
+  sh('flock', lock === 'busy' ? 'exit 1' : 'exit 0')
+  // Адрес JIRA — из настроек портала (jiraBrowse в portal-settings/jira.json контейнера customer-web).
   sh('docker', `echo "$*" >> ${log}
-case "$1" in inspect) echo true ;; exec) echo ${containerIp} ;; esac`)
+case "$1" in inspect) echo true ;; exec) case "$*" in *portal-settings*) echo https://jira.corp.example/ ;; *) echo ${containerIp} ;; esac ;; esac`)
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_STATE_HOME: state, CORP_DNS_CONTAINERS: 'confluence-publisher' }
   for (let i = 0; i < rounds; i++) spawnSync('bash', [join(harness, 'deploy', 'corp-dns-watch.sh')], { env })
   return existsSync(log) ? readFileSync(log, 'utf8') : ''
@@ -57,4 +60,16 @@ test('сторож: разошёлся DNS два раза подряд — пе
 
 test('сторож: адреса совпадают — не трогает', () => {
   assert.ok(!/restart/.test(runWatch('10.1.2.3', 3)))
+})
+
+test('сторож: хосты — Confluence из .env и jiraBrowse из настроек портала (JIRA_BASE_URL больше нет)', () => {
+  const log = runWatch('10.1.2.3', 1)
+  assert.match(log, /exec poh-bft-portal-customer-web-1 node -e .*portal-settings/)
+  assert.match(log, /exec poh-bft-portal-confluence-publisher-1 node -e .* wiki\.corp\.example/)
+  assert.match(log, /exec poh-bft-portal-confluence-publisher-1 node -e .* jira\.corp\.example/)
+  assert.doesNotMatch(readFileSync(join(SCRIPTS, 'corp-dns-watch.sh'), 'utf8'), /JIRA_BASE_URL/)
+})
+
+test('сторож: замок выкладки занят — молчит и Docker не трогает', () => {
+  assert.equal(runWatch('203.0.113.7', 3, { lock: 'busy' }), '')
 })

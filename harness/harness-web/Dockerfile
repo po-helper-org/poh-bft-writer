@@ -4,44 +4,52 @@
 #
 #   docker build -f harness/harness-web/Dockerfile -t poh-harness-web:local .
 #
-# Три стадии: сборка плагина (pnpm) → профиль (npm, пин версии dsh) → рантайм.
-FROM node:22-bookworm-slim AS plugins
+# Стадии: npm 11 (общая база) → сборка плагинов → профиль (npm, пин версии dsh) → рантайм.
+# Пакеты с lock-файлом в git ставятся `npm ci` (ровно зафиксированные версии); `npm install`
+# — только там, где lock-файла нет: доска «Планирования», speech-ru и профиль из шаблона.
+
+# npm 11: npm 10 из node:22 без lock-файла падает на разборе peer-набора свежих зависимостей
+# («edgesOut» в arborist) — нужен стадиям, где lock-файла нет.
+FROM node:22-bookworm-slim AS npm11
+RUN npm install -g npm@11.20.0 --no-audit --no-fund
+
+FROM npm11 AS plugins
 WORKDIR /src
-# npm 11: npm 10 из node:22 без lock-файла падает на разборе peer-набора свежих зависимостей («edgesOut» в arborist)
-RUN npm install -g npm@11.20.0 --no-audit --no-fund && corepack enable && corepack prepare pnpm@11.7.0 --activate
+RUN corepack enable && corepack prepare pnpm@11.7.0 --activate
 COPY plugin/package.json plugin/pnpm-lock.yaml plugin/tsconfig*.json plugin/tsdown.config.ts ./plugin/
 COPY plugin/src ./plugin/src
 COPY plugin/cordis.patch.yml ./plugin/
 RUN cd plugin && pnpm install --frozen-lockfile && pnpm build
-# customer-form (ADR-0007): npm — lock-файла нет
-COPY customer-form/package.json customer-form/tsconfig*.json customer-form/tsdown.config.ts ./customer-form/
+# customer-form (ADR-0007): npm ci по lock-файлу
+COPY customer-form/package.json customer-form/package-lock.json customer-form/tsconfig*.json customer-form/tsdown.config.ts ./customer-form/
 COPY customer-form/src ./customer-form/src
 COPY customer-form/cordis.patch.yml ./customer-form/
-RUN cd customer-form && npm install --no-audit --no-fund && npm run build
-# Доска «Планирования» (ADR-0025): Excalidraw одним бандлом board.js/board.css, без CDN; node_modules не берём дальше
+RUN cd customer-form && npm ci --no-audit --no-fund && npm run build
+# Доска «Планирования» (ADR-0025): Excalidraw одним бандлом board.js/board.css, без CDN; node_modules не берём дальше.
+# Lock-файла нет — npm install.
 COPY customer-form/board/package.json customer-form/board/build.mjs ./customer-form/board/
 COPY customer-form/board/src ./customer-form/board/src
 RUN cd customer-form/board && npm install --no-audit --no-fund && npm run build && rm -rf node_modules
 # bft-manager (ADR-0009): «Управление БФТ» для PO поверх API Vikunja
-COPY bft-manager/package.json bft-manager/tsconfig*.json bft-manager/tsdown.config.ts bft-manager/cordis.patch.yml ./bft-manager/
+COPY bft-manager/package.json bft-manager/package-lock.json bft-manager/tsconfig*.json bft-manager/tsdown.config.ts bft-manager/cordis.patch.yml ./bft-manager/
 COPY bft-manager/src ./bft-manager/src
 COPY bft-manager/test ./bft-manager/test
-RUN cd bft-manager && npm install --no-audit --no-fund && npm run build && npm test
+RUN cd bft-manager && npm ci --no-audit --no-fund && npm run build && npm test
 # data-sources: Jira/Confluence через шлюз источников по токену (только чтение, ADR-0015)
-COPY data-sources/package.json data-sources/tsconfig*.json data-sources/tsdown.config.ts data-sources/cordis.patch.yml ./data-sources/
+COPY data-sources/package.json data-sources/package-lock.json data-sources/tsconfig*.json data-sources/tsdown.config.ts data-sources/cordis.patch.yml ./data-sources/
 COPY data-sources/src ./data-sources/src
 COPY data-sources/test ./data-sources/test
-RUN cd data-sources && npm install --no-audit --no-fund && npm run build && npm test
-# speech-ru (ADR-0008): распознавание русской речи для голосового ввода
+RUN cd data-sources && npm ci --no-audit --no-fund && npm run build && npm test
+# speech-ru (ADR-0008): распознавание русской речи для голосового ввода; lock-файла нет — npm install
 COPY speech-ru/package.json speech-ru/tsconfig.json speech-ru/cordis.patch.yml ./speech-ru/
 COPY speech-ru/src ./speech-ru/src
 COPY speech-ru/test ./speech-ru/test
 RUN cd speech-ru && npm install --no-audit --no-fund && npm test
 
-FROM node:22-bookworm-slim AS profile
+# Профиль собирается из шаблона package.json.in — lock-файла нет, npm 11 из базы.
+FROM npm11 AS profile
 ARG DSH_VERSION=0.2.2-rc.1
 WORKDIR /seed
-RUN npm install -g npm@11.20.0 --no-audit --no-fund
 COPY harness/profile/package.json.in ./package.json.in
 COPY --from=plugins /src/plugin ./plugin
 COPY --from=plugins /src/customer-form ./customer-form
