@@ -262,6 +262,26 @@ test('истории до правила «В работу ждёт БФТ» ч�
   assert.equal(reduce(run(ev('briefApproved')), seen).stage, 'deep', 'без опций — новое правило')
 })
 
+test('ответы формы — ИИ-агенту (applyBy: agent): событие в хронике и во «Входящих», пересборки нет', () => {
+  const event = answered(at(1), { author: 'Мария Тестова' })
+  delete event.data.rebuildAfterMs
+  event.data.applyBy = 'agent'
+  const s = reduce(agreed(), event)
+  assert.equal(s.rebuild, undefined, 'таймер пересборки не заводится')
+  assert.equal(s.stage, 'agreement', 'стадия прежняя — документ не блокируется')
+  assert.equal(s.inbox.length, 1)
+  assert.equal(s.inbox[0].rebuild.state, 'skipped')
+  assert.match(s.inbox[0].rebuild.reason, /ИИ-агент/)
+  assert.equal(s.timeline.at(-1).kind, 'formAnswered')
+})
+
+test('старое событие без applyBy и без паузы — прежняя причина (повтор истории не меняется)', () => {
+  const event = answered(at(1), {})
+  delete event.data.rebuildAfterMs
+  const s = reduce(agreed(), event)
+  assert.equal(s.inbox[0].rebuild.reason, 'пересборку по ответам цикл не ведёт')
+})
+
 // Публикация в Confluence / JIRA = проработка БФТ завершена → «Оценка» (правило владельца).
 const seenCol = (to, at = '2026-11-20T09:00:00.000Z') => ({ eventId: `col:${to}:${at}`, at, actor: { kind: 'po' }, kind: 'trackerObserved', data: { to } })
 const published = (target, at = '2026-12-01T12:00:00.000Z') => ({ eventId: `published:${target}:${at}`, at, actor: { kind: 'system' }, kind: 'published', data: { target, url: 'https://wiki.example/page' } })

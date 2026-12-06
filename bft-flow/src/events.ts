@@ -70,6 +70,8 @@ export interface BftEvent {
     error?: string
     /** formAnswered: через сколько после ответа пересобрать полный БФТ (пауза — отвечают пачкой). */
     rebuildAfterMs?: number
+    /** formAnswered: ответы вносит ИИ-агент точечными правками (ADR-0027, дополнение) — пересборки нет. */
+    applyBy?: 'agent'
     /** published: куда отправлен БФТ и ссылка на страницу / эпик. */
     target?: 'confluence' | 'jira'
     url?: string

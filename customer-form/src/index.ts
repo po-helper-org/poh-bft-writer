@@ -31,6 +31,7 @@ import { FAST_ROOT, fastFiles, fastPagePath, fastProgress, fastSlug, fastState, 
 import { customerDeepPage, customerFastPage, deepFailedPage, waitingPage } from './fast-page.js'
 import { requestsError, requestsList, requestsShell } from './requests-page.js'
 import { failStaleDeep, requestDeep } from './deep-watch.js'
+import { formRevisions, pendingAnswers } from './form-remarks.js'
 import { buildDeep, type DeepJudgeInput, fixQueries, goldenCanon, saveDeepState, searchQueries, deepFiles, readDeepState, readIntake, reconSubject, sourcesForModel, triageFindings, type DeepRoute, type DeepState, type LlmLike, type ReconSubject, type SourcesStatus, type TriageItem, type TriageVerdict } from './bft-deep.js'
 import { EXPORT_TYPES, exportDocument, type ExportFormat } from './export.js'
 import { buildFastFromPrimary, type PrimaryDoc } from './primary.js'
@@ -66,7 +67,7 @@ import { formInfo, type FormInfo } from './info-form.js'
 import { withPageTheme } from './page-theme.js'
 import { bftFastPage } from './bft-fast-route.js'
 import { withAgent } from './agent-page.js'
-import { canUndo, dshModel, newRevision, normalizeRemarks, planQueue, poWords, queueRemarks, readRevisions, reviewDue, reviseDeep, revisionsContext, saveRevisions, sinceReview, undoRevision, type Revision, type TextModel } from './bft-revise.js'
+import { canUndo, dshModel, newRevision, normalizeRemarks, planQueue, poWords, queueRemarks, readRevisions, reviewAfterForm, reviewDue, reviseDeep, revisionsContext, saveRevisions, sinceReview, undoRevision, type Revision, type TextModel } from './bft-revise.js'
 import { docRevOf, pickBlocks } from './doc-sections.js'
 import { reviewAgentFrom, reviewAgentModel } from './review-agent.js'
 import { ProviderHealth } from './provider-health.js'
@@ -289,6 +290,11 @@ export function apply(ctx: HarnessContext): void {
   const lifecycle = sharedLifecycle()
   /** Пауза после последнего ответа формы до пересборки БФТ: отвечают пачкой — собираем один раз (таймер — в цикле, шаг 2). */
   const FORM_REBUILD_MS = Number(process.env.FORM_REBUILD_MS ?? 120_000)
+  /**
+   * Ответы формы (ADR-0027, дополнение): по умолчанию — точечными правками ИИ-агента, без
+   * полной пересборки. FORM_ANSWERS=rebuild — прежний путь (пауза и пересборка циклом).
+   */
+  const FORM_ANSWERS_REBUILD = process.env.FORM_ANSWERS === 'rebuild'
   /** Свести с циклом сразу (не ждать сверки раз в минуту) — например, после ответов формы. */
   /** true — все события заявки доставлены в цикл; false — Temporal выключен или недоступен (дошлёт сверка). */
   let syncLifecycleNow: (sessionIds: string[]) => Promise<boolean> = async () => false
@@ -315,7 +321,7 @@ export function apply(ctx: HarnessContext): void {
       const demo = sharedDemos().get(item.sessionId)
       const demoApprovedAt = demo?.approvedAt ?? ticket?.demoApprovedAt
       return {
-        taskId: item.taskId, title: item.title, created: item.created, now: new Date().toISOString(), rebuildAfterMs: FORM_REBUILD_MS,
+        taskId: item.taskId, title: item.title, created: item.created, now: new Date().toISOString(), ...(FORM_ANSWERS_REBUILD ? { rebuildAfterMs: FORM_REBUILD_MS } : { formApplyBy: 'agent' as const }),
         ...(item.status ? { status: item.status } : {}),
         ...(demo ? { demo: { rev: demo.rev, ...(demoApprovedAt ? { approvedAt: demoApprovedAt } : {}) } } : {}),
         ...(fast && builtAt ? { fast: { rev: fast.rev, builtAt, ...(fast.approvedAt ? { approvedAt: fast.approvedAt } : {}) } } : {}),
@@ -672,8 +678,10 @@ export function apply(ctx: HarnessContext): void {
       const fast = fastFiles(FAST_ROOT, slug)
       if (req.lastSubmitAt) {
         const deep = await readDeepState(deepFiles(fast, slug))
-        // Ответы уже учтены сборкой, начатой после них, — повторять не нужно.
-        if (deep?.startedAt && deep.startedAt > req.lastSubmitAt) return skipped('ответы уже учтены сборкой')
+        // Ответы уже учтены ГОТОВОЙ сборкой, начатой после них, — повторять не нужно. «building»
+        // здесь — прерванная попытка (своя сборка в этом процессе уже дождалась выше): заявка #7
+        // после рестарта портала получила «учтено» от собственной оборванной попытки и зависла.
+        if (deep?.stage === 'ready' && deep.startedAt > req.lastSubmitAt) return skipped('ответы уже учтены сборкой')
       }
       if (!deepRuntime) throw new Error('модель портала недоступна (ctx.llm)')
       const ticket = await backlog.find(req.sessionId)
@@ -809,7 +817,7 @@ export function apply(ctx: HarnessContext): void {
     const last = form?.lastSubmitAt
     if (!last) return { started: false, reason: 'ответов в форме нет' }
     // Ответы уже учтены сборкой, начатой после них, — повторять не нужно.
-    if (doc.deep?.startedAt && doc.deep.startedAt > last) return { started: false, reason: 'ответы уже учтены сборкой' }
+    if (doc.deep?.stage === 'ready' && doc.deep.startedAt > last) return { started: false, reason: 'ответы уже учтены сборкой' }
     const ticket = await backlog.find(req.sessionId)
     if (!ticket) return { started: false, reason: 'заявка не найдена в трекере' }
     console.error(`[customer-form] форма ${slug}: ответы — пересобираю полный БФТ (по циклу заявки)`)
@@ -1254,6 +1262,8 @@ export function apply(ctx: HarnessContext): void {
             await writeFile(answersPath(opened.doc.files.dir), answersMarkdown(form), 'utf8')
             const taskId = Number(/^zayavka-(\d+)$/.exec(form.slug)?.[1])
             if (taskId) void mirrorRequest(taskId, form.sessionId)
+            // Ответы — замечаниями в очередь ИИ-агента правок (документ не блокируется, пересборки нет).
+            void queueFormAnswers(form.slug, form.sessionId).catch((e) => console.error(`[customer-form] форма ${form.slug}: ответы не поставлены агенту:`, e))
             return { ...res, at: form.lastSubmitAt, sessionId: form.sessionId }
           }
           return res
@@ -1266,7 +1276,7 @@ export function apply(ctx: HarnessContext): void {
           : false
         return Response.json({
           ok: true, saved: result.saved, ...('at' in result && result.at ? { at: result.at } : {}), recorded,
-          ...(lifecycle.enabled ? { rebuildAfterMs: FORM_REBUILD_MS } : {}),
+          ...(FORM_ANSWERS_REBUILD ? (lifecycle.enabled ? { rebuildAfterMs: FORM_REBUILD_MS } : {}) : { agent: true }),
         }, { headers: PUBLIC_HEADERS })
       },
     }), 'customer-form: ответы формы вопросов')
@@ -1489,11 +1499,12 @@ export function apply(ctx: HarnessContext): void {
         const ticket = sessionId ? await backlog.find(sessionId).catch(() => undefined) : undefined
         if (!ticket) return Response.json({ ok: false, error: 'нет такой заявки' }, { status: 404, headers })
         const files = fastFiles(FAST_ROOT, fastSlug(ticket.taskId))
-        const [form, cycle] = await Promise.all([
+        const [form, cycle, revisions] = await Promise.all([
           formOfRequest(files.dir).catch(() => undefined),
           lifecycle.enabled ? lifecycle.inbox(ticket.taskId) : Promise.resolve(undefined),
+          readRevisions(files).catch(() => [] as Revision[]),
         ])
-        return Response.json({ ok: true, ...inboxView(form, cycle) }, { headers })
+        return Response.json({ ok: true, ...inboxView(form, cycle, revisions) }, { headers })
       },
     }), 'customer-form: входящие события заявки')
 
@@ -1872,6 +1883,29 @@ export function apply(ctx: HarnessContext): void {
       if (!deepRuntime) return Response.json({ error: 'модель портала недоступна' }, { status: 503 })
       return undefined
     }
+    /**
+     * Ответы формы → замечания агенту (ADR-0027, дополнение): ещё не поставленные ответы
+     * (form-remarks.ts) — в очередь заявки, по одному. Зовётся при отправке формы и при опросе
+     * статуса агента: документ собирался в момент ответа — ответы встанут, когда он готов.
+     */
+    const queueFormAnswers = async (slug: string, sessionId: string): Promise<number> => {
+      if (FORM_ANSWERS_REBUILD || deepRunning.has(slug)) return 0
+      const fast = fastFiles(FAST_ROOT, slug)
+      const form = await formOfRequest(fast.dir).catch(() => undefined)
+      if (!form || form.sessionId !== sessionId || !Object.keys(form.answers).length) return 0
+      const doc = await deepDocOf(slug)
+      const added = await withRevisions(slug, async (list) => {
+        const tasks = formRevisions(form, pendingAnswers(form, { md: doc.md, ...(doc.deep ? { stage: doc.deep.stage, startedAt: doc.deep.startedAt } : {}) }, list), doc.md)
+        if (!tasks.length) return { value: 0 }
+        const p = planQueue(list, tasks, BOOT_AT)
+        return p.add.length ? { list: [...list, ...p.add], value: p.add.length } : { value: 0 }
+      })
+      if (!added) return 0
+      console.error(`[customer-form] форма ${slug}: ответов агенту — ${added} (точечные правки, без пересборки)`)
+      const ticket = await backlog.find(sessionId).catch(() => undefined)
+      if (ticket && deepRuntime) drainQueue(ticket, slug, sessionId)
+      return added
+    }
     scoped.effect(() => register({
       path: '/api/customer-form.bftRevise',
       methods: ['POST'],
@@ -1929,6 +1963,7 @@ export function apply(ctx: HarnessContext): void {
         const sessionId = new URL(request.url).searchParams.get('session') ?? ''
         const got = await revisable(sessionId)
         if ('error' in got) return Response.json({ error: got.error }, { status: got.status })
+        await queueFormAnswers(got.slug, sessionId).catch(() => 0)
         const list = await readRevisions(got.fast)
         const running = reviseRunning.has(got.slug)
         // Очередь, оставшаяся после рестарта, — дальше; правка, оборванная рестартом, — не «пишет вечно».
@@ -1937,8 +1972,9 @@ export function apply(ctx: HarnessContext): void {
           ? { ...r, stage: 'failed' as const, error: 'прервано перезапуском портала — отправьте замечание ещё раз' } : r)
         return Response.json({
           ok: true, running: running || items.some((r) => r.stage === 'queued'), deep: got.deep?.stage ?? null, deepAt: got.deep?.finishedAt ?? null,
-          reviewDue: reviewDue(items),
-          items: items.slice(-40).reverse().map(({ backup: _b, changes: _c, ...r }) => ({ ...r, undoable: canUndo(items, r.id) })),
+          reviewDue: reviewDue(items), reviewAfterForm: reviewAfterForm(items),
+          items: items.slice(-40).reverse().map(({ backup: _b, changes: _c, ...r }) => ({ ...r, undoable: canUndo(items, r.id),
+            ...(r.origin ? { originUrl: `${formUrl(r.origin.formId)}#q-${encodeURIComponent(r.origin.qid)}` } : {}) })),
         }, { headers: { 'cache-control': 'no-store' } })
       },
     }), 'customer-form: /api/customer-form.bftReviseStatus')

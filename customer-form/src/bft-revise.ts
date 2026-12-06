@@ -20,6 +20,7 @@ import { CANON_ID, ID_RE, parseCanon, renderRow, splitRow } from './canon-table.
 import { canonOf } from './forms.js'
 import { changedBlocks } from './doc-sections.js'
 import { collectQuestions } from './questions.js'
+import type { RemarkOrigin } from './form-remarks.js'
 import { balanceMessage, isBalanceError, type ProviderHealth } from './provider-health.js'
 
 /** ref — метка замечания на странице (ts комментария): по ней страница закрывает внесённое. */
@@ -58,6 +59,8 @@ export interface Revision {
   scope?: string
   /** Пометка для колонки: например, у основной модели закончился баланс и правила запасная. */
   notice?: string
+  /** Замечание пришло ответом формы вопросов (ADR-0027): подпись и ссылка на вопрос в колонке. */
+  origin?: RemarkOrigin
 }
 
 export const REVISE_LIMITS = { remarks: 30, text: 2000, quote: 500, section: 200, author: 120, ref: 64, history: 200 }
@@ -535,6 +538,11 @@ export function reviewDue(list: readonly Revision[]): boolean {
   const lastReview = [...list].reverse().findIndex((r) => r.kind === 'review' && r.stage === 'ready')
   const after = lastReview < 0 ? list : list.slice(list.length - lastReview)
   return effective(after).some((r) => r.kind === 'revise')
+}
+
+/** Среди правок с прошлого ревью есть ответы формы: точка ревью подсказывает, почему она горит. */
+export function reviewAfterForm(list: readonly Revision[]): boolean {
+  return reviewDue(list) && sinceReview(list).some((r) => r.origin?.kind === 'form')
 }
 
 /** Локальные правки с прошлого ревью — вход полного ревью. */
