@@ -8,10 +8,14 @@
 # TLS «не тот сертификат», публикация «Confluence не ответил (fetch failed)».
 #
 # Раз в минуту (таймер systemd --user corp-dns-watch, ставит install-corp-dns-watch.sh):
-# для каждого имени (хосты CONFLUENCE_PUBLISH_URL и JIRA_BASE_URL из harness/.env плюс
-# CORP_DNS_PROBE_HOSTS через запятую) сравнивает адрес на сервере и в контейнере.
+# для каждого имени сравнивает адрес на сервере и в контейнере. Имена:
+#   - CORP_DNS_PROBE_HOSTS из harness/.env (через запятую; задаётся в server.env);
+#   - хост CONFLUENCE_PUBLISH_URL из harness/.env;
+#   - хост jiraBrowse из настроек портала («Интеграции → JIRA», portal-settings/jira.json
+#     в контейнере customer-web) — адрес JIRA в окружении больше не хранится.
 # Разошлись два раза подряд и сервер видит имя, — перезапуск этого контейнера (Docker
-# при старте берёт актуальный DNS). Во время выкладки (идёт docker compose/build) молчит.
+# при старте берёт актуальный DNS). Во время выкладки молчит: выкладка держит замок
+# ~/<каталог портала>/.deploy.lock (deploy-server.sh), сторож берёт его же без ожидания.
 #
 #   bash corp-dns-watch.sh          # одна проверка (для таймера)
 #   bash corp-dns-watch.sh --dry    # только показать, ничего не перезапускать
@@ -28,15 +32,28 @@ mkdir -p "$STATE"
 env_value() { grep -E "^$1=" "$HARNESS/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"'"'"; }
 host_of() { printf '%s' "$1" | sed -E 's#^[a-zA-Z]+://##; s#[/:?].*$##'; }
 
-hosts=""
-for var in CONFLUENCE_PUBLISH_URL JIRA_BASE_URL; do
-  h=$(host_of "$(env_value "$var")"); [ -n "$h" ] && hosts="$hosts $h"
-done
-for h in $(env_value CORP_DNS_PROBE_HOSTS | tr ',' ' '); do hosts="$hosts $h"; done
-[ -n "${hosts// /}" ] || exit 0
+# Выкладка пересоздаёт контейнеры сама — не мешать ей: замок занят — выходим молча.
+# fd 9 держится до конца проверки, чтобы выкладка не началась посреди перезапуска.
+LOCK=${CORP_DNS_LOCK:-$(dirname "$HARNESS")/.deploy.lock}
+if command -v flock > /dev/null; then
+  exec 9>> "$LOCK" || exit 0
+  flock -n 9 || exit 0
+else
+  # Нет flock (не Linux) — по-старому: идёт сборка или подъём контейнеров — молчим.
+  pgrep -f "docker(-compose| compose) (up|build)|docker build" > /dev/null && exit 0
+fi
 
-# Выкладка пересоздаёт контейнеры сама — не мешать ей.
-pgrep -f "docker(-compose| compose) (up|build)|docker build" > /dev/null && exit 0
+# Адрес JIRA — переменная jiraBrowse настроек портала (её читает customer-web).
+jira_browse() {
+  docker exec "$PROJECT-customer-web-1" node -e "try{const p=require('path').join(process.env.DSH_HOME||'/data','portal-settings','jira.json');console.log((JSON.parse(require('fs').readFileSync(p,'utf8')).vars||{}).jiraBrowse||'')}catch{}" 2>/dev/null
+}
+
+hosts=""
+for h in $(env_value CORP_DNS_PROBE_HOSTS | tr ',' ' '); do hosts="$hosts $h"; done
+for url in "$(env_value CONFLUENCE_PUBLISH_URL)" "$(jira_browse)"; do
+  h=$(host_of "$url"); [ -n "$h" ] && case " $hosts " in *" $h "*) ;; *) hosts="$hosts $h" ;; esac
+done
+[ -n "${hosts// /}" ] || exit 0
 
 # Без ассоциативных массивов (переносимо): к перезапуску — файлы в $STATE/restart.
 rm -rf "$STATE/restart"; mkdir -p "$STATE/restart"

@@ -1,5 +1,5 @@
 /**
- * Модели портала (ADR-0012): выбор администратора в «Настройках → Портал».
+ * Модели портала (ADR-0012): выбор администратора в «Настройках → Модели ИИ».
  *
  * - модель чата — модель dsh по умолчанию (`agentDefaultModel`);
  * - модель полного БФТ — отдельно; не выбрана — та же, что у чата;
@@ -34,7 +34,7 @@ export interface PortalModels {
   /** Полное ревью; нет — агент полного ревью, если настроен, иначе модель полного БФТ. */
   review?: ModelRoute
   /**
-   * Подключение к шлюзу агентов (Responses API) — из «Настройки → Портал»;
+   * Подключение к шлюзу агентов (Responses API) — из «Настройки → Модели ИИ»;
    * нет — из окружения (BFT_REVIEW_AGENT_*). Ключ наружу не отдаётся.
    */
   agent?: AgentConnection
@@ -95,7 +95,7 @@ export async function writePortalModels(models: PortalModels): Promise<void> {
 }
 
 /**
- * Тело POST от раздела «Портал»: `chat`, `deep`, `local`, `review` — маршрут или null
+ * Тело POST от раздела «Модели ИИ»: `chat`, `deep`, `local`, `review` — маршрут или null
  * («как по умолчанию»); отсутствующее поле не меняется.
  */
 export function mergePortalModels(current: PortalModels, body: unknown): PortalModels {

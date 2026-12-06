@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-// «Настройки → Confluence» (ADR-0028, дополнение): администратор добавляет рекомендуемую страницу,
+// «Настройки → Интеграции → Confluence» (ADR-0028, дополнение): администратор добавляет рекомендуемую страницу,
 // в окне отправки она первая (★). Ничего не публикует. Запуск — harness/e2e-confluence-pinned.sh.
 const PORTAL = process.env.PORTAL_URL ?? 'http://127.0.0.1:3082'
 const SESSION = process.env.LIVE_SESSION ?? ''

@@ -58,7 +58,7 @@ test('JSON-ответы: данные как есть, ошибка портал
 
 // ── Маршрут POST confluencePublish: повтор не публикует дважды ──────────────
 
-async function setup({ start } = {}) {
+async function setup({ start, admin = true } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'cf-retry-'))
   await writeFile(join(dir, 'bft.md'), '# БФТ', 'utf8')
   const routes = new Map()
@@ -74,10 +74,33 @@ async function setup({ start } = {}) {
     confluence: () => undefined,
     configured: () => true,
     flow,
+    isAdmin: () => admin,
   })
   const publish = (body) => routes.get('/api/customer-form.confluencePublish').fetch(new Request('http://portal.test/bft/api/customer-form.confluencePublish', { method: 'POST', body: JSON.stringify(body) }))
-  return { dir, starts, publish }
+  const get = (name, query) => routes.get(`/api/customer-form.${name}`).fetch(new Request(`http://portal.test/bft/api/customer-form.${name}?${query}`))
+  return { dir, starts, publish, get }
 }
+
+test('заказчик (не PO и не администратор): поиск и отправка — 403, ход и ссылка — доступны', async () => {
+  const { starts, publish, get } = await setup({ admin: false })
+  const sent = await publish({ session: 'sess', parent: { id: '100', title: 'Родитель' } })
+  assert.equal(sent.status, 403)
+  assert.match((await sent.json()).error, /PO или администратор/)
+  assert.equal(starts.length, 0)
+  const search = await get('confluenceSearch', 'session=sess&q=БФТ')
+  assert.equal(search.status, 403)
+  assert.equal((await get('confluenceProgress', 'session=sess')).status, 200)
+})
+
+test('PO/администратор: поиск и отправка — 200', async () => {
+  const { starts, publish, get } = await setup({ admin: true })
+  const sent = await publish({ session: 'sess', parent: { id: '100', title: 'Родитель' } })
+  assert.equal(sent.status, 200)
+  assert.equal(starts.length, 1)
+  const search = await get('confluenceSearch', 'session=sess&q=' + encodeURIComponent('https://wiki.example.test/pages/viewpage.action?pageId=5'))
+  assert.equal(search.status, 200)
+  assert.ok(Array.isArray((await search.json()).results))
+})
 
 test('повтор POST с тем же ключом попытки (ответ на первый потерялся) — тот же workflow, без второй публикации', async () => {
   const { dir, starts, publish } = await setup()

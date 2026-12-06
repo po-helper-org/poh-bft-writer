@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Живой E2E «Настройки → Confluence»: рекомендуемая страница — первой в окне отправки. На сервере:
+# Живой E2E «Настройки → Интеграции → Confluence»: рекомендуемая страница — первой в окне отправки. На сервере:
 #   bash ~/<DEPLOY_DIR>/harness/e2e-confluence-pinned.sh <ссылка на страницу> [<sessionId>]
 # Входит администратором (кука из ADMIN_PASSWORD в harness/.env, не печатается), ничего не публикует.
 set -euo pipefail

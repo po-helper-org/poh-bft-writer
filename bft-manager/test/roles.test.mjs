@@ -1,7 +1,7 @@
 // Роли заявки (ADR-0032): отметки-комментарии, разбор, назначение через узел.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { BftBoards, BadRequest } from '../lib/boards.js'
+import { BftBoards, BadRequest, ROLE_MARKS_TTL_MS } from '../lib/boards.js'
 import { currentRoles, roleComment, roleMarkLabel, roleOfComment, rolesOfComments, ROLES } from '../lib/model.js'
 
 const anna = { id: 2, username: 'anna', name: 'Анна Петрова' }
@@ -46,6 +46,7 @@ function fakeTracker() {
     cfg: { url: 'http://tracker', publicUrl: '', user: 'u', password: '' },
     calls,
     task,
+    comments,
     async get(path) {
       calls.push(['GET', path])
       if (path === '/projects') return [{ id: 1, title: 'БФТ 2026 Q4', owner: anna, views: [{ id: 10, title: 'Запросы', view_kind: 'kanban' }, { id: 11, title: 'БФТ-требования', view_kind: 'kanban' }] }]
@@ -54,7 +55,10 @@ function fakeTracker() {
       if (path === '/projects/1/views/11/buckets') return buckets(['Backlog', 'Взято в аналитику', 'Первичный БФТ', 'Ожидает согласования', 'Утвержден заказчиком', 'Отменен'])
       if (path === '/projects/1/projectusers') return [ivan]
       if (path === '/tasks/5') return structuredClone(task)
-      if (path === '/tasks/5/comments') return comments[5]
+      if (path === '/tasks/5/comments') return structuredClone(comments[5])
+      // Загрузка доски: вид отдаёт колонки с задачами; #5 — в «Создан» доски запросов.
+      const view = /^\/projects\/1\/views\/(10|11)\/tasks\?/.exec(path)
+      if (view) return view[1] === '10' ? buckets(['Создан']).map((b) => ({ ...b, tasks: [structuredClone(task)], count: 1 })) : buckets(['Backlog']).map((b) => ({ ...b, tasks: [], count: 0 }))
       throw new Error(`не ждали GET ${path}`)
     },
     async put(path, body) {
@@ -119,4 +123,34 @@ test('вложение задачи скачивается только с до�
   await assert.rejects(boards.attachment(5, 10), BadRequest)
   t.task.labels = []
   await assert.rejects(boards.attachment(5, 9), /не с досок/)
+})
+
+const cardOf = async (boards) => (await boards.overview()).requests.columns.flatMap((c) => c.cards).find((c) => c.id === 5)
+
+test('смена роли комментарием прямо в трекере видна на доске без рестарта: по task.updated и по TTL', async (t) => {
+  const tr = fakeTracker()
+  const boards = new BftBoards(tr)
+  assert.deepEqual((await cardOf(boards)).roles.po, ivan)
+
+  // Кто-то сменил PO комментарием в трекере, задача получила новый updated — видно сразу.
+  tr.comments[5].push({ comment: roleComment('po', anna), created: '2026-12-02T00:00:00Z' })
+  tr.task.updated = '2026-12-02T00:00:00Z'
+  assert.deepEqual((await cardOf(boards)).roles.po, anna)
+
+  // updated не изменился (Vikunja не трогает его на комментарий) — не позже TTL.
+  tr.comments[5].push({ comment: roleComment('po', ivan), created: '2026-12-03T00:00:00Z' })
+  assert.deepEqual((await cardOf(boards)).roles.po, anna, 'в пределах TTL — из кэша')
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + ROLE_MARKS_TTL_MS + 1 })
+  assert.deepEqual((await cardOf(boards)).roles.po, ivan, 'после TTL — перечитано')
+  t.mock.timers.reset()
+})
+
+test('назначение до первой загрузки доски: люди отметок — с настоящим id, не 0', async () => {
+  const tr = fakeTracker()
+  const boards = new BftBoards(tr)
+  // Ни одного overview: раньше отметки сопоставлялись с пустым списком людей → id 0.
+  await boards.setRole({ kind: 'requests', taskId: 5, role: 'techlead', personId: 2 })
+  const card = await cardOf(boards)
+  assert.deepEqual(card.roles, { po: ivan, techlead: anna })
+  assert.ok(card.roleLog.every((m) => m.person === null || m.person.id > 0), JSON.stringify(card.roleLog))
 })

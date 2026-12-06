@@ -254,7 +254,7 @@ const OKR_FORM = {
   teams: 'TeamA/Платформа',
   techLeads: '',
   executors: '',
-  comment: 'Ждём Финтех',
+  comment: 'Ждём команду Б',
 }
 const DEEP_TREE = {
   '/ws/.bft/documentation': ['po-140'],
@@ -278,7 +278,7 @@ test('добавить в OKR: стадия OKR-ADDED, план и коммен�
   assert.deepEqual(edit, [
     'task', 'edit', 'PO-140', '-s', 'OKR-ADDED',
     '--plan', 'quarter: 2026-Q4\nanalyze: спринт 3 / SA\ndev: спринт 4 / BE\nteams: TeamA/Платформа',
-    '--append-notes', 'OKR: Ждём Финтех',
+    '--append-notes', 'OKR: Ждём команду Б',
     '--add-ref', OKR_FORM.confluence,
     '--add-ref', OKR_FORM.epic,
     '--plain',

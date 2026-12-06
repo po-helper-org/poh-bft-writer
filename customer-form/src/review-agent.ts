@@ -20,7 +20,7 @@ export function reviewAgentFromEnv(env: NodeJS.ProcessEnv = process.env): Review
   return { url, key, ...(model ? { model } : {}) }
 }
 
-/** Подключение: из «Настройки → Портал», иначе из окружения. */
+/** Подключение: из «Настройки → Модели ИИ», иначе из окружения. */
 export function reviewAgentFrom(models: PortalModels, env: NodeJS.ProcessEnv = process.env): (ReviewAgent & { source: 'settings' | 'env' }) | undefined {
   if (models.agent) return { ...models.agent, source: 'settings' }
   const fromEnv = reviewAgentFromEnv(env)

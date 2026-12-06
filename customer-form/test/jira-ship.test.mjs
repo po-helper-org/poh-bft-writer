@@ -172,9 +172,9 @@ test('маршрут настроек и проектов — только ад�
 })
 
 test('поля команды: {{@имя}} вливает объект, имена полей с подстановкой; объекты — строкой JSON, пустые — не передаются', () => {
-  const vars = { epicKey: 'TLND-5', epicLinkField: 'customfield_10101', storyFields: JSON.stringify({ customfield_200: { value: 'Live' }, labels: ['{{tag}}'] }), tag: 'bft', epicFields: '' }
+  const vars = { epicKey: 'DEMO-5', epicLinkField: 'customfield_10101', storyFields: JSON.stringify({ customfield_200: { value: 'Alpha' }, labels: ['{{tag}}'] }), tag: 'bft', epicFields: '' }
   const args = fill({ a: 1, additional_fields: { '{{epicLinkField}}': '{{epicKey}}', '...': '{{@storyFields}}' }, e: { '...': '{{@epicFields}}' } }, vars)
-  assert.deepEqual(args, { a: 1, additional_fields: { customfield_10101: 'TLND-5', customfield_200: { value: 'Live' }, labels: ['bft'] }, e: {} })
+  assert.deepEqual(args, { a: 1, additional_fields: { customfield_10101: 'DEMO-5', customfield_200: { value: 'Alpha' }, labels: ['bft'] }, e: {} })
   assert.deepEqual(toolArgs(args), { a: 1, additional_fields: JSON.stringify(args.additional_fields) })
   assert.throws(() => fill({ '...': '{{@x}}' }, { x: '[1]' }), /не объект JSON/)
   assert.throws(() => fill({ '...': 'просто текст' }, {}), /только \{\{@имя\}\}/)
@@ -182,32 +182,32 @@ test('поля команды: {{@имя}} вливает объект, имен
 
 test('команды в одном проекте: свой id, свои переменные и поля; эпик и история получают поля команды', async () => {
   const { settings, errors } = validateSettings({ ...defaultSettings(), projects: [
-    { key: 'GDSLV', name: 'GDS' },
-    { key: 'TLND', name: 'Live', id: 'tlnd-live', vars: { storyType: 'История' }, epicFields: { customfield_1: { value: 'Live' } }, storyFields: { customfield_1: { value: 'Live' } } },
-    { key: 'TLND', name: 'Финтех', id: 'TLND-FIN' },
+    { key: 'ACME', name: 'Acme' },
+    { key: 'DEMO', name: 'Альфа', id: 'demo-live', vars: { storyType: 'История' }, epicFields: { customfield_1: { value: 'Alpha' } }, storyFields: { customfield_1: { value: 'Alpha' } } },
+    { key: 'DEMO', name: 'Бета', id: 'DEMO-FIN' },
   ] })
   assert.deepEqual(errors, [])
-  assert.deepEqual(settings.projects.map(projectId), ['GDSLV', 'TLND-LIVE', 'TLND-FIN'])
-  assert.match(validateSettings({ ...defaultSettings(), projects: [{ key: 'TLND' }, { key: 'TLND' }] }).errors.join(), /повторяется/)
-  assert.match(validateSettings({ ...defaultSettings(), projects: [{ key: 'TLND', epicFields: [1] }] }).errors.join(), /epicFields/)
+  assert.deepEqual(settings.projects.map(projectId), ['ACME', 'DEMO-LIVE', 'DEMO-FIN'])
+  assert.match(validateSettings({ ...defaultSettings(), projects: [{ key: 'DEMO' }, { key: 'DEMO' }] }).errors.join(), /повторяется/)
+  assert.match(validateSettings({ ...defaultSettings(), projects: [{ key: 'DEMO', epicFields: [1] }] }).errors.join(), /epicFields/)
 
   const live = settings.projects[1]
   const calls = []
-  const acts = jiraActivities({ call: () => async (tool, args) => { calls.push(args); return JSON.stringify({ issue: { key: 'TLND-9' } }) }, reject: (m) => new Error(m) })
-  const vars = { ...shipVars({ ...DEFAULT_VARS, epicLinkField: 'customfield_10101' }, { taskId: 12, title: 'Bartello', project: live, confluenceUrl: 'https://wiki.example.test/p/2', confluenceTitle: 'БФТ' }), epicKey: 'TLND-8' }
+  const acts = jiraActivities({ call: () => async (tool, args) => { calls.push(args); return JSON.stringify({ issue: { key: 'DEMO-9' } }) }, reject: (m) => new Error(m) })
+  const vars = { ...shipVars({ ...DEFAULT_VARS, epicLinkField: 'customfield_10101' }, { taskId: 12, title: 'Демо-заявка', project: live, confluenceUrl: 'https://wiki.example.test/p/2', confluenceTitle: 'БФТ' }), epicKey: 'DEMO-8' }
   await acts.jiraStep({}, DEFAULT_STEPS[0], vars)
   await acts.jiraStep({}, DEFAULT_STEPS[2], vars)
-  assert.deepEqual(JSON.parse(calls[0].additional_fields), { customfield_1: { value: 'Live' } })
+  assert.deepEqual(JSON.parse(calls[0].additional_fields), { customfield_1: { value: 'Alpha' } })
   assert.equal(calls[1].issue_type, 'История', 'тип истории — свой у команды')
-  assert.deepEqual(JSON.parse(calls[1].additional_fields), { customfield_10101: 'TLND-8', customfield_1: { value: 'Live' } })
+  assert.deepEqual(JSON.parse(calls[1].additional_fields), { customfield_10101: 'DEMO-8', customfield_1: { value: 'Alpha' } })
 })
 
 test('«Повторить» после сбоя в тот же проект — продолжить с запомненного; другой проект или успех — заново', () => {
-  const failed = { status: 'failed', project: { key: 'GDSLV' }, steps: [{ key: 'epic', status: 'done' }, { key: 'link', status: 'done' }, { key: 'story', status: 'failed' }], vars: { epicKey: 'GDSLV-2445', project: 'GDSLV', confluenceUrl: 'u' } }
-  assert.deepEqual(resumeOf(failed, 'GDSLV'), { done: ['epic', 'link'], vars: { epicKey: 'GDSLV-2445' } })
-  assert.equal(resumeOf(failed, 'TLND-LIVE'), undefined)
-  assert.equal(resumeOf({ ...failed, status: 'done' }, 'GDSLV'), undefined)
-  assert.equal(resumeOf({ ...failed, steps: [{ key: 'epic', status: 'failed' }] }, 'GDSLV'), undefined)
+  const failed = { status: 'failed', project: { key: 'ACME' }, steps: [{ key: 'epic', status: 'done' }, { key: 'link', status: 'done' }, { key: 'story', status: 'failed' }], vars: { epicKey: 'ACME-2445', project: 'ACME', confluenceUrl: 'u' } }
+  assert.deepEqual(resumeOf(failed, 'ACME'), { done: ['epic', 'link'], vars: { epicKey: 'ACME-2445' } })
+  assert.equal(resumeOf(failed, 'DEMO-LIVE'), undefined)
+  assert.equal(resumeOf({ ...failed, status: 'done' }, 'ACME'), undefined)
+  assert.equal(resumeOf({ ...failed, steps: [{ key: 'epic', status: 'failed' }] }, 'ACME'), undefined)
 })
 
 /** Workflow истории как в проекте команды: статус → доступные переходы (имя → куда). */
@@ -240,7 +240,7 @@ test('закрытие истории: проход по цепочке до «�
   const j = fakeJira(flow, 'Бэклог')
   const acts = jiraActivities({ call: () => j.call, reject: (m) => Object.assign(new Error(m), { nonRetryable: true }) })
   const step = DEFAULT_STEPS.at(-1)
-  const r = await acts.jiraStep({}, step, { ...DEFAULT_VARS, storyKey: 'GDSLV-9' })
+  const r = await acts.jiraStep({}, step, { ...DEFAULT_VARS, storyKey: 'ACME-9' })
   assert.equal(j.status(), 'Закрыт')
   assert.deepEqual(j.done, ['Start PBR (skip Analysis)', 'Ready to Work', 'Start Work', 'Ready for Test (skip Review)', 'Start testing', 'Testing passed', 'Done', 'Done'])
   assert.ok(!j.done.includes('Cancel'), 'не отменой')

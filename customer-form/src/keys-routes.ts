@@ -24,7 +24,7 @@ export interface KeysDeps {
   /** Проверки связи по виду; нет — ключ без проверки. */
   checks: Partial<Record<KeyCheck, () => Promise<{ ok: boolean; text: string }>>>
   now?(): string
-  /** Ключи, заданные в других разделах настроек: имя → где (например, ключ агента — «Портал»). */
+  /** Ключи, заданные в других разделах настроек: имя → где (например, ключ агента — «Модели ИИ»). */
   external?(): Record<string, string>
 }
 

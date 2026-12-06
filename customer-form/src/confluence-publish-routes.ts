@@ -7,6 +7,9 @@
  *  POST customer-form.confluencePublish {session, parent} — старт workflow
  *  GET  customer-form.confluenceProgress?session= — ход отправки (query `progress` workflow)
  *
+ * Поиск и отправка — только PO и администратор (`isAdmin`, как «Отгрузить в прод → JIRA»), иначе 403;
+ * родители и ход открыты всем, кто видит заявку: заказчику нужна ссылка на опубликованную страницу.
+ *
  * Поиск — через read-only шлюз (ADR-0019, `materials.confluence`); запись — только в
  * активностях workflow (ключ публикации). Ход отправки живёт в Temporal, номер прогона —
  * в confluence-publish.json заявки: перезагрузка страницы продолжает показывать тот же ход.
@@ -21,6 +24,7 @@ import {
   type AncestorInfo, type ParentCandidate, type ParentRef, type ParentSuggestion, type PublishRequest, type PublishState,
 } from './confluence-publish.js'
 import { withPinned } from './confluence-pinned.js'
+import { jiraWorkflowId } from './jira-ship.js'
 
 type Register = (route: { path: string; methods: string[]; requestBody: 'buffered'; fetch(request: Request): Promise<Response> }) => () => void
 
@@ -92,7 +96,7 @@ export class PublishFlow {
   /** «Отгрузить в прод → JIRA» (ADR-0031): старт JiraShip. */
   async startJira(req: { taskId: number; run: number }): Promise<string> {
     const client = await this.connect()
-    const workflowId = `bft-${req.taskId}-jira-${req.run}`
+    const workflowId = jiraWorkflowId(req.taskId, req.run)
     await client.workflow.start('JiraShip', { workflowId, taskQueue: PUBLISH_TASK_QUEUE, args: [req], workflowIdReusePolicy: 'REJECT_DUPLICATE' })
     return workflowId
   }
@@ -141,12 +145,16 @@ export interface PublishRouteDeps {
   /** Адрес Confluence для записи задан (сам ключ — только у исполнителя публикации). */
   configured(): boolean
   flow: PublishFlow
+  /** PO или администратор портала: только они ищут страницы и отправляют (заказчик видит ссылку). */
+  isAdmin(request: Request): boolean
   who?(request: Request): string | undefined
   /** Отправка началась — запись в хронику цикла заявки. */
   started?(req: PublishRequest): Promise<void>
-  /** Рекомендуемые страницы из «Настройки → Confluence» — первыми в списке. */
+  /** Рекомендуемые страницы из «Настройки → Интеграции → Confluence» — первыми в списке. */
   pinned?(): ParentRef[]
 }
+
+const FORBIDDEN = 'Отправлять в Confluence может PO или администратор портала.'
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
 
@@ -264,6 +272,7 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
     register({
       path: '/api/customer-form.confluenceSearch', methods: ['GET'], requestBody: 'buffered',
       fetch: async (request) => {
+        if (!deps.isAdmin(request)) return json({ error: FORBIDDEN }, 403)
         const params = new URL(request.url).searchParams
         if (!(await deps.request(params.get('session') ?? ''))) return json({ error: 'Заявка не найдена' }, 404)
         return json(await resolve(params.get('q') ?? ''))
@@ -272,6 +281,7 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
     register({
       path: '/api/customer-form.confluencePublish', methods: ['POST'], requestBody: 'buffered',
       fetch: async (request) => {
+        if (!deps.isAdmin(request)) return json({ error: FORBIDDEN }, 403)
         const body = (await request.json().catch(() => ({}))) as { session?: unknown; attempt?: unknown; parent?: { id?: unknown; title?: unknown; space?: unknown; url?: unknown } }
         const sessionId = typeof body.session === 'string' ? body.session : ''
         const req = await deps.request(sessionId)
