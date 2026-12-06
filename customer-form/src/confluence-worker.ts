@@ -18,6 +18,7 @@ import { deepFiles, readDeepState } from './bft-deep.js'
 import { exportDocument } from './export.js'
 import { ConfluenceWriter, plantumlPng, publishActivities, publishConfigFromEnv } from './confluence-publish.js'
 import { KeyStore } from './keys.js'
+import { dataConverterFromEnv } from './temporal-codec.js'
 import { ApplicationFailure } from '@temporalio/activity'
 import { DEFAULT_JIRA_MCP_URL, JIRA_REJECTED, jiraActivities, type JiraCall } from './jira-ship.js'
 import { McpHttpClient, jiraCaller } from './jira-mcp.js'
@@ -68,7 +69,7 @@ async function main(): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
       const connection = await NativeConnection.connect({ address: ADDRESS })
-      const worker = await Worker.create({ connection, namespace: NAMESPACE, taskQueue: CONFLUENCE_TASK_QUEUE, activities, maxConcurrentActivityTaskExecutions: 2 })
+      const worker = await Worker.create({ connection, namespace: NAMESPACE, taskQueue: CONFLUENCE_TASK_QUEUE, activities, maxConcurrentActivityTaskExecutions: 2, dataConverter: dataConverterFromEnv(NAMESPACE) })
       console.log(`[confluence-publisher] исполняю ${CONFLUENCE_TASK_QUEUE} (${ADDRESS}, namespace ${NAMESPACE})`)
       // Метка готовности для healthcheck: подключён к Temporal и опрашивает очередь.
       if (READY) writeFileSync(READY, new Date().toISOString())

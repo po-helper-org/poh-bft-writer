@@ -8,6 +8,7 @@
  * Схема событий — bft-flow/src/events.ts; здесь копия того, что шлёт портал.
  */
 import { Client, Connection } from '@temporalio/client'
+import { dataConverterFromEnv } from './temporal-codec.js'
 
 export const TASK_QUEUE = 'bft-flow'
 export const WORKFLOW_TYPE = 'BftLifecycle'
@@ -73,7 +74,7 @@ export class Lifecycle {
     if (!this.client) {
       if (Date.now() - this.failedAt < RETRY_AFTER_MS) return undefined
       this.client = Connection.connect({ address: this.address, connectTimeout: '5s' })
-        .then((connection) => new Client({ connection, namespace: this.namespace }))
+        .then((connection) => new Client({ connection, namespace: this.namespace, dataConverter: dataConverterFromEnv(this.namespace) }))
       this.client.catch((e: Error) => {
         this.client = undefined
         this.failedAt = Date.now()

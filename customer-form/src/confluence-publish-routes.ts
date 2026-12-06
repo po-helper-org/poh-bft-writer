@@ -14,6 +14,7 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from '@temporalio/client'
+import { dataConverterFromEnv } from './temporal-codec.js'
 import type { ConfluenceHit, ConfluencePage, ConfluenceSource } from './confluence.js'
 import { readCustomerPages } from './confluence.js'
 import {
@@ -54,7 +55,7 @@ export class PublishFlow {
 
   private async connect(): Promise<Client> {
     if (!this.enabled) throw new Error('Temporal не настроен (TEMPORAL_ADDRESS)')
-    this.client ??= Connection.connect({ address: this.address, connectTimeout: '5s' }).then((connection) => new Client({ connection, namespace: this.namespace }))
+    this.client ??= Connection.connect({ address: this.address, connectTimeout: '5s' }).then((connection) => new Client({ connection, namespace: this.namespace, dataConverter: dataConverterFromEnv(this.namespace) }))
     return this.client.catch((e: Error) => { this.client = undefined; throw new Error(`Temporal недоступен: ${e.message}`) })
   }
 

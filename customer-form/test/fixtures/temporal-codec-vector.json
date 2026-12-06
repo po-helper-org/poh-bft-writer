@@ -1,0 +1,19 @@
+{
+ "comment": "Вектор от кодека server-infra (services/temporal/codec/poh_temporal_codec.py): JS обязан его открыть.",
+ "namespace": "bft",
+ "keyHex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+ "keyId": "4773d12e",
+ "sealed": {
+  "metadata": {
+   "encoding": "YmluYXJ5L2VuY3J5cHRlZA==",
+   "encryption-key-id": "NDc3M2QxMmU="
+  },
+  "data": "vUGvJT7+pxga1cO/QpW4bAfHg6aPfCjdU/xTmJ78dcxAkVC35sv1yYWz+Y88ekqWbHaW7aJm1Qw+NXydryPvFcVzCjAT6m7KybwXbuGzQ56ExssByzVkfNuah0ZT0p9j/o6Yqz84YPeZLqvQDTEECPPo76yJBan7Gxa6cdYHAxmYhEpM/knU6A=="
+ },
+ "plain": {
+  "metadata": {
+   "encoding": "anNvbi9wbGFpbg=="
+  },
+  "data": "eyJ0YXNrSWQiOjcsInRpdGxlIjoi0J/QvtGC0L7QuiDQt9Cw0LrQsNC30L7QsiJ9"
+ }
+}
