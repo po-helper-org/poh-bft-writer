@@ -6,6 +6,8 @@
  * Temporal недоступен — повторяем подключение раз в 30 с; портал работает дальше. Модуль
  * воркера (нативный) грузится лениво: не загрузился — портал без активностей, с записью в журнал.
  */
+import { dataConverterFromEnv } from './temporal-codec.js'
+
 export const PORTAL_TASK_QUEUE = 'bft-portal'
 
 export interface RebuildRequest { taskId: number; slug: string; sessionId: string; lastSubmitAt: string }
@@ -45,9 +47,10 @@ export function startPortalWorker(
     if (stopped) return
     try {
       const { NativeConnection, Worker } = await import('@temporalio/worker')
+      const dataConverter = dataConverterFromEnv(namespace)   // общий кластер: ключ пространства (ADR-0034)
       const connection = await NativeConnection.connect({ address })
       const worker = await Worker.create({
-        connection, namespace, taskQueue: PORTAL_TASK_QUEUE, activities,
+        connection, namespace, taskQueue: PORTAL_TASK_QUEUE, activities, dataConverter,
         maxConcurrentActivityTaskExecutions: 4,
       })
       if (stopped) { await connection.close(); return }

@@ -9,7 +9,11 @@
 # DATA_SOURCES_URL_ATLASSIAN (nginx /bft-sources/mcp), токен — в .env сервера.
 services:
   customer-web:
+    networks: [default, shared-temporal]
     environment:
+      TEMPORAL_ADDRESS: ${SHARED_TEMPORAL_ADDRESS:-100.101.251.2:7233}
+      POH_TEMPORAL_KEY: ${POH_TEMPORAL_KEY_BFT:?нет ключа пространства bft в .env — harness/deploy/migrate-shared-temporal.sh}
+      POH_TEMPORAL_ENCRYPT: "1"
       PORTAL_PUBLIC_URL: ${PORTAL_PUBLIC_URL:?задайте PORTAL_PUBLIC_URL (harness/deploy/server.env)}
       DSH_TRUSTED_HOSTS: ${PORTAL_TRUSTED_HOSTS:?задайте PORTAL_TRUSTED_HOSTS (harness/deploy/server.env)}
       # Трекер наружу не публикуется: ссылок на него заказчику не показываем.
@@ -33,22 +37,36 @@ services:
   temporal-ui:
     environment:
       TEMPORAL_UI_PUBLIC_PATH: /bft-temporal
+      TEMPORAL_ADDRESS: ${SHARED_TEMPORAL_ADDRESS:-100.101.251.2:7233}
     ports: !override
       - "127.0.0.1:3088:8080"
+    depends_on: !reset {}
+    networks: [default, shared-temporal]
   bft-flow:
     build:
       network: host
+    environment:
+      TEMPORAL_ADDRESS: ${SHARED_TEMPORAL_ADDRESS:-100.101.251.2:7233}
+      POH_TEMPORAL_KEY: ${POH_TEMPORAL_KEY_BFT:?нет ключа пространства bft в .env — harness/deploy/migrate-shared-temporal.sh}
+      POH_TEMPORAL_ENCRYPT: "1"
+    depends_on: !reset {}
+    networks: [default, shared-temporal]
 
-  # Отправка в Confluence (ADR-0028): Confluence доступен только через VPN хоста, а файрвол не
-  # пускает контейнеры к портам хоста — исполнитель публикации живёт в сети хоста и ходит в
-  # Temporal через опубликованный только на 127.0.0.1 порт.
+  # Общий Temporal сервера (ADR-0034, server-infra docs/TEMPORAL.md): свой Temporal портала на сервере
+  # не поднимается (профиль own-temporal), клиенты ходят в общий кластер — контейнеры через его сеть
+  # poh-temporal_default, исполнитель публикации (сеть хоста) — через 127.0.0.1:7233. Всё, что попадает
+  # в историю, шифруется ключом пространства bft (POH_TEMPORAL_KEY_BFT в .env, кладёт скрипт переноса).
   temporal:
-    ports:
-      - "127.0.0.1:3089:7233"
+    profiles: [own-temporal]
+  # Отправка в Confluence (ADR-0028): Confluence доступен только через VPN хоста, а файрвол не
+  # пускает контейнеры к портам хоста — исполнитель публикации живёт в сети хоста.
   confluence-publisher:
     network_mode: host
+    depends_on: !reset {}
     environment:
-      TEMPORAL_ADDRESS: 127.0.0.1:3089
+      TEMPORAL_ADDRESS: ${SHARED_TEMPORAL_HOST_ADDRESS:-127.0.0.1:7233}
+      POH_TEMPORAL_KEY: ${POH_TEMPORAL_KEY_BFT:?нет ключа пространства bft в .env — harness/deploy/migrate-shared-temporal.sh}
+      POH_TEMPORAL_ENCRYPT: "1"
       # Корпоративный Confluence — с сертификатом внутреннего УЦ: доверяем тому же хранилищу, что и хост.
       NODE_EXTRA_CA_CERTS: /etc/ssl/host-ca.crt
     volumes:
@@ -71,3 +89,7 @@ networks:
     ipam:
       config:
         - subnet: ${PORTAL_SUBNET:-172.31.244.0/27}
+  # Сеть общего Temporal (server-infra services/temporal): создаёт его компоуз, здесь — только подключение.
+  shared-temporal:
+    external: true
+    name: ${SHARED_TEMPORAL_NETWORK:-poh-temporal_default}

@@ -9,6 +9,7 @@ import { Connection } from '@temporalio/client'
 import { NativeConnection, Worker } from '@temporalio/worker'
 import { NAMESPACE_DEFAULT, TASK_QUEUE } from './events.js'
 import { ensureNamespace, ensureSearchAttributes } from './setup.js'
+import { dataConverterFromEnv } from './temporal-codec.js'
 
 const ADDRESS = process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233'
 const NAMESPACE = process.env.TEMPORAL_NAMESPACE ?? NAMESPACE_DEFAULT
@@ -30,6 +31,8 @@ async function connectWithRetry(): Promise<Connection> {
 async function main(): Promise<void> {
   // Метка прошлого запуска (контейнер перезапущен) — не готов, пока не подключимся заново.
   if (process.env.BFT_FLOW_READY_FILE) rmSync(process.env.BFT_FLOW_READY_FILE, { force: true })
+  // Ключ проверяется до подключения: на общем кластере без ключа воркер не стартует (ADR-0034).
+  const dataConverter = dataConverterFromEnv(NAMESPACE)
   const admin = await connectWithRetry()
   await ensureNamespace(admin, NAMESPACE, RETENTION_DAYS)
   await ensureSearchAttributes(admin, NAMESPACE)
@@ -42,12 +45,13 @@ async function main(): Promise<void> {
     connection,
     namespace: NAMESPACE,
     taskQueue: TASK_QUEUE,
+    dataConverter,
     ...(existsSync(bundle)
       ? { workflowBundle: { codePath: bundle } }
       : { workflowsPath: fileURLToPath(new URL('./workflows.js', import.meta.url)) }),
     maxConcurrentWorkflowTaskExecutions: 20,
   })
-  console.log(`[bft-flow] воркер: ${ADDRESS}, namespace ${NAMESPACE}, очередь ${TASK_QUEUE}`)
+  console.log(`[bft-flow] воркер: ${ADDRESS}, namespace ${NAMESPACE}, очередь ${TASK_QUEUE}, шифрование ${dataConverter ? 'вкл' : 'выкл'}`)
   // Метка готовности для healthcheck контейнера: namespace и атрибуты есть, воркер подключён.
   if (process.env.BFT_FLOW_READY_FILE) writeFileSync(process.env.BFT_FLOW_READY_FILE, new Date().toISOString())
   await worker.run()
