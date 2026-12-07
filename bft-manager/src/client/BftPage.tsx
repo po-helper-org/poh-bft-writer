@@ -23,7 +23,10 @@ import { Detail } from './Detail.js'
 import { IconBack, IconBoard, IconChat, IconExternal, IconLink, IconMenu, IconRefresh, IconSearch, IconUser } from './icons.js'
 import { Kanban } from './Kanban.js'
 import { Avatar, PersonPicker } from './parts.js'
-import { goPortal, loadPortalItems } from './portalApi.js'
+import { goPortal, loadPortalItems, portalHref } from './portalApi.js'
+
+/** Страница входа администратора портала (customer-form, ADR-0012). */
+const ADMIN_PAGE = '/api/customer-form.admin'
 
 export type Call = <T>(endpoint: string, payload?: unknown) => Promise<{ ok: true; value: T } | { ok: false; message: string }>
 
@@ -180,8 +183,8 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
   }
 
   const tabs = [
-    { value: 'requests' as const, label: `Входящие запросы${data ? ` · ${countOf(data.requests)}` : ''}`, id: 'bm-tab-requests', panelId: 'bm-panel-requests' },
-    { value: 'board' as const, label: `Доска БФТ${data ? ` · ${countOf(data.bft)}` : ''}`, id: 'bm-tab-board', panelId: 'bm-panel-board' },
+    { value: 'requests' as const, label: `Входящие запросы${countLabel(data?.requests)}`, id: 'bm-tab-requests', panelId: 'bm-panel-requests' },
+    { value: 'board' as const, label: `Доска БФТ${countLabel(data?.bft)}`, id: 'bm-tab-board', panelId: 'bm-panel-board' },
     { value: 'classify' as const, label: 'Классификация', id: 'bm-tab-classify', panelId: 'bm-panel-classify' },
   ] as const
   const classify = tab === 'classify'
@@ -204,6 +207,8 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
           ) : null}
           {classify ? null : <Button variant="ghost" size="sm" icon={<IconRefresh size={14} />} onClick={() => { void refresh() }} title="Обновить из Vikunja" aria-label="Обновить" />}
           {viewUrl && !classify && route.taskId === undefined ? <Button variant="ghost" size="sm" icon={<IconExternal size={14} />} onClick={() => window.open(viewUrl, '_blank', 'noopener')} title="Открыть доску в Vikunja" aria-label="Vikunja" /> : null}
+          {/* Видна только администратору портала (CSS по html[data-portal-role]): плавающий значок customer-form на этой странице скрыт. */}
+          <a className="bm-admin" href={portalHref(ADMIN_PAGE)} title="Вы вошли администратором портала — выйти или открыть страницу входа">Администратор</a>
         </div>
       </header>
       {banner ? <div className="bm-banner" role="alert">{banner}<button type="button" className="bm-banner-x" onClick={() => setBanner('')} aria-label="Скрыть">×</button></div> : null}
@@ -232,10 +237,11 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
           <div className="bm-boardwrap">
             {stats ? (
               <div className="bm-stats" role="toolbar" aria-label="Сводка и быстрые фильтры">
-                <QuickPill value="all" current={quick} onChange={setQuick} count={stats.active}>в работе</QuickPill>
+                <span className="bm-stat-total"><b>{stats.active}</b> в работе</span>
+                <span className="bm-stat-sep" aria-hidden />
                 {stats.overdue ? <QuickPill value="overdue" tone="danger" current={quick} onChange={setQuick} count={stats.overdue}>просрочено</QuickPill> : null}
-                {stats.warning ? <QuickPill value="warning" tone="warning" current={quick} onChange={setQuick} count={stats.warning}>требуют внимания</QuickPill> : null}
-                {stats.unassigned ? <QuickPill value="unassigned" current={quick} onChange={setQuick} count={stats.unassigned}>никто не назначен</QuickPill> : null}
+                {stats.warning ? <QuickPill value="warning" tone="warning" current={quick} onChange={setQuick} count={stats.warning}>подходят к сроку</QuickPill> : null}
+                {stats.unassigned ? <QuickPill value="unassigned" current={quick} onChange={setQuick} count={stats.unassigned}>без ответственного</QuickPill> : null}
                 {quick !== 'all' || owner !== 'all' || query ? (
                   <button type="button" className="bm-reset" onClick={() => { setQuick('all'); setOwner('all'); setQuery('') }}>Сбросить фильтры</button>
                 ) : null}
@@ -287,6 +293,12 @@ function BoardSkeleton(): ReactElement {
 
 function countOf(board: Board): number {
   return board.columns.reduce((sum, column) => sum + column.count, 0)
+}
+
+/** Счётчик во вкладке: ноль не показываем — «· 0» читается как «доска сломана». */
+function countLabel(board: Board | undefined): string {
+  const n = board ? countOf(board) : 0
+  return n ? ` · ${n}` : ''
 }
 
 /** Цифра сводки — она же быстрый фильтр: нажал «просрочено» — на доске только просроченные. */

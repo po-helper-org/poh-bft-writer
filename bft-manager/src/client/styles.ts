@@ -25,6 +25,10 @@ html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
 .bm-title { font-size: 16px; font-weight: 600; margin: 0 6px 0 0; white-space: nowrap; }
 .bm-spacer { flex: 1; }
 .bm-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bm-admin { display: none; align-items: center; height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; text-decoration: none; white-space: nowrap;
+  color: var(--dsw-alias-label-caption); box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l3); }
+.bm-admin:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+html[data-portal-role="admin"] .bm-admin { display: inline-flex; }
 .bm-search { width: 220px; max-width: 100%; }
 .bm-banner { margin: 10px 16px 0; padding: 8px 12px; border-radius: 10px; font-size: 13px;
   color: var(--dsw-alias-state-error-primary); box-shadow: 0 0 0 0.5px var(--dsw-alias-state-error-primary); }
@@ -49,6 +53,9 @@ html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
 .bm-stats > span { color: var(--dsw-alias-label-secondary); }
 .bm-stats > span b { color: var(--dsw-alias-label-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
 .bm-stat { display: inline-flex; align-items: center; gap: 6px; }
+.bm-stat-total { color: var(--dsw-alias-label-secondary); padding: 0 2px; }
+.bm-stat-total b { color: var(--dsw-alias-label-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+.bm-stat-sep { width: 1px; height: 14px; margin: 0 4px; background: var(--dsw-alias-border-l2); }
 .bm-stat[data-tone] b { color: var(--bm-tone); }
 .bm-qf { gap: 6px; }
 .bm-qf b { font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -69,7 +76,7 @@ html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
 .bm-lane-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 6px 6px 12px; font-size: 13px; font-weight: 600; }
 .bm-lane-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bm-lane-count { flex: none; min-width: 18px; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-caption); text-align: center; }
-.bm-lane-fold { flex: none; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--dsw-alias-label-tertiary); cursor: pointer; font-size: 16px; line-height: 1; opacity: 0; transition: opacity .15s; }
+.bm-lane-fold { flex: none; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--dsw-alias-label-tertiary); cursor: pointer; font-size: 16px; line-height: 1; opacity: .35; transition: opacity .15s; }
 .bm-lane:hover .bm-lane-fold, .bm-lane-fold:focus-visible { opacity: 1; }
 .bm-lane-fold:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .bm-lane-body { flex: 1; min-height: 60px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 2px 6px 8px; }
@@ -80,6 +87,13 @@ html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
   background: none; color: var(--dsw-alias-label-caption); cursor: pointer; font: inherit; }
 .bm-lane-strip:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .bm-lane-vtitle { writing-mode: vertical-rl; font-size: 12px; font-weight: 500; white-space: nowrap; }
+/* Пустая колонка — серая: цвет на доске только у сроков и статусов, где что-то есть. */
+.bm-lane--collapsed[data-empty] .bm-dot { width: 6px; height: 6px; background: var(--dsw-alias-border-l3); }
+.bm-lane--collapsed[data-empty] .bm-lane-strip { color: var(--dsw-alias-label-tertiary); }
+/* Итоговые колонки — за чертой с подписью «Итог». */
+.bm-lane-sep { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0; }
+.bm-lane-sep::after { content: ""; flex: 1; width: 1px; background: var(--dsw-alias-border-l2); }
+.bm-lane-sep span { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dsw-alias-label-tertiary); }
 
 /* Карточка: номер, название, стадия; снизу — только то, что есть */
 .bm-card {
@@ -100,10 +114,14 @@ html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
 .bm-card:hover .bm-menu, .bm-card:focus-within .bm-menu { opacity: 1; }
 @media (hover: none) { .bm-card-top .bm-menu { opacity: 1; } }
 .bm-card-title { font-size: 14px; font-weight: 500; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.bm-card-stage { font-size: 12px; color: var(--dsw-alias-label-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bm-card-stage[data-mine] { color: var(--dsw-alias-brand-primary); font-weight: 500; }
-.bm-card-foot { display: flex; align-items: center; gap: 6px; min-height: 22px; margin-top: 2px; }
-.bm-faces { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.bm-card-stage { flex: 1; min-width: 0; font-size: 12px; color: var(--dsw-alias-label-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Ход за владельцем доски — цветом бренда с точкой. */
+.bm-card-stage[data-mine] { color: var(--dsw-alias-brand-primary); font-weight: 600; }
+.bm-card-stage[data-mine]::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 1px 0; border-radius: 50%; background: currentColor; vertical-align: middle; }
+.bm-card-foot { display: flex; align-items: center; gap: 6px; min-height: 20px; }
+.bm-faces { display: inline-flex; align-items: center; min-width: 0; }
+.bm-faces .bm-face + .bm-face { margin-left: -4px; }
+.bm-faces .bm-avatar { box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base); }
 .bm-face { display: inline-flex; align-items: center; gap: 3px; }
 .bm-face i { font-style: normal; font-size: 10px; font-weight: 600; letter-spacing: .03em; color: var(--dsw-alias-label-tertiary); }
 .bm-chip { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 4px; max-width: 190px; height: 20px; padding: 0 7px; border: 0; border-radius: 6px; box-sizing: border-box;
@@ -115,8 +133,9 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-chip--missing { color: var(--dsw-alias-state-warn-primary); background: none; box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--dsw-alias-state-warn-primary) 60%, transparent); }
 
 /* SLA: бейдж только при внимании или просрочке */
-.bm-sla { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
-  white-space: nowrap; color: var(--bm-tone); background: color-mix(in srgb, var(--bm-tone) 14%, transparent); }
+.bm-sla { display: inline-flex; align-items: center; height: 20px; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--bm-tone); }
+/* Заливка — только у просрочки: «подходит к сроку» — тихий текст, иначе оранжевым залита вся доска. */
+.bm-sla[data-tone="danger"] { padding: 0 7px; border-radius: 6px; font-size: 11px; font-weight: 600; background: color-mix(in srgb, var(--bm-tone) 14%, transparent); }
 
 /* Аватары */
 .bm-avatar {
