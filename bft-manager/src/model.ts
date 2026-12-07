@@ -710,31 +710,53 @@ export function cardView(kind: BoardKind, card: Card, portal: Pick<PortalItem, '
   }
 }
 
-export type Tab = 'requests' | 'board' | 'classify'
+export type Tab = 'requests' | 'board' | 'classify' | 'quarter'
 
-/** Адрес страницы: раздел и, если открыта карточка, номер задачи. */
-export interface Route { tab: Tab; taskId?: number }
+/** Раздел детальной страницы: вкладки «Заявка · БФТ · BPX · Планирование» и полная карта Blueprint. */
+export type Section = 'request' | 'bft' | 'bpx' | 'plan' | 'blueprint'
+export const SECTIONS: readonly Section[] = ['request', 'bft', 'bpx', 'plan', 'blueprint']
+
+/** Адрес страницы: раздел и, если открыта карточка, номер задачи и вкладка. */
+export interface Route { tab: Tab; taskId?: number; section?: Section }
 
 /**
- * #bft, #bft/requests → входящие; #bft/board → доска БФТ; #bft/classify → классификация
- * инициатив (ADR-0033); #bft/requests/12, #bft/board/40 → детальная страница задачи.
- * Иначе страница закрыта.
+ * #bft, #bft/requests → входящие («Сбор идей»); #bft/board → доска БФТ; #bft/classify →
+ * классификация инициатив (ADR-0033); #bft/quarter → квартальный план; #bft/requests/12,
+ * #bft/board/40 → детальная страница задачи, #bft/board/40/bpx — её вкладка
+ * (…/blueprint — полная карта Blueprint). Иначе страница закрыта.
  */
 export function parseRoute(hash: string): Route | null {
   if (/^#bft\/classify\/?$/.test(hash)) return { tab: 'classify' }
-  const m = /^#bft(?:\/(requests|board)(?:\/(\d+))?)?\/?$/.exec(hash)
+  if (/^#bft\/quarter\/?$/.test(hash)) return { tab: 'quarter' }
+  const m = /^#bft(?:\/(requests|board)(?:\/(\d+)(?:\/([a-z]+))?)?)?\/?$/.exec(hash)
   if (!m) return null
   const tab: Tab = m[1] === 'board' ? 'board' : 'requests'
-  return m[2] ? { tab, taskId: Number(m[2]) } : { tab }
+  if (!m[2]) return { tab }
+  const section = SECTIONS.find((x) => x === m[3])
+  if (m[3] && !section) return null
+  return section ? { tab, taskId: Number(m[2]), section } : { tab, taskId: Number(m[2]) }
 }
 
 export function routeHash(route: Route | null): string {
   if (!route) return ''
   if (route.tab === 'classify') return '#bft/classify'
+  if (route.tab === 'quarter') return '#bft/quarter'
   const base = route.tab === 'board' ? '#bft/board' : '#bft'
   if (route.taskId === undefined) return base
-  return `${route.tab === 'board' ? '#bft/board' : '#bft/requests'}/${route.taskId}`
+  return `${route.tab === 'board' ? '#bft/board' : '#bft/requests'}/${route.taskId}${route.section ? `/${route.section}` : ''}`
 }
+
+/** Воронки меню ☰ «Управление БФТ» — в порядке работы: от идей до квартального плана. */
+export const FUNNELS: readonly { tab: Tab; label: string }[] = [
+  { tab: 'requests', label: 'Сбор идей' },
+  { tab: 'classify', label: 'Классификация' },
+  { tab: 'board', label: 'Проработка БФТ' },
+  { tab: 'quarter', label: 'Квартальный план' },
+]
+export const funnelLabel = (tab: Tab): string => FUNNELS.find((f) => f.tab === tab)?.label ?? 'Управление БФТ'
+
+/** Вкладка детальной страницы по умолчанию: у БФТ — документ, у запроса — сама заявка. */
+export const defaultSection = (kind: BoardKind): Section => (kind === 'bft' ? 'bft' : 'request')
 
 /** Задача по номеру: сначала на доске раздела, затем на соседней (ссылка могла устареть). */
 export function findCard(data: Pick<Overview, 'requests' | 'bft'>, tab: Tab, id: number): { kind: BoardKind; card: Card } | undefined {

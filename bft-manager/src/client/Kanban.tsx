@@ -3,8 +3,8 @@
  * в узкую полосу (`laneCollapsed`). Перенос карточки — перетаскиванием или
  * меню «⋯»; клик — детальная страница задачи.
  */
-import { useState, type DragEvent, type ReactElement } from 'react'
-import { BFT_STATUSES, cardView, laneCollapsed, lanesOf, REQUEST_STATUSES, type Board, type BoardKind, type Card, type PortalItem } from '../model.js'
+import { Fragment, useState, type DragEvent, type ReactElement } from 'react'
+import { BFT_STATUSES, cardView, laneCollapsed, lanesOf, REQUEST_STATUSES, unassigned, type Board, type BoardKind, type Card, type PortalItem } from '../model.js'
 import { IconChat, IconDoc } from './icons.js'
 import { Avatar, CardMenu, statusTone } from './parts.js'
 
@@ -38,6 +38,8 @@ export function Kanban({ kind, board, match, portal, onOpen, onOpenLinked, onCha
   const cards = new Map(board.columns.flatMap((c) => c.cards.map((card) => [card.id, card] as const)))
   const statuses = board.columns.length ? board.columns.map((c) => c.title) : kind === 'bft' ? BFT_STATUSES : REQUEST_STATUSES
   const filtering = lanes.some((l) => l.cards.length !== l.total)
+  // Итоговые колонки — за чертой «Итог»: рабочая часть воронки отделена от результата.
+  const firstFinal = lanes.findIndex((l) => l.final)
 
   const drop = (status: string) => (e: DragEvent) => {
     e.preventDefault()
@@ -54,7 +56,16 @@ export function Kanban({ kind, board, match, portal, onOpen, onOpenLinked, onCha
 
   return (
     <div className="bm-board" data-bft-board={kind} data-dragging={dragging !== null ? '' : undefined}>
-      {lanes.map((lane) => {
+      {lanes.map((lane, index) => (
+        <Fragment key={lane.bucketId}>
+          {index === firstFinal && index > 0 ? <div className="bm-lane-sep" aria-hidden><span>Итог</span></div> : null}
+          {renderLane(lane)}
+        </Fragment>
+      ))}
+    </div>
+  )
+
+  function renderLane(lane: (typeof lanes)[number]): ReactElement {
         // Поиск нашёл что-то в свёрнутой колонке — раскрываем, иначе находку не видно.
         const collapsed = laneCollapsed(lane, choice) && !(filtering && lane.cards.length > 0 && choice[lane.title] !== true)
         const tone = statusTone(lane.title)
@@ -65,7 +76,8 @@ export function Kanban({ kind, board, match, portal, onOpen, onOpenLinked, onCha
               key={lane.bucketId}
               className={`bm-lane bm-lane--collapsed${over === lane.bucketId ? ' bm-drop' : ''}`}
               data-column={lane.title}
-              data-tone={tone}
+              data-tone={lane.total ? tone : 'neutral'}
+              data-empty={lane.total ? undefined : ''}
               {...dropProps(lane)}
             >
               <button type="button" className="bm-lane-strip" onClick={() => setChoice(lane.title, false)} title={`Развернуть «${lane.title}»`} aria-expanded={false}>
@@ -117,9 +129,7 @@ export function Kanban({ kind, board, match, portal, onOpen, onOpenLinked, onCha
             </div>
           </section>
         )
-      })}
-    </div>
-  )
+  }
 }
 
 function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDragEnd, onOpen, onOpenLinked, onChat, onMove }: {
@@ -157,8 +167,17 @@ function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDra
     >
       <div className="bm-card-top">
         <span className="bm-card-id">#{card.id}</span>
-        {view.sla ? <span className="bm-sla" data-tone={view.sla.tone} title={view.sla.tone === 'danger' ? 'Просрочено по норме статуса' : 'Подходит к сроку статуса'}>{view.sla.label}</span> : null}
         <span className="bm-spacer" />
+        {view.roles.length ? (
+          <span className="bm-faces" aria-label={view.roles.map((r) => `${r.role.label}: ${r.person.name}`).join(', ')}>
+            {view.roles.map((r) => (
+              <span key={r.role.key} className="bm-face" data-role={r.role.key} title={`${r.role.label}: ${r.person.name}`}>
+                <Avatar person={r.person} size={18} />
+              </span>
+            ))}
+          </span>
+        ) : unassigned(card) ? <Avatar person={null} size={16} /> : null}
+        {view.sla ? <span className="bm-sla" data-tone={view.sla.tone} title={view.sla.tone === 'danger' ? 'Просрочено по норме статуса' : 'Подходит к сроку статуса'}>{view.sla.label}</span> : null}
         <CardMenu
           statuses={statuses}
           current={card.status}
@@ -168,19 +187,9 @@ function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDra
         />
       </div>
       <div className="bm-card-title">{title}</div>
-      {view.stage ? <div className="bm-card-stage" data-mine={view.stage.mine ? '' : undefined} title="Стадия документа в портале">{view.stage.text}</div> : null}
-      {view.roles.length || link || view.hasHtml ? (
+      {view.stage || link || view.hasHtml ? (
         <div className="bm-card-foot">
-          {view.roles.length ? (
-            <span className="bm-faces" aria-label={view.roles.map((r) => `${r.role.label}: ${r.person.name}`).join(', ')}>
-              {view.roles.map((r) => (
-                <span key={r.role.key} className="bm-face" data-role={r.role.key} title={`${r.role.label}: ${r.person.name}`}>
-                  <Avatar person={r.person} size={20} /><i>{r.role.short}</i>
-                </span>
-              ))}
-            </span>
-          ) : null}
-          <span className="bm-spacer" />
+          {view.stage ? <span className="bm-card-stage" data-mine={view.stage.mine ? '' : undefined} title={view.stage.mine ? 'Ход за вами' : 'Стадия документа в портале'}>{view.stage.text}</span> : <span className="bm-spacer" />}
           {link?.kind === 'bft' ? (
             <button type="button" className="bm-chip bm-chip--bft" title="Открыть проработку на «Доске БФТ»" onClick={(e) => { e.stopPropagation(); onOpenLinked('bft', link.id) }}>
               <IconDoc size={12} />{link.text}

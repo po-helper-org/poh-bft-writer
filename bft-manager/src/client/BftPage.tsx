@@ -13,40 +13,36 @@
  * и маршруты портала customer-form (заявки, хроника, входящие).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { Button, Input, Menu, Modal, Pill, SegmentedControl, SegmentedTabs, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Menu, Modal, Pill, SegmentedControl, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ACCESS_PATH, boardRefreshMs, boardStats, cardFilter, findCard, menuAlign, openTarget, ownerLabel, parseRoute, portalItemOf, routeHash, STATUS_NEEDS_ASSIGNEE,
+  ACCESS_PATH, boardRefreshMs, cardFilter, defaultSection, findCard, FUNNELS, funnelLabel, menuAlign, openTarget, parseRoute, portalItemOf, routeHash, STATUS_NEEDS_ASSIGNEE,
   type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person, type PortalItem, type QuickFilter, type RoleRequest, type Route, type Tab,
 } from '../model.js'
 import { Classify } from './Classify.js'
 import { Detail } from './Detail.js'
-import { IconBack, IconBoard, IconChat, IconExternal, IconLink, IconMenu, IconRefresh, IconSearch, IconUser } from './icons.js'
+import { IconBoard, IconChat, IconLink, IconMenu, IconUser } from './icons.js'
+import { AgentButton, FunnelDrawer, QuarterPlan } from './chrome.js'
 import { Kanban } from './Kanban.js'
 import { Avatar, PersonPicker } from './parts.js'
 import { goPortal, loadPortalItems } from './portalApi.js'
 
 export type Call = <T>(endpoint: string, payload?: unknown) => Promise<{ ok: true; value: T } | { ok: false; message: string }>
 
-function useRoute(): [Route | null, (route: Route | null) => void] {
+function useRoute(): [Route | null, (route: Route | null, replace?: boolean) => void] {
   const [route, setRoute] = useState<Route | null>(() => parseRoute(location.hash))
   useEffect(() => {
     const onHash = () => setRoute(parseRoute(location.hash))
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
-  const go = useCallback((next: Route | null) => {
+  const go = useCallback((next: Route | null, replace = false) => {
     const hash = routeHash(next)
-    if (hash) { if (location.hash !== hash) location.hash = hash } // запись в историю: «Назад» браузера работает
+    if (hash && replace) history.replaceState(null, '', hash) // вкладка детальной — без записи: «Назад» ведёт к доске
+    else if (hash) { if (location.hash !== hash) location.hash = hash } // запись в историю: «Назад» браузера работает
     else history.replaceState(null, '', location.pathname + location.search) // без «#» в адресе
     setRoute(next)
   }, [])
   return [route, go]
-}
-
-/** Фильтр «Ответственный» помнит браузер: PO открывает страницу сразу со своими задачами. */
-const OWNER_KEY = 'bft-manager.owner'
-function storedOwner(): string {
-  try { return localStorage.getItem(OWNER_KEY) ?? 'all' } catch { return 'all' }
 }
 
 export function BftManager({ call }: { call: Call }): ReactElement {
@@ -100,19 +96,12 @@ type Load = { phase: 'loading' } | { phase: 'ready'; data: Overview } | { phase:
 
 interface Pending { card: Card; status: string }
 
-function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Route | null): void }): ReactElement {
+function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Route | null, replace?: boolean): void }): ReactElement {
   const tab = route.tab
   const [load, setLoad] = useState<Load>({ phase: 'loading' })
   const [banner, setBanner] = useState('')
-  const [query, setQuery] = useState('')
-  const [owner, setOwnerState] = useState(storedOwner)
-  const [quick, setQuick] = useState<QuickFilter>('all')
   const [pending, setPending] = useState<Pending | null>(null)
-
-  const setOwner = (value: string) => {
-    setOwnerState(value)
-    try { localStorage.setItem(OWNER_KEY, value) } catch { /* приватное окно — фильтр просто не запомнится */ }
-  }
+  const [menuOpen, setMenuOpen] = useState(false)
 
   // Заявки портала (taskId → заявка): чат, стадия документа, артефакты (ADR-0020).
   const [portal, setPortal] = useState<Map<number, PortalItem>>(() => new Map())
@@ -167,9 +156,11 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
   }
 
   const data = load.phase === 'ready' ? load.data : undefined
-  const match = useMemo(() => cardFilter(query, owner, quick, Date.now(), portal), [query, owner, quick, portal])
+  // Фильтров на доске нет (решение владельца): видны все карточки воронки.
+  const match = useMemo(() => cardFilter('', 'all', 'all', Date.now(), portal), [portal])
   const kind: BoardKind = tab === 'board' ? 'bft' : 'requests'
   const found = data && route.taskId !== undefined ? findCard(data, tab, route.taskId) : undefined
+  const quarter = tab === 'quarter'
   // Карточку открыли с доски этой страницы — «Назад» шагает по истории браузера (доска с прокруткой как была);
   // пришли по прямой ссылке — ведёт на доску раздела, а не прочь из портала.
   const fromBoard = useRef(false)
@@ -179,38 +170,35 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
     else go({ tab })
   }
 
-  const tabs = [
-    { value: 'requests' as const, label: `Входящие запросы${data ? ` · ${countOf(data.requests)}` : ''}`, id: 'bm-tab-requests', panelId: 'bm-panel-requests' },
-    { value: 'board' as const, label: `Доска БФТ${data ? ` · ${countOf(data.bft)}` : ''}`, id: 'bm-tab-board', panelId: 'bm-panel-board' },
-    { value: 'classify' as const, label: 'Классификация', id: 'bm-tab-classify', panelId: 'bm-panel-classify' },
-  ] as const
   const classify = tab === 'classify'
-  const stats = data ? boardStats(data[kind], Date.now(), portal) : undefined
-  const viewUrl = data?.[kind].viewUrl
+  const counts: Partial<Record<Tab, number>> = data ? { requests: countOf(data.requests), board: countOf(data.bft) } : {}
 
   return (
     <div className="bm-page" data-bft-page={tab} data-bft-view={route.taskId !== undefined ? 'detail' : 'board'}>
-      <header className="bm-header">
-        <Button variant="ghost" size="sm" icon={<IconBack size={14} />} onClick={() => go(null)} title="Вернуться в чат: новая заявка">Новая заявка</Button>
-        <h1 className="bm-title">Управление БФТ</h1>
-        <SegmentedTabs items={tabs} value={tab} onChange={(t: Tab) => go({ tab: t })} label="Раздел" className="bm-tabs" />
-        <span className="bm-spacer" />
-        <div className="bm-tools">
-          {route.taskId === undefined ? (
-            <>
-              <Input className="bm-search" icon={<IconSearch size={14} />} placeholder={classify ? 'Поиск по инициативам' : 'Название или #номер'} value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Поиск" />
-              {classify ? null : <OwnerFilter people={data?.people ?? []} value={owner} label={ownerLabel(owner, data?.people ?? [])} onChange={setOwner} />}
-            </>
-          ) : null}
-          {classify ? null : <Button variant="ghost" size="sm" icon={<IconRefresh size={14} />} onClick={() => { void refresh() }} title="Обновить из Vikunja" aria-label="Обновить" />}
-          {viewUrl && !classify && route.taskId === undefined ? <Button variant="ghost" size="sm" icon={<IconExternal size={14} />} onClick={() => window.open(viewUrl, '_blank', 'noopener')} title="Открыть доску в Vikunja" aria-label="Vikunja" /> : null}
-        </div>
-      </header>
+      {route.taskId === undefined ? (
+        <header className="bm-header">
+          <button type="button" className="bm-hbtn bm-hbtn--icon" aria-label="Меню" aria-expanded={menuOpen} title="Управление БФТ: воронки" onClick={() => setMenuOpen(true)}><IconMenu size={18} /></button>
+          <h1 className="bm-title">{funnelLabel(tab)}</h1>
+          <span className="bm-spacer" />
+          <AgentButton onClick={() => go(null)} title="ИИ-агент портала — в чате" />
+        </header>
+      ) : null}
+      {menuOpen ? (
+        <FunnelDrawer
+          current={tab}
+          counts={counts}
+          onClose={() => setMenuOpen(false)}
+          onOpen={(t) => { setMenuOpen(false); go({ tab: t }) }}
+          onNewRequest={() => { setMenuOpen(false); goPortal('/') }}
+          onPortal={() => { setMenuOpen(false); go(null) }}
+        />
+      ) : null}
       {banner ? <div className="bm-banner" role="alert">{banner}<button type="button" className="bm-banner-x" onClick={() => setBanner('')} aria-label="Скрыть">×</button></div> : null}
-      <div className="bm-body" id={classify ? 'bm-panel-classify' : tab === 'board' ? 'bm-panel-board' : 'bm-panel-requests'} role="tabpanel">
-        {classify ? <Classify query={query} onOpenTask={(id) => openCard('requests', id)} /> : null}
-        {load.phase === 'loading' && !classify ? <BoardSkeleton /> : null}
-        {load.phase === 'error' && !classify ? <div className="bm-empty"><b>Не удалось загрузить доски</b><span>{load.message}</span><Button variant="outline" size="sm" onClick={() => { void refresh() }}>Повторить</Button></div> : null}
+      <div className="bm-body" id={`bm-panel-${tab}`}>
+        {classify ? <Classify query="" onOpenTask={(id) => openCard('requests', id)} /> : null}
+        {quarter ? <QuarterPlan /> : null}
+        {load.phase === 'loading' && !classify && !quarter ? <BoardSkeleton /> : null}
+        {load.phase === 'error' && !classify && !quarter ? <div className="bm-empty"><b>Не удалось загрузить доски</b><span>{load.message}</span><Button variant="outline" size="sm" onClick={() => { void refresh() }}>Повторить</Button></div> : null}
         {data && route.taskId !== undefined && !found ? (
           <div className="bm-empty"><b>Задача #{route.taskId} не найдена</b><span>Её могли перенести в другой проект или удалить.</span><Button variant="outline" size="sm" onClick={() => go({ tab })}>К доске</Button></div>
         ) : null}
@@ -222,25 +210,16 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
             data={data}
             portal={portalItemOf(found.card, portal)}
             sessions={sessions}
+            section={route.section ?? defaultSection(found.kind)}
+            onSection={(section) => go({ tab, taskId: found.card.id, section }, true)}
             onBack={back}
             onOpenTask={openCard}
             onMove={(status) => requestMove(found.kind, found.card, status)}
             onRole={(role, personId) => { void setRole({ kind: found.kind, taskId: found.card.id, role, personId }) }}
           />
         ) : null}
-        {data && route.taskId === undefined && !classify ? (
+        {data && route.taskId === undefined && !classify && !quarter ? (
           <div className="bm-boardwrap">
-            {stats ? (
-              <div className="bm-stats" role="toolbar" aria-label="Сводка и быстрые фильтры">
-                <QuickPill value="all" current={quick} onChange={setQuick} count={stats.active}>в работе</QuickPill>
-                {stats.overdue ? <QuickPill value="overdue" tone="danger" current={quick} onChange={setQuick} count={stats.overdue}>просрочено</QuickPill> : null}
-                {stats.warning ? <QuickPill value="warning" tone="warning" current={quick} onChange={setQuick} count={stats.warning}>требуют внимания</QuickPill> : null}
-                {stats.unassigned ? <QuickPill value="unassigned" current={quick} onChange={setQuick} count={stats.unassigned}>никто не назначен</QuickPill> : null}
-                {quick !== 'all' || owner !== 'all' || query ? (
-                  <button type="button" className="bm-reset" onClick={() => { setQuick('all'); setOwner('all'); setQuery('') }}>Сбросить фильтры</button>
-                ) : null}
-              </div>
-            ) : null}
             <Kanban
               key={kind}
               kind={kind}
@@ -289,37 +268,8 @@ function countOf(board: Board): number {
   return board.columns.reduce((sum, column) => sum + column.count, 0)
 }
 
-/** Цифра сводки — она же быстрый фильтр: нажал «просрочено» — на доске только просроченные. */
-function QuickPill({ value, current, tone, count, onChange, children }: { value: QuickFilter; current: QuickFilter; tone?: 'danger' | 'warning'; count: number; onChange(v: QuickFilter): void; children: string }): ReactElement {
-  const active = current === value
-  return (
-    <Pill active={active} className="bm-qf" data-tone={tone} aria-pressed={active} onClick={() => onChange(active ? 'all' : value)} title={active && value !== 'all' ? 'Снять фильтр' : `Показать: ${children}`}>
-      {tone ? <span className="bm-dot" /> : null}<b>{count}</b> {children}
-    </Pill>
-  )
-}
 
-function OwnerFilter({ people, value, label, onChange }: { people: Person[]; value: string; label: string; onChange(value: string): void }): ReactElement {
-  const [open, setOpen] = useState(false)
-  const items: MenuEntry[] = [
-    { id: 'all', label: 'Все' },
-    { id: 'none', label: 'Никто не назначен' },
-    { type: 'separator', id: 'sep' },
-    ...people.map((p) => ({ id: String(p.id), label: p.name, icon: <Avatar person={p} /> })),
-  ]
-  return (
-    <Menu
-      open={open}
-      onClose={() => setOpen(false)}
-      align="end"
-      items={items}
-      selectedId={value}
-      selection="check"
-      onSelect={(id) => { setOpen(false); onChange(id) }}
-      anchor={<Button variant="outline" size="sm" icon={<IconUser size={14} />} onClick={() => setOpen((v) => !v)} title="Заявки, где человек — PO, техлид или аналитик">Участник: {label}</Button>}
-    />
-  )
-}
+
 
 /**
  * Переход запроса в «Ожидает PO»: ответственный обязателен; к запросу

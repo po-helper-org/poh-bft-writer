@@ -361,7 +361,10 @@ textarea{flex:1;width:100%;border:0;outline:0;resize:none;padding:16px 18px 40px
 .zip{display:none;color:var(--muted);font-size:13px;text-decoration:none}.zip.on{display:inline}.zip:hover{color:var(--fg)}
 .st.dirty::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#f59e0b;margin-right:6px;vertical-align:1px}
 @media (max-width:820px){.wrap{grid-template-columns:1fr;grid-template-rows:40% 60%}.note{border-right:0;border-bottom:1px solid var(--line)}}
+/* Во фрейме вкладки «Планирование» доски БФТ (?embed=1): назад и название — у шапки доски. */
+html.embed .top a.back{display:none}html.embed .top h1{visibility:hidden}
 </style></head><body>
+<script>if(/[?&]embed=1(&|$)/.test(location.search))document.documentElement.classList.add("embed")</script>
 <header class="top">
   <a class="back" href="${escHtml(v.bftUrl)}#plan">‹ БФТ</a>
   <h1>Планирование · ${escHtml(v.title)}</h1>

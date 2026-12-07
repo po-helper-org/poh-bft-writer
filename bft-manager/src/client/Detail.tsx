@@ -1,14 +1,15 @@
 /**
- * Детальная страница задачи (#bft/requests/12, #bft/board/40) — на всю ширину.
+ * Детальная страница задачи (#bft/requests/12, #bft/board/40/bpx) — по целевым макетам.
  *
- *  - Шапка: номер и название, статус (меню смены), SLA — только при внимании или просрочке,
- *    кого ждём, назначенные роли (ADR-0032), связь с другой воронкой, «Открыть чат заявки».
- *  - Вкладка «Документ БФТ» — главная рабочая зона: документ заявки (полный, если собран,
- *    иначе быстрая версия) во всю ширину и высоту. Его боковые панели «Вопросы/Планирование/
- *    Отгрузить в прод» (ADR-0029, `.cs-sb`) от 1180 px сдвигают текст, а не ложатся поверх, —
- *    поэтому постоянной колонки сведений рядом с документом нет.
- *  - Вкладка «Сведения» — те же поля и тексты, что во вкладке «Информация» чата заявки
- *    (заявка, документы, форма запросов, материалы), плюс роли, описание, связи и история.
+ *  - Шапка: «‹ Назад», вкладки «Заявка · БФТ · BPX · Планирование», справа — «ИИ-агент»;
+ *    на «БФТ» — иконка «?» вопросов с числом открытых, на BPX — «Открыть / Скачать Blueprint».
+ *  - «Заявка» — бриф (быстрая версия БФТ) и справа управление: статус, чат, «Передать PO»,
+ *    сведения, роли, документы, форма, материалы, связи и история (те же, что «Информация» чата).
+ *  - «БФТ» — полный БФТ во фрейме (customer-form, режим embed=1): его панели «Вопросы» и
+ *    «ИИ-агент» открываются кнопками шапки через postMessage. Документа нет — три способа
+ *    написать его своим агентом и «Написать БФТ»; идёт сборка — экран работы агента.
+ *  - BPX и полная карта Blueprint — пустые состояния, пока у портала нет данных Blueprint.
+ *  - «Планирование» — экран планирования портала (ADR-0025) во фрейме.
  *
  * Данные: overview трекера и портал customer-form (client/portalApi.ts); вся логика —
  * в model.ts (docStates, historyOf, cardView, …).
@@ -16,12 +17,13 @@
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react'
 import { Button, Menu, SegmentedTabs, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  attachmentsOf, BFT_STATUSES, bftDocLabel, cardView, docStates, documentOf, historyOf, linkedBftNote, openTarget, plainText, portalPath, REQUEST_REFRESH_MS, REQUEST_STATUSES, ROLES, shortWhen, waitingLabel,
-  type AttachmentRow, type BoardKind, type Card, type DocState, type DocTone, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite, type TimelineEntry,
+  ACCESS_PATH, attachmentsOf, BFT_STATUSES, bftDocLabel, cardView, docStates, historyOf, linkedBftNote, openTarget, plainText, portalPath, REQUEST_REFRESH_MS, REQUEST_STATUSES, ROLES, shortWhen, STATUS_NEEDS_ASSIGNEE, waitingLabel,
+  type AttachmentRow, type BoardKind, type Section, type Card, type DocState, type DocTone, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite, type TimelineEntry,
 } from '../model.js'
+import { AgentButton, BlueprintPage, BpxEmpty, IconButton, Spark } from './chrome.js'
 import { IconBack, IconChat, IconDoc, IconExternal, IconLink, IconMore } from './icons.js'
 import { Avatar, CardMenu, PersonPicker, StatusTag } from './parts.js'
-import { goPortal, loadRequestDocs, loadRequestInfo, loadTimeline, portalHref } from './portalApi.js'
+import { goPortal, loadDeepStatus, loadRequestDocs, loadRequestInfo, loadTimeline, portalHref, startDeep } from './portalApi.js'
 
 const day = (iso: string) => {
   const t = Date.parse(iso)
@@ -50,14 +52,52 @@ function usePortalDetail(sessionId: string | undefined): PortalDetail {
   return state
 }
 
-type DetailTab = 'doc' | 'info'
+/** Состояние страницы документа во фрейме (customer-form, режим embed): открытая панель и вопросы. */
+interface EmbedState { panel: 'questions' | 'agent' | null; questions: { answered: number; total: number } | null }
+const withEmbed = (url: string) => `${url}${url.includes('?') ? '&' : '?'}embed=1`
 
-export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask, onMove, onRole }: {
+/**
+ * Мост к странице полного БФТ во фрейме: шапка детальной открывает её панели
+ * («Вопросы», «ИИ-агент»), страница сообщает, что открыто и сколько вопросов.
+ */
+function useEmbedBridge(): { ref: (el: HTMLIFrameElement | null) => void; state: EmbedState; toggle(panel: 'questions' | 'agent'): void } {
+  const [frame, setFrame] = useState<HTMLIFrameElement | null>(null)
+  const [state, setState] = useState<EmbedState>({ panel: null, questions: null })
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== location.origin || !frame || e.source !== frame.contentWindow) return
+      const d = e.data as { type?: unknown; panel?: unknown; questions?: unknown } | null
+      if (!d || d.type !== 'bft-embed-state') return
+      const q = d.questions as { answered?: unknown; total?: unknown } | null | undefined
+      setState({
+        panel: d.panel === 'questions' || d.panel === 'agent' ? d.panel : null,
+        questions: q && typeof q.answered === 'number' && typeof q.total === 'number' ? { answered: q.answered, total: q.total } : null,
+      })
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [frame])
+  const toggle = (panel: 'questions' | 'agent') => {
+    frame?.contentWindow?.postMessage({ type: 'bft-embed', panel: state.panel === panel ? null : panel }, location.origin)
+  }
+  return { ref: setFrame, state, toggle }
+}
+
+const SECTION_TABS: readonly { value: Section; label: string }[] = [
+  { value: 'request', label: 'Заявка' },
+  { value: 'bft', label: 'БФТ' },
+  { value: 'bpx', label: 'BPX' },
+  { value: 'plan', label: 'Планирование' },
+]
+
+export function Detail({ kind, card, data, portal, sessions, section, onSection, onBack, onOpenTask, onMove, onRole }: {
   kind: BoardKind
   card: Card
   data: Overview
   portal: PortalItem | undefined
   sessions: ReadonlyMap<number, string>
+  section: Section
+  onSection(section: Section): void
   onBack(): void
   onOpenTask(kind: BoardKind, id: number): void
   onMove(status: string): void
@@ -66,114 +106,181 @@ export function Detail({ kind, card, data, portal, sessions, onBack, onOpenTask,
   const target = openTarget(card, sessions)
   const sessionId = portal?.sessionId ?? (target.kind === 'chat' ? target.sessionId : undefined)
   const detail = usePortalDetail(sessionId)
-  const doc = documentOf(portal)
   // Связанные документы: свежий опрос страницы, до него — из списка доски (одна модель с «Информацией»).
   const docs = detail.docs ?? portal?.docs
-  // Выгрузка полного БФТ — по связанным документам (в т.ч. готовая версия на пересборке), иначе — артефакт списка.
-  const downloads = docs ? docs.deep.downloads.map((d) => ({ format: d.format, url: portalPath(d.url) })) : doc?.downloads ?? []
-  const [tab, setTab] = useState<DetailTab>(doc ? 'doc' : 'info')
-  useEffect(() => { if (!doc && tab === 'doc' && portal) setTab('info') }, [doc, tab, portal])
+  const fast = portal?.artifacts.find((a) => a.kind === 'fast')
+  const deep = portal?.artifacts.find((a) => a.kind === 'deep' && a.downloads?.length)
+  const deepStage = docs?.deep.stage ?? (deep ? 'ready' : 'none')
+  const downloads = docs ? docs.deep.downloads.map((d) => ({ format: d.format, url: portalPath(d.url) })) : deep?.downloads ?? []
   const statuses = data[kind].columns.length ? data[kind].columns.map((c) => c.title) : kind === 'bft' ? BFT_STATUSES : REQUEST_STATUSES
   const title = card.title.replace(/^Проработка БФТ:\s*/, '')
-  const view = cardView(kind, card, portal)
-  const waiting = waitingLabel(portal?.lifecycle?.waitingFor)
   const chatHref = target.kind === 'chat' ? portalHref(target.href) : undefined
-  const otherKind: BoardKind = kind === 'requests' ? 'bft' : 'requests'
-  const missingRoles = ROLES.filter((r) => !view.roles.some((v) => v.role.key === r.key))
+  const bridge = useEmbedBridge()
+  const showDoc = section === 'bft' && !!deep && deepStage !== 'building'
+  const formTotals = bridge.state.questions ?? (docs?.form ? { answered: docs.form.answered, total: docs.form.total } : null)
+  const openQuestions = formTotals ? formTotals.total - formTotals.answered : 0
 
-  const more: MenuEntry[] = [
-    ...(card.url ? [{ id: 'tracker', label: 'Открыть в Vikunja', icon: <IconExternal size={16} /> }] : []),
-    ...(doc ? [{ id: 'doc', label: 'Документ в новой вкладке', icon: <IconDoc size={16} /> }] : []),
-  ]
+  const agent = () => {
+    if (showDoc) bridge.toggle('agent')
+    else if (target.kind === 'chat') goPortal(target.href)
+    else onSection('bft')
+  }
 
   return (
-    <div className="bm-detail" data-bft-detail={card.id} data-tab={tab}>
-      <header className="bm-dh">
-        <div className="bm-dh-row">
-          <Button variant="ghost" size="sm" icon={<IconBack size={14} />} onClick={onBack} title="К доске">{kind === 'bft' ? 'Доска БФТ' : 'Входящие'}</Button>
-          <span className="bm-crumb">/</span>
-          <span className="bm-card-id">{kind === 'bft' ? 'Проработка БФТ' : 'Запрос'} #{card.id}</span>
-          <h2 className="bm-dh-title" title={title}>{title}</h2>
-          <span className="bm-spacer" />
-          {target.kind === 'chat' ? <Button variant="primary" size="sm" icon={<IconChat size={14} />} onClick={() => goPortal(target.href)}>Открыть чат заявки</Button> : null}
-          {more.length ? <MoreMenu items={more} onSelect={(id) => {
-            if (id === 'tracker') window.open(card.url, '_blank', 'noopener')
-            if (id === 'doc' && doc) window.open(doc.url, '_blank', 'noopener')
-          }} /> : null}
-        </div>
-        <div className="bm-facts" aria-label="Сводка задачи">
-          <CardMenu
-            statuses={statuses}
-            current={card.status}
-            onSelect={onMove}
-            anchor={(toggle) => (
-              <button type="button" className="bm-status-btn" onClick={toggle} title="Сменить статус">
-                <StatusTag status={card.status} /><span aria-hidden className="bm-caret">▾</span>
-              </button>
-            )}
-          />
-          {view.sla
-            ? <span className="bm-sla" data-tone={view.sla.tone} title={`В статусе «${card.status}» ${view.sla.label}`}>{view.sla.label}</span>
-            : <span className="bm-muted" title={`В статусе «${card.status}»`}>{view.age} в статусе</span>}
-          {waiting ? <span className="bm-fact" data-mine={view.stage?.mine ? '' : undefined}>Ждём {waiting}</span> : null}
-          {view.stage && !waiting ? <span className="bm-fact">{view.stage.text}</span> : null}
-          <span className="bm-sep" />
-          {view.roles.map((r) => (
-            <span key={r.role.key} className="bm-fact bm-fact--role" title={`${r.role.label}: ${r.person.name}`}>
-              <i>{r.role.short}</i><Avatar person={r.person} size={18} /><span>{r.person.name}</span>
-            </span>
-          ))}
-          {missingRoles.length ? (
-            <button type="button" className="bm-linkbtn" onClick={() => setTab('info')} title={missingRoles.map((r) => r.label).join(', ')}>
-              {view.roles.length ? '+ роль' : 'Назначить роли'}
-            </button>
-          ) : null}
-          {card.links.length || docs?.bft.hasDocument ? <span className="bm-sep" /> : null}
-          {!card.links.length && docs?.bft.hasDocument && kind === 'requests'
-            ? <span className="bm-chip bm-chip--bft" data-bft-doc-state={docs.bft.state} title="Задачи проработки на доске БФТ нет — её заводит перенос в «Ожидает PO»"><IconDoc size={12} />{docs.bft.label}</span>
-            : null}
-          {card.links.slice(0, 2).map((l) => (
-            <button key={l.id} type="button" className="bm-chip bm-chip--bft" onClick={() => onOpenTask(otherKind, l.id)} title={l.title}>
-              <IconDoc size={12} />{kind === 'requests' ? 'БФТ' : 'Запрос'} #{l.id}{l.status ? ` · ${l.status}` : ''}
-            </button>
-          ))}
-        </div>
-        <div className="bm-dh-tabs">
-          <SegmentedTabs
-            label="Вид задачи"
-            value={tab}
-            onChange={(t: DetailTab) => setTab(t)}
-            items={[
-              { value: 'doc', label: doc ? (doc.kind === 'deep' ? 'Документ БФТ' : 'Быстрая версия БФТ') : 'Документ БФТ', id: 'bm-dt-doc', panelId: 'bm-dp-doc' },
-              { value: 'info', label: 'Сведения', id: 'bm-dt-info', panelId: 'bm-dp-info' },
-            ]}
-          />
-          {tab === 'doc' && doc ? (
-            <span className="bm-docbar">
-              <span className="bm-muted">{[`${doc.label}${doc.note ? ` ${doc.note}` : ''}`, doc.pendingDeep ? `${doc.pendingDeep} — показана быстрая версия` : ''].filter(Boolean).join(' · ')}</span>
-              {downloads.map((d) => <a key={d.format} href={d.url} className="bm-chip" download title={`Скачать .${d.format}`}>.{d.format}</a>)}
-              <Button variant="ghost" size="sm" icon={<IconExternal size={14} />} onClick={() => window.open(doc.url, '_blank', 'noopener')} title="Открыть документ в новой вкладке">Во вкладке</Button>
-            </span>
-          ) : null}
-        </div>
+    <div className="bm-detail" data-bft-detail={card.id} data-section={section}>
+      <header className="bm-header">
+        <button type="button" className="bm-hbtn" onClick={onBack} title="К доске"><IconBack size={16} />Назад</button>
+        {section === 'blueprint' ? <h1 className="bm-title">Blueprint · {title}</h1> : (
+          <nav className="bm-seg" role="tablist" aria-label="Разделы заявки">
+            {SECTION_TABS.map((t) => (
+              <button key={t.value} type="button" role="tab" className="bm-seg-item" aria-selected={section === t.value} onClick={() => onSection(t.value)}>{t.label}</button>
+            ))}
+          </nav>
+        )}
+        <span className="bm-spacer" />
+        {showDoc ? (
+          <IconButton label={formTotals?.total ? `Вопросы по БФТ: отвечено ${formTotals.answered} из ${formTotals.total}` : 'Вопросы по БФТ'} active={bridge.state.panel === 'questions'} badge={openQuestions || undefined} onClick={() => bridge.toggle('questions')}>
+            <span className="bm-qmark" aria-hidden>?</span>
+          </IconButton>
+        ) : null}
+        {section === 'bpx' ? (
+          <>
+            <IconButton label="Открыть Blueprint" onClick={() => onSection('blueprint')}><IconExternal size={16} /></IconButton>
+            <IconButton label="Скачать Blueprint — появится, когда Blueprint соберут" disabled><span aria-hidden>⤓</span></IconButton>
+          </>
+        ) : null}
+        <AgentButton onClick={agent} active={showDoc && bridge.state.panel === 'agent'} title={showDoc ? 'ИИ-агент правок документа' : chatHref ? 'ИИ-агент — в чате заявки' : 'ИИ-агент'} />
       </header>
 
-      {tab === 'doc' ? (
-        <div className="bm-dbody bm-dbody--doc" id="bm-dp-doc" role="tabpanel">
-          {doc
-            ? <iframe className="bm-docframe" src={doc.url} title={`${doc.label} — заявка #${card.id}`} />
-            : (
-              <div className="bm-empty">
-                <b>Документа БФТ ещё нет</b>
-                <span>{sessionId ? `${portal?.stageLabel ? `${portal.stageLabel}. ` : ''}Он появится, когда модель соберёт первичные требования.` : 'Задачу завели не через диалог заказчика — документа БФТ в портале у неё нет.'}</span>
-              </div>
-            )}
+      {section === 'request' ? (
+        <div className="bm-dbody bm-split" role="tabpanel">
+          <div className="bm-split-main">
+            {fast
+              ? <iframe className="bm-docframe" src={withEmbed(fast.url)} title={`Бриф заявки #${card.id}`} />
+              : (
+                <div className="bm-brief">
+                  <div className="bm-kicker">#{card.id} · {card.status}</div>
+                  <h1>{title}</h1>
+                  {plainText(card.description) ? <div className="bm-prose">{plainText(card.description)}</div> : <p className="bm-muted bm-p">{sessionId ? 'Бриф появится, когда модель соберёт первичные требования из диалога с заказчиком.' : 'Задачу завели не через диалог заказчика — брифа в портале у неё нет.'}</p>}
+                </div>
+              )}
+          </div>
+          <aside className="bm-split-side" aria-label="Управление заявкой">
+            <div className="bm-ctl">
+              <CardMenu
+                statuses={statuses}
+                current={card.status}
+                onSelect={onMove}
+                anchor={(toggle) => (
+                  <button type="button" className="bm-status-big" onClick={toggle} title="Сменить статус">
+                    <StatusTag status={card.status} />
+                    <span className="bm-muted">{cardView(kind, card, portal).sla?.label ?? `${cardView(kind, card, portal).age} в статусе`}</span>
+                    <span aria-hidden className="bm-caret">▾</span>
+                  </button>
+                )}
+              />
+              {card.url ? <IconButton label="Открыть в трекере" onClick={() => window.open(card.url, '_blank', 'noopener')}><IconMore size={16} /></IconButton> : null}
+            </div>
+            <div className="bm-ctl">
+              {chatHref ? <button type="button" className="bm-bigbtn" onClick={() => goPortal(target.kind === 'chat' ? target.href : '')}><IconChat size={16} />Открыть чат заявки</button> : null}
+              {kind === 'requests' && card.status !== STATUS_NEEDS_ASSIGNEE ? <button type="button" className="bm-bigbtn bm-bigbtn--outline" onClick={() => onMove(STATUS_NEEDS_ASSIGNEE)}>Передать PO</button> : null}
+            </div>
+            <Info kind={kind} card={card} data={data} portal={portal} info={detail.info} docs={docs} hasChat={!!sessionId} timeline={detail.timeline} loading={detail.loading} chatHref={chatHref} onOpenTask={onOpenTask} onRole={onRole} onOpenDoc={deep ? () => onSection('bft') : undefined} column />
+          </aside>
         </div>
-      ) : (
-        <div className="bm-dbody bm-dbody--info" id="bm-dp-info" role="tabpanel">
-          <Info kind={kind} card={card} data={data} portal={portal} info={detail.info} docs={docs} hasChat={!!sessionId} timeline={detail.timeline} loading={detail.loading} chatHref={chatHref} onOpenTask={onOpenTask} onRole={onRole} onOpenDoc={doc ? () => setTab('doc') : undefined} />
+      ) : null}
+
+      {section === 'bft' ? (
+        <div className="bm-dbody bm-dbody--doc" role="tabpanel">
+          {showDoc && deep
+            ? (
+              <>
+                <iframe ref={bridge.ref} className="bm-docframe" src={withEmbed(deep.url)} title={`${deep.label} — заявка #${card.id}`} />
+                {deepStage === 'rebuilding' ? <div className="bm-docnote">ИИ-агент пересобирает БФТ — показана прежняя версия</div> : null}
+                {downloads.length ? <div className="bm-docdl">{downloads.map((d) => <a key={d.format} href={d.url} className="bm-chip" download title={`Скачать .${d.format}`}>.{d.format}</a>)}</div> : null}
+              </>
+            )
+            : deepStage === 'building' && sessionId
+              ? <BftRunning sessionId={sessionId} />
+              : <BftEmpty card={card} sessionId={sessionId} failed={deepStage === 'failed'} />}
         </div>
-      )}
+      ) : null}
+
+      {section === 'bpx' ? <div className="bm-dbody" role="tabpanel"><BpxEmpty onOpenFull={() => onSection('blueprint')} /></div> : null}
+      {section === 'blueprint' ? <div className="bm-dbody" role="tabpanel"><BlueprintPage title={title} /></div> : null}
+
+      {section === 'plan' ? (
+        <div className="bm-dbody bm-dbody--doc" role="tabpanel">
+          {sessionId
+            ? <iframe className="bm-docframe" src={withEmbed(portalPath(`api/customer-form.plan?session=${encodeURIComponent(sessionId)}`))} title={`Планирование — заявка #${card.id}`} />
+            : <div className="bm-empty"><b>Планирования нет</b><span>Задачу завели не через диалог заказчика — заметки и доски декомпозиции у неё нет.</span></div>}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/** Полного БФТ ещё нет: три способа написать его своим агентом и кнопка «Написать БФТ» (модель портала). */
+function BftEmpty({ card, sessionId, failed }: { card: Card; sessionId: string | undefined; failed: boolean }): ReactElement {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const write = async () => {
+    if (!sessionId) return
+    setBusy(true); setError('')
+    const res = await startDeep(sessionId)
+    if (!res.ok) { setError(res.message); setBusy(false) }
+    // Успех — опрос документов покажет «ИИ-агент пишет БФТ».
+  }
+  const prompt = `Напиши полный БФТ по заявке #${card.id}`
+  return (
+    <div className="bm-bftempty">
+      <h2>{failed ? 'Сборка полного БФТ не удалась' : 'Требований ещё нет'}</h2>
+      <p className="bm-muted">{failed ? 'Запустите сборку ещё раз или напишите БФТ своим ИИ-агентом.' : 'Напишите полный БФТ своим ИИ-агентом через MCP портала — или запустите ИИ-агента портала.'}</p>
+      <div className="bm-howto">
+        <section>
+          <b>Claude Code</b>
+          <span>Подключите MCP портала (адрес и токен — в «Доступе для ИИ-агентов») и попросите:</span>
+          <code>{prompt}</code>
+        </section>
+        <section>
+          <b>Codex</b>
+          <span>Добавьте MCP портала в настройки Codex с тем же токеном и попросите:</span>
+          <code>{prompt}</code>
+        </section>
+        <section>
+          <b>Подключить через MCP</b>
+          <span>Любой агент с MCP: инструменты <code>bft_prepare_full_bft</code> → <code>bft_submit_full_bft</code>.</span>
+          <a className="bm-linkbtn" href={portalHref(ACCESS_PATH)}>Доступ для ИИ-агентов ↗</a>
+        </section>
+      </div>
+      {sessionId ? <button type="button" className="bm-bigbtn bm-bigbtn--accent" disabled={busy} onClick={() => { void write() }}><Spark />{busy ? 'Запускаю…' : failed ? 'Написать БФТ заново' : 'Написать БФТ'}</button> : <p className="bm-muted">Задачу завели не через диалог заказчика — написать БФТ моделью портала нельзя.</p>}
+      {error ? <p className="bm-err" role="alert">Не получилось: {error}</p> : null}
+    </div>
+  )
+}
+
+/** ИИ-агент портала пишет полный БФТ: основная область заблокирована, справа — ход работы. */
+function BftRunning({ sessionId }: { sessionId: string }): ReactElement {
+  const [startedAt, setStartedAt] = useState<string | null>(null)
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    let alive = true
+    void loadDeepStatus(sessionId).then((s) => { if (alive && s) setStartedAt(s.startedAt) })
+    const t = setInterval(() => setNow(Date.now()), 30_000)
+    return () => { alive = false; clearInterval(t) }
+  }, [sessionId])
+  const started = startedAt ? Date.parse(startedAt) : NaN
+  const minutes = Number.isFinite(started) ? Math.max(0, Math.round((now - started) / 60_000)) : undefined
+  return (
+    <div className="bm-running">
+      <div className="bm-running-main" aria-busy="true">
+        <div className="bm-running-veil"><span className="bm-spin" aria-hidden />Документ откроется, когда ИИ-агент закончит</div>
+      </div>
+      <aside className="bm-running-side" aria-label="ИИ-агент">
+        <div className="bm-running-head"><span className="bm-spark"><Spark /></span>ИИ-агент пишет полный БФТ</div>
+        <p className="bm-muted">{minutes === undefined ? 'Сборка идёт.' : `Начал ${minutes ? `${minutes} мин назад` : 'только что'}.`} Обычно это занимает 10–20 минут: контекст заявки, проверки канона, черновик и самопроверка.</p>
+        <p className="bm-muted">Страницу можно закрыть — документ появится на вкладке «БФТ».</p>
+      </aside>
     </div>
   )
 }
@@ -197,7 +304,7 @@ const TAG_TONE: Record<DocTone, TagTone> = { ok: 'success', wait: 'warning', pro
 const StateTag = ({ state }: { state: DocState }) => <Tag tone={TAG_TONE[state.tone]}>{state.label}</Tag>
 
 /** Вкладка «Сведения»: слева — то же, что «Информация» чата, справа — связи и история. */
-function Info({ kind, card, data, portal, info, docs, hasChat, timeline, loading, chatHref, onOpenTask, onRole, onOpenDoc }: {
+function Info({ kind, card, data, portal, info, docs, hasChat, timeline, loading, chatHref, onOpenTask, onRole, onOpenDoc, column }: {
   kind: BoardKind
   card: Card
   data: Overview
@@ -210,7 +317,9 @@ function Info({ kind, card, data, portal, info, docs, hasChat, timeline, loading
   chatHref: string | undefined
   onOpenTask(kind: BoardKind, id: number): void
   onRole(role: RoleKey, personId: number | null): void
-  onOpenDoc?: () => void
+  onOpenDoc?: (() => void) | undefined
+  /** Одной колонкой — панель управления справа от брифа (вкладка «Заявка»). */
+  column?: boolean
 }): ReactElement {
   const description = plainText(card.description)
   const files = attachmentsOf(card, portal, info, chatHref, docs).filter((f) => f.source !== 'confluence' && f.source !== 'jira')
@@ -224,7 +333,7 @@ function Info({ kind, card, data, portal, info, docs, hasChat, timeline, loading
   const lc = portal?.lifecycle
 
   return (
-    <div className="bm-info">
+    <div className={column ? 'bm-info bm-info--col' : 'bm-info'}>
       <div className="bm-info-main">
         <Panel title={kind === 'bft' ? 'Проработка БФТ' : 'Заявка'}>
           <Field label={kind === 'bft' ? 'Статус БФТ' : 'Статус запроса'}><StatusTag status={card.status} /></Field>

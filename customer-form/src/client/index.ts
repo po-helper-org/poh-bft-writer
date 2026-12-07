@@ -217,7 +217,8 @@ export function apply(ctx: ClientContext): void {
       const place = () => {
         frame = 0
         const anchor = document.querySelector('button[aria-label="Меню аккаунта"]')?.getBoundingClientRect()
-        if (!anchor || anchor.right <= 0 || anchor.width === 0) { badge.style.display = 'none'; return }
+        // На «Управлении БФТ» значок — в шапке страницы (bft-manager): плавающий ложился поверх доски.
+        if (!anchor || anchor.right <= 0 || anchor.width === 0 || document.querySelector('[data-bft-page]')) { badge.style.display = 'none'; return }
         badge.style.display = 'block'
         badge.style.left = `${anchor.right - badge.offsetWidth - 8}px`
         badge.style.top = `${anchor.top + (anchor.height - badge.offsetHeight) / 2}px`
