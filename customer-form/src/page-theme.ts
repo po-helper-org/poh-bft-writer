@@ -106,9 +106,50 @@ function run(){
 if(document.readyState==="loading") document.addEventListener("DOMContentLoaded", run); else run();
 })();</script>`
 
+/**
+ * Режим фрейма (?embed=1): страница открыта вкладкой «БФТ» доски «Управление БФТ» (bft-manager).
+ * Своей рейки и кнопки агента нет — их заменяют кнопки шапки доски: «?» (Вопросы) и «ИИ-агент».
+ * Доска шлёт {type:"bft-embed", panel:"questions"|"agent"|null}; страница отвечает
+ * {type:"bft-embed-state", panel, questions:{answered,total}|null} при каждом изменении.
+ * Панель «Вопросы» во фрейме — справа, как колонка агента; открыта одна панель за раз.
+ */
+const EMBED_STYLE = `<style id="bft-page-embed">
+html.cs-embed nav.cs-rail, html.cs-embed #bftAgentBtn{ display:none !important; }
+html.cs-embed .cs-sb{ left:auto; right:0; border-left:1px solid var(--line-soft); border-right:0; }
+@media (min-width:1180px){ html.cs-embed body.cs-sb-open{ padding-left:0; padding-right:var(--sb-w); } html.cs-embed body.cs-sb-open .promptbox{ right:calc(var(--sb-w) + 16px); } }
+</style>`
+
+const EMBED_SCRIPT = `<script id="bft-page-embed-js">(function(){
+if(!/[?&]embed=1(&|$)/.test(location.search)||window.parent===window) return;
+document.documentElement.classList.add("cs-embed");
+var ready=false;
+function agentOpen(){ var a=document.getElementById("bftAgent"); return !!(a&&a.classList.contains("open")); }
+function sideOpen(){ var q=document.getElementById("csSidebar"); return document.body.classList.contains("cs-sb-open")&&!!(q&&q.classList.contains("on")); }
+function counts(){ var t=document.getElementById("csSideToggle"); var m=t&&/\\((\\d+)\\/(\\d+)\\)/.exec(t.textContent||""); return m?{ answered:+m[1], total:+m[2] }:null; }
+function post(){ if(!ready) return; window.parent.postMessage({ type:"bft-embed-state", panel: agentOpen()?"agent":sideOpen()?"questions":null, questions:counts() }, location.origin); }
+function setAgent(open){ if(agentOpen()===open) return; var b=open?document.getElementById("bftAgentBtn"):document.getElementById("agClose"); if(b) b.click(); }
+function setSide(open){ if(window.csPanel) window.csPanel(open?"csSidebar":""); }
+window.addEventListener("message", function(e){
+  if(e.origin!==location.origin||e.source!==window.parent) return;
+  var d=e.data; if(!d||d.type!=="bft-embed") return;
+  if(d.panel==="questions"){ setAgent(false); setSide(true); }
+  else if(d.panel==="agent"){ setSide(false); setAgent(true); }
+  else { setSide(false); setAgent(false); }
+  post();
+});
+function start(){
+  // Во фрейме панели закрыты при входе: открывают кнопки шапки доски.
+  setSide(false); setAgent(false); ready=true; post();
+  var ag=document.getElementById("bftAgent");
+  if(ag) new MutationObserver(post).observe(ag,{ attributes:true, attributeFilter:["class"] });
+  new MutationObserver(post).observe(document.body,{ attributes:true, attributeFilter:["class"] });
+}
+if(document.readyState==="complete") setTimeout(start,0); else window.addEventListener("load", function(){ setTimeout(start,0); });
+})();</script>`
+
 /** Слой стиля — в самый конец страницы, после всех слоёв (форма, планирование, агент, публикация). */
 export function withPageTheme(page: string): string {
-  const html = THEME_STYLE + THEME_SCRIPT
+  const html = THEME_STYLE + THEME_SCRIPT + EMBED_STYLE + EMBED_SCRIPT
   const at = page.lastIndexOf('</body>')
   return at < 0 ? page + html : page.slice(0, at) + html + page.slice(at)
 }

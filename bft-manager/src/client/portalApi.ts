@@ -59,6 +59,27 @@ export async function loadTimeline(sessionId: string): Promise<TimelineEntry[] |
   return Array.isArray(cycle?.timeline) ? cycle.timeline : undefined
 }
 
+/** Ход сборки полного БФТ (экран «ИИ-агент пишет БФТ»): stage и время старта. */
+export async function loadDeepStatus(sessionId: string): Promise<{ stage: string; startedAt: string | null } | undefined> {
+  const body = await getJson<{ stage?: unknown; startedAt?: unknown }>(`api/customer-form.bftDeepStatus?session=${encodeURIComponent(sessionId)}`)
+  return typeof body?.stage === 'string' ? { stage: body.stage, startedAt: typeof body.startedAt === 'string' ? body.startedAt : null } : undefined
+}
+
+/**
+ * «Написать БФТ»: запуск сборки полного БФТ моделью портала (тот же маршрут, что «Собрать заново»).
+ * Портал отказал — текст его ошибки (первичные требования не согласованы, модель недоступна).
+ */
+export async function startDeep(sessionId: string): Promise<{ ok: true } | { ok: false; message: string }> {
+  try {
+    const res = await fetch(portalUrl('api/customer-form.bftDeepRetry'), {
+      method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }),
+    })
+    if (res.ok) return { ok: true }
+    const body = await res.json().catch(() => ({})) as { error?: unknown }
+    return { ok: false, message: typeof body.error === 'string' ? body.error : `портал ответил ${res.status}` }
+  } catch { return { ok: false, message: 'портал недоступен' } }
+}
+
 /** Перейти по адресу портала (чат заявки, страница доступа) в том же окне. */
 export function goPortal(href: string): void {
   location.assign(portalUrl(href).toString())
