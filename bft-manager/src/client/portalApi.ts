@@ -60,9 +60,9 @@ export async function loadTimeline(sessionId: string): Promise<TimelineEntry[] |
 }
 
 /** Ход сборки полного БФТ (экран «ИИ-агент пишет БФТ»): stage и время старта. */
-export async function loadDeepStatus(sessionId: string): Promise<{ stage: string; startedAt: string | null } | undefined> {
-  const body = await getJson<{ stage?: unknown; startedAt?: unknown }>(`api/customer-form.bftDeepStatus?session=${encodeURIComponent(sessionId)}`)
-  return typeof body?.stage === 'string' ? { stage: body.stage, startedAt: typeof body.startedAt === 'string' ? body.startedAt : null } : undefined
+export async function loadDeepStatus(sessionId: string): Promise<{ stage: string; startedAt: string | null; error?: string } | undefined> {
+  const body = await getJson<{ stage?: unknown; startedAt?: unknown; error?: unknown }>(`api/customer-form.bftDeepStatus?session=${encodeURIComponent(sessionId)}`)
+  return typeof body?.stage === 'string' ? { stage: body.stage, startedAt: typeof body.startedAt === 'string' ? body.startedAt : null, ...(typeof body.error === 'string' ? { error: body.error } : {}) } : undefined
 }
 
 /**

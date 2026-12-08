@@ -60,3 +60,28 @@ export async function requestDeep(slug: string, deps: DeepRequestDeps): Promise<
   await deps.buildHere()
   return 'portal'
 }
+
+/**
+ * Цикл заявки принял просьбу, но сборку не начал (событие проигнорировано — у цикла уже висит
+ * прежняя сборка; процесс перезапускали): без этой проверки deep.json остаётся «building»
+ * до порога сторожа, а кнопка «Написать БФТ заново» молча ничего не делает.
+ */
+export const DEEP_PICKUP_MS = 2 * 60_000
+
+/** Просьба с этим стартом всё ещё «building» и никто её не взял — собирать самим. */
+export function needsPickup(state: Pick<DeepState, 'stage' | 'startedAt'> | undefined, startedAt: string, picked: boolean): boolean {
+  return !picked && state?.stage === 'building' && state.startedAt === startedAt
+}
+
+/**
+ * Цикл отказался собирать («skipped»: заявка MCP, заявка не найдена): раньше deep.json
+ * оставался «building» — страница вечно показывала «ИИ-агент пишет БФТ». Теперь — «failed» с причиной.
+ * Чужую (новее) сборку не трогаем.
+ */
+export async function settleSkippedDeep(files: DeepFiles, startedAt: string, reason: string, now = Date.now()): Promise<DeepState | undefined> {
+  const state = await readDeepState(files)
+  if (!state || state.stage !== 'building' || state.startedAt !== startedAt) return state
+  const failed: DeepState = { stage: 'failed', startedAt, finishedAt: new Date(now).toISOString(), error: `Сборка не запущена: ${reason}.` }
+  await saveDeepState(files, failed)
+  return failed
+}

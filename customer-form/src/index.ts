@@ -30,7 +30,7 @@ import { portalNoteSource } from './portal-note.js'
 import { FAST_ROOT, fastFiles, fastPagePath, fastProgress, fastSlug, fastState, isLoopbackUrl, portalUrl, publicPortalUrl, requestRef, SKILLS_PATH, stillBuilding, type FastFiles } from './bft-fast.js'
 import { customerDeepPage, customerFastPage, deepFailedPage, waitingPage } from './fast-page.js'
 import { requestsError, requestsList, requestsShell } from './requests-page.js'
-import { failStaleDeep, requestDeep } from './deep-watch.js'
+import { DEEP_PICKUP_MS, failStaleDeep, needsPickup, requestDeep, settleSkippedDeep } from './deep-watch.js'
 import { formRevisions, pendingAnswers } from './form-remarks.js'
 import { buildDeep, type DeepJudgeInput, fixQueries, goldenCanon, saveDeepState, searchQueries, deepFiles, readDeepState, readIntake, reconSubject, sourcesForModel, triageFindings, type DeepRoute, type DeepState, type LlmLike, type ReconSubject, type SourcesStatus, type TriageItem, type TriageVerdict } from './bft-deep.js'
 import { EXPORT_TYPES, exportDocument, type ExportFormat } from './export.js'
@@ -636,7 +636,9 @@ export function apply(ctx: HarnessContext): void {
       console.error(`[customer-form] bft-deep ${slug}: заявка MCP — собирает внешний агент, модель портала не вызываю`)
       return false
     }
-    if (deepRunning.has(slug) || Date.now() - (deepAsked.get(slug) ?? 0) < DEEP_ASK_MS) return true
+    // Явное «Написать БФТ заново» не глотаем из-за прежней просьбы, до которой цикл так и не дошёл:
+    // повторный клик сбрасывает её. Сборка, которая реально идёт, — по-прежнему не дублируется.
+    if (deepRunning.has(slug) || (reason !== 'retry' && Date.now() - (deepAsked.get(slug) ?? 0) < DEEP_ASK_MS)) return true
     if (!deepRuntime) {
       console.error('[customer-form] bft-deep: модель портала недоступна (ctx.llm)')
       return false
@@ -661,6 +663,15 @@ export function apply(ctx: HarnessContext): void {
         log: (m) => console.error(m),
       })
     })().catch((e) => { deepAsked.delete(slug); console.error('[customer-form] bft-deep упал:', e) })
+    // Цикл принял просьбу, но сборку не начал — собираем в портале (иначе вечное «building»).
+    const pickup = setTimeout(() => void (async () => {
+      const state = await readDeepState(deepFiles(fastFiles(FAST_ROOT, slug), slug)).catch(() => undefined)
+      if (!needsPickup(state, startedAt, !deepAsked.has(slug) || deepRunning.has(slug))) return
+      console.error(`[customer-form] bft-deep ${slug}: цикл не начал сборку за ${DEEP_PICKUP_MS / 1000} с — собираю в портале`)
+      deepAsked.delete(slug)
+      await runDeepNow(ticket, sessionId, runtime, startedAt)
+    })().catch((e) => console.error('[customer-form] bft-deep: сборка в портале упала:', e)), DEEP_PICKUP_MS)
+    pickup.unref?.()
     return true
   }
   /**
@@ -670,7 +681,12 @@ export function apply(ctx: HarnessContext): void {
    */
   const buildDeepActivity = async (req: DeepBuildRequest): Promise<DeepBuildResult> => {
     const slug = fastSlug(req.taskId)
-    const skipped = (reason: string): DeepBuildResult => ({ stage: 'skipped', startedAt: req.startedAt, reason })
+    const skipped = async (reason: string): Promise<DeepBuildResult> => {
+      deepAsked.delete(slug)
+      // Страница не должна вечно показывать «собирается» там, где цикл сборку отменил.
+      await settleSkippedDeep(deepFiles(fastFiles(FAST_ROOT, slug), slug), req.startedAt, reason).catch(() => undefined)
+      return { stage: 'skipped', startedAt: req.startedAt, reason }
+    }
     if (isMcpSession(req.sessionId)) return skipped('заявку MCP собирает внешний агент')
     const { Context } = await import('@temporalio/activity')
     const activity = Context.current()
@@ -683,6 +699,11 @@ export function apply(ctx: HarnessContext): void {
         await new Promise((r) => setTimeout(r, 10_000))
       }
       const fast = fastFiles(FAST_ROOT, slug)
+      // Портал уже собрал эту просьбу сам (цикл не успел за DEEP_PICKUP_MS) — второй раз не собираем.
+      const done = await readDeepState(deepFiles(fast, slug))
+      if (done && done.startedAt === req.startedAt && (done.stage === 'ready' || done.stage === 'failed')) {
+        return { stage: done.stage, startedAt: req.startedAt, ...(done.finishedAt ? { finishedAt: done.finishedAt } : {}), ...(done.error ? { error: done.error } : {}) }
+      }
       if (req.lastSubmitAt) {
         const deep = await readDeepState(deepFiles(fast, slug))
         // Ответы уже учтены ГОТОВОЙ сборкой, начатой после них, — повторять не нужно. «building»
@@ -1826,9 +1847,16 @@ export function apply(ctx: HarnessContext): void {
       requestBody: 'buffered',
       fetch: async (request: Request) => {
         const body = (await request.json().catch(() => ({}))) as { sessionId?: unknown }
-        const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+        let sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+        // Сессию заявки ищем и по номеру задачи — управление БФТ знает задачу, а не всегда сессию.
+        if (!sessionId && typeof (body as { taskId?: unknown }).taskId === 'number') {
+          const taskId = (body as { taskId: number }).taskId
+          const all = await Promise.all((await backlog.sessionIds()).map(async (id) => ({ id, ticket: await backlog.find(id).catch(() => undefined) })))
+          sessionId = all.find((x) => x.ticket?.taskId === taskId && !isMcpSession(x.id))?.id ?? all.find((x) => x.ticket?.taskId === taskId)?.id ?? ''
+        }
         const ticket = sessionId ? await backlog.find(sessionId).catch(() => undefined) : undefined
         if (!ticket) return Response.json({ error: 'заявка не найдена' }, { status: 404 })
+        if (isMcpSession(sessionId)) return Response.json({ error: 'заявку ведёт внешний агент через MCP — модель портала её не собирает; соберите БФТ агентом (bft_prepare_full_bft)' }, { status: 409 })
         if (!(await fastState(fastFiles(FAST_ROOT, fastSlug(ticket.taskId))))?.approvedAt) return Response.json({ error: 'первичные требования не согласованы' }, { status: 409 })
         return startDeep(ticket, sessionId, 'retry') ? Response.json({ ok: true }) : Response.json({ error: 'модель портала недоступна' }, { status: 503 })
       },
