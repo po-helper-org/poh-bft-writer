@@ -48,15 +48,16 @@ test('сводка: в работе, просрочено, внимание, н�
 })
 
 test('адреса: раздел и детальная страница, «Назад» восстанавливает', () => {
-  assert.deepEqual(parseRoute('#bft'), { tab: 'requests' })
-  assert.deepEqual(parseRoute('#bft/requests'), { tab: 'requests' })
+  // «Сбор идей» убран: корень раздела и старый #bft/requests ведут в «Классификацию».
+  assert.deepEqual(parseRoute('#bft'), { tab: 'classify' })
+  assert.deepEqual(parseRoute('#bft/requests'), { tab: 'classify' })
   assert.deepEqual(parseRoute('#bft/board'), { tab: 'board' })
   assert.deepEqual(parseRoute('#bft/requests/12'), { tab: 'requests', taskId: 12 })
   assert.deepEqual(parseRoute('#bft/board/40'), { tab: 'board', taskId: 40 })
   assert.equal(parseRoute(''), null)
   assert.equal(parseRoute('#bftx'), null)
   assert.equal(parseRoute('#bft/requests/abc'), null)
-  for (const hash of ['#bft', '#bft/board', '#bft/requests/12', '#bft/board/40']) assert.equal(routeHash(parseRoute(hash)), hash)
+  for (const hash of ['#bft/classify', '#bft/board', '#bft/requests/12', '#bft/board/40']) assert.equal(routeHash(parseRoute(hash)), hash)
   assert.equal(routeHash(null), '')
 })
 

@@ -4,12 +4,13 @@
  * Два маршрута на общем канале `/api` (тот же приём, что у customer-form):
  *  - bft-manager.overview — обе воронки, люди, адрес трекера;
  *  - bft-manager.move — смена статуса (и ответственного) задачи;
+ *  - bft-manager.intake — «В мою команду» из «Классификации»: проработка БФТ на старте воронки;
  *  - bft-manager.role — роль заявки: PO, техлид исполнения, аналитик БФТ (ADR-0032);
  *  - bft-manager.attachment (GET) — файл задачи трекера для скачивания со страницы.
  * Источник и приёмник данных — только REST Vikunja.
  */
 import { BadRequest, BftBoards } from './boards.js'
-import { ROLES, type MoveRequest, type RoleRequest } from './model.js'
+import { ROLES, type IntakeRequest, type MoveRequest, type RoleRequest } from './model.js'
 import { Tracker, trackerCfgFromEnv } from './tracker.js'
 
 export const name = 'bft-manager'
@@ -66,6 +67,12 @@ function moveRequest(payload: Record<string, unknown>): MoveRequest {
   }
 }
 
+function intakeRequest(payload: Record<string, unknown>): IntakeRequest {
+  const { taskId, note } = payload
+  if (typeof taskId !== 'number' || !Number.isInteger(taskId) || taskId <= 0) throw new BadRequest('нужен taskId')
+  return { taskId, ...(typeof note === 'string' && note.trim() ? { note } : {}) }
+}
+
 function roleRequest(payload: Record<string, unknown>): RoleRequest {
   const { kind, taskId, role, personId } = payload
   if (kind !== 'requests' && kind !== 'bft') throw new BadRequest('kind: requests | bft')
@@ -116,6 +123,7 @@ export function apply(ctx: HarnessContext): void {
     if (typeof register !== 'function') return
     scoped.effect(() => register(rpcRoute('/api/bft-manager.overview', () => boards.overview())), 'bft-manager: /api/bft-manager.overview')
     scoped.effect(() => register(rpcRoute('/api/bft-manager.move', (payload) => boards.move(moveRequest(payload)))), 'bft-manager: /api/bft-manager.move')
+    scoped.effect(() => register(rpcRoute('/api/bft-manager.intake', (payload) => boards.intake(intakeRequest(payload)))), 'bft-manager: /api/bft-manager.intake')
     scoped.effect(() => register(rpcRoute('/api/bft-manager.role', (payload) => boards.setRole(roleRequest(payload)))), 'bft-manager: /api/bft-manager.role')
     scoped.effect(() => register(attachmentRoute(boards)), 'bft-manager: /api/bft-manager.attachment')
   })

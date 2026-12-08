@@ -1,7 +1,7 @@
 // «Классификация» (ADR-0033): адрес раздела и колонки воронки инициатив.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { funnelLane, funnelLanes, parseRoute, percent, routeHash } from '../lib/model.js'
+import { FUNNEL_LANES, funnelLane, funnelLanes, parseRoute, percent, routeHash } from '../lib/model.js'
 
 const item = (key, status, verdict, confidence, extra = {}) => ({
   key, title: `Инициатива ${key}`, text: '', fields: {}, row: 2, sourceId: 's1', status,
@@ -15,24 +15,35 @@ test('#bft/classify — раздел «Классификация», туда и
   assert.equal(parseRoute('#bft/classify/3'), null)
 })
 
-test('колонка по состоянию: очередь и отказ важнее вывода модели', () => {
-  assert.equal(funnelLane(item('a', 'new')), 'pending')
-  assert.equal(funnelLane(item('b', 'failed')), 'pending')
-  assert.equal(funnelLane(item('c', 'classified', 'mine', 0.4)), 'mine')
-  assert.equal(funnelLane(item('d', 'classified', 'unsure', 0.5)), 'unsure')
-  assert.equal(funnelLane(item('e', 'queued', 'mine', 0.9)), 'queued')
-  assert.equal(funnelLane(item('f', 'rejected', 'mine', 0.9)), 'rejected')
+test('колонки: «Inbox», «В мою команду», «Не моя зона» — решает PO, подсказка модели колонку не определяет', () => {
+  assert.deepEqual(FUNNEL_LANES.map((l) => l.title), ['Inbox', 'В мою команду', 'Не моя зона'])
+  assert.equal(funnelLane(item('a', 'new')), 'inbox')
+  assert.equal(funnelLane(item('b', 'failed')), 'inbox')
+  assert.equal(funnelLane(item('c', 'classified', 'mine', 0.99)), 'inbox', 'даже уверенная «моя» ждёт решения PO')
+  assert.equal(funnelLane(item('d', 'classified', 'not_mine', 0.99)), 'inbox')
+  assert.equal(funnelLane(item('e', 'queued', 'mine', 0.9)), 'team')
+  assert.equal(funnelLane(item('f', 'rejected', 'mine', 0.9)), 'not_mine')
 })
 
-test('внутри колонки — по уверенности, пропавшие из источника в конце; поиск по номеру и названию', () => {
+test('в «Inbox» «моя зона» выше, внутри — по уверенности, пропавшие из источника в конце; поиск по номеру и названию', () => {
   const lanes = funnelLanes([
     item('x', 'classified', 'mine', 0.5),
     item('y', 'classified', 'mine', 0.9, { gone: true }),
     item('z', 'classified', 'mine', 0.7, { ref: 'INI-7' }),
+    item('n', 'classified', 'not_mine', 0.95),
+    item('u', 'classified', 'unsure', 0.6),
+    item('w', 'new'),
   ])
-  assert.deepEqual(lanes.mine.map((i) => i.key), ['z', 'x', 'y'])
-  assert.deepEqual(funnelLanes([item('z', 'new', undefined, 0, { ref: 'INI-7' }), item('q', 'new')], 'ini-7').pending.map((i) => i.key), ['z'])
+  assert.deepEqual(lanes.inbox.map((i) => i.key), ['z', 'x', 'u', 'n', 'w', 'y'])
+  assert.deepEqual(funnelLanes([item('z', 'new', undefined, 0, { ref: 'INI-7' }), item('q', 'new')], 'ini-7').inbox.map((i) => i.key), ['z'])
   assert.equal(percent(0.666), '67%')
+})
+
+test('«Сбор идей» убран: #bft и #bft/requests ведут в «Классификацию», карточки запросов открываются как раньше', () => {
+  assert.deepEqual(parseRoute('#bft'), { tab: 'classify' })
+  assert.deepEqual(parseRoute('#bft/requests'), { tab: 'classify' })
+  assert.equal(routeHash({ tab: 'requests' }), '#bft/classify')
+  assert.equal(routeHash({ tab: 'requests', taskId: 12 }), '#bft/requests/12')
 })
 
 test('заявка из источника инициатив (src-…) открывается в трекере, а не пустым чатом', async () => {

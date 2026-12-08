@@ -298,6 +298,11 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-field { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; }
 .bm-field > span { font-size: 12px; color: var(--dsw-alias-label-caption); }
 .bm-select { justify-content: flex-start; width: 100%; }
+.bm-note { width: 100%; box-sizing: border-box; resize: vertical; min-height: 84px; padding: 8px 10px; border-radius: 10px; border: 0.5px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-1); color: inherit; font: inherit; font-size: 14px; line-height: 20px; }
+.bm-note:focus-visible { outline: 1.5px solid var(--dsw-alias-brand-primary); outline-offset: 0; }
+.bm-settings-link { color: var(--dsw-alias-brand-primary); text-decoration: none; font-weight: 500; }
+.bm-settings-link:hover { text-decoration: underline; }
+.bm-empty .bm-settings-link, .bm-stats .bm-settings-link { font-size: inherit; }
 
 @media (max-width: 1100px) {
   .bm-info { grid-template-columns: minmax(0, 1fr); }

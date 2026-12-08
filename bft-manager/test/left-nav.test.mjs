@@ -17,7 +17,7 @@ test('строки левого меню и их главные панели', (
 })
 
 test('панель запускает действие и возвращает беседу', () => {
-  assert.match(nav, /routeHash\(\{ tab: 'requests' \}\)/)
+  assert.match(nav, /routeHash\(\{ tab: 'classify' \}\)/)
   assert.match(nav, /selectPanel\(null\)/g)
   assert.match(nav, /location\.assign\(new URL\(ACCESS_PATH, document\.baseURI\)/)
 })

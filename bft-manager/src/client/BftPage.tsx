@@ -3,11 +3,13 @@
  *
  *  - BftMenu — кнопка-меню главной: «Новая заявка» / «Управление БФТ» / «Доступ для ИИ-агентов»
  *    (личные токены MCP, ADR-0023).
- *  - Обе воронки — канбан (Kanban.tsx): колонки = статусы, пустые и финальные свёрнуты;
- *    перенос карточки перетаскиванием или меню «⋯».
+ *  - «Классификация» (#bft/classify, ADR-0033) — первая воронка: Inbox → «В мою команду» / «Не моя зона»
+ *    (Classify.tsx); «В мою команду» заводит проработку БФТ на старте воронки «Проработка БФТ».
+ *  - «Проработка БФТ» — канбан (Kanban.tsx): колонки = статусы, пустые и финальные свёрнуты;
+ *    перенос карточки перетаскиванием или меню «⋯». Прежняя воронка «Сбор идей» убрана: её заявки
+ *    живут в «Inbox» (пока не разобраны) и в «Проработке БФТ».
  *  - Клик по карточке — детальная страница задачи (Detail.tsx) со своим адресом.
  *  - Адреса: #bft, #bft/board — разделы; #bft/requests/12, #bft/board/40 — карточка (parseRoute).
- *  - «Классификация» (#bft/classify, ADR-0033) — воронка инициатив из источников (Classify.tsx).
  *
  * Компоненты — примитивы DSH UI; данные — узел bft-manager поверх REST Vikunja
  * и маршруты портала customer-form (заявки, хроника, входящие).
@@ -49,7 +51,7 @@ export function BftManager({ call }: { call: Call }): ReactElement {
   const [route, go] = useRoute()
   return (
     <>
-      {route === null ? <BftMenu onOpen={() => go({ tab: 'requests' })} /> : null}
+      {route === null ? <BftMenu onOpen={() => go({ tab: 'classify' })} /> : null}
       {route !== null ? <BftPage call={call} route={route} go={go} /> : null}
     </>
   )
@@ -158,7 +160,7 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
   const data = load.phase === 'ready' ? load.data : undefined
   // Фильтров на доске нет (решение владельца): видны все карточки воронки.
   const match = useMemo(() => cardFilter('', 'all', 'all', Date.now(), portal), [portal])
-  const kind: BoardKind = tab === 'board' ? 'bft' : 'requests'
+  const kind: BoardKind = 'bft'
   const found = data && route.taskId !== undefined ? findCard(data, tab, route.taskId) : undefined
   const quarter = tab === 'quarter'
   // Карточку открыли с доски этой страницы — «Назад» шагает по истории браузера (доска с прокруткой как была);
@@ -171,7 +173,12 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
   }
 
   const classify = tab === 'classify'
-  const counts: Partial<Record<Tab, number>> = data ? { requests: countOf(data.requests), board: countOf(data.bft) } : {}
+  const counts: Partial<Record<Tab, number>> = data ? { board: countOf(data.bft) } : {}
+  // Заявка, у которой уже есть проработка БФТ, открывается её карточкой: заявка — вкладка внутри.
+  const openRequest = (id: number) => {
+    const bft = data?.requests.columns.flatMap((c) => c.cards).find((c) => c.id === id)?.links[0]
+    openCard(bft ? 'bft' : 'requests', bft?.id ?? id)
+  }
 
   return (
     <div className="bm-page" data-bft-page={tab} data-bft-view={route.taskId !== undefined ? 'detail' : 'board'}>
@@ -195,7 +202,7 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
       ) : null}
       {banner ? <div className="bm-banner" role="alert">{banner}<button type="button" className="bm-banner-x" onClick={() => setBanner('')} aria-label="Скрыть">×</button></div> : null}
       <div className="bm-body" id={`bm-panel-${tab}`}>
-        {classify ? <Classify query="" onOpenTask={(id) => openCard('requests', id)} /> : null}
+        {classify ? <Classify call={call} data={data ?? null} query="" onOpenTask={openRequest} onOpenBft={(id) => openCard('bft', id)} onChanged={() => { void refresh() }} /> : null}
         {quarter ? <QuarterPlan /> : null}
         {load.phase === 'loading' && !classify && !quarter ? <BoardSkeleton /> : null}
         {load.phase === 'error' && !classify && !quarter ? <div className="bm-empty"><b>Не удалось загрузить доски</b><span>{load.message}</span><Button variant="outline" size="sm" onClick={() => { void refresh() }}>Повторить</Button></div> : null}

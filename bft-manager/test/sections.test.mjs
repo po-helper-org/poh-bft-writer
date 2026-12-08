@@ -3,9 +3,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { defaultSection, FUNNELS, funnelLabel, parseRoute, routeHash } from '../lib/model.js'
 
-test('меню ☰: четыре воронки по порядку работы, название раздела — в шапке', () => {
-  assert.deepEqual(FUNNELS.map((f) => f.label), ['Сбор идей', 'Классификация', 'Проработка БФТ', 'Квартальный план'])
-  assert.equal(funnelLabel('requests'), 'Сбор идей')
+test('меню ☰: три воронки по порядку работы («Сбор идей» убран), название раздела — в шапке', () => {
+  assert.deepEqual(FUNNELS.map((f) => f.label), ['Классификация', 'Проработка БФТ', 'Квартальный план'])
+  assert.equal(funnelLabel('classify'), 'Классификация')
   assert.equal(funnelLabel('board'), 'Проработка БФТ')
   assert.deepEqual(parseRoute('#bft/quarter'), { tab: 'quarter' })
   assert.equal(routeHash({ tab: 'quarter' }), '#bft/quarter')
