@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const { requestDeep, failStaleDeep, isStaleDeep, DEEP_STALE_MS } = await import('../lib-test/deep-watch.js')
+const { requestDeep, failStaleDeep, isStaleDeep, DEEP_STALE_MS, needsPickup, settleSkippedDeep } = await import('../lib-test/deep-watch.js')
 const { Lifecycle } = await import('../lib-test/lifecycle.js')
 const { waitingPage } = await import('../lib-test/fast-page.js')
 
@@ -85,4 +85,29 @@ test('экран ожидания полного БФТ: «дольше обыч
   assert.doesNotMatch(deep, /ассистент задал вопрос/)
   const fast = waitingPage('s', { stage: 'building', startedAt: '2026-01-01T00:00:00.000Z' }, '/status', 'fast')
   assert.match(fast, /ассистент задал вопрос/)
+})
+
+test('needsPickup: цикл не взял просьбу — «building» с тем же стартом и сборка не началась', () => {
+  const st = { stage: 'building', startedAt: 'A' }
+  assert.equal(needsPickup(st, 'A', false), true)
+  assert.equal(needsPickup(st, 'A', true), false, 'сборка уже идёт')
+  assert.equal(needsPickup(st, 'B', false), false, 'это уже другая просьба')
+  assert.equal(needsPickup({ stage: 'ready', startedAt: 'A' }, 'A', false), false)
+  assert.equal(needsPickup(undefined, 'A', false), false)
+})
+
+test('settleSkippedDeep: отказ цикла собирать → failed с причиной, а не вечное «building»', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'deep-skip-'))
+  try {
+    const files = { state: join(dir, 'deep.json') }
+    writeFileSync(files.state, JSON.stringify({ stage: 'building', startedAt: 'A' }))
+    const newer = await settleSkippedDeep(files, 'B', 'причина')
+    assert.equal(newer.stage, 'building', 'чужую (другой старт) сборку не трогаем')
+    const failed = await settleSkippedDeep(files, 'A', 'заявка не найдена в трекере')
+    assert.equal(failed.stage, 'failed')
+    assert.match(failed.error, /заявка не найдена в трекере/)
+    assert.equal(JSON.parse(readFileSync(files.state, 'utf8')).stage, 'failed')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

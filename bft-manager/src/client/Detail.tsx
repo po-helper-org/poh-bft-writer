@@ -36,8 +36,9 @@ const day = (iso: string) => {
  * Портал не ответил на опросе — оставляем прежнее, а не пустоту. Нет сессии — только трекер.
  */
 type PortalDetail = { info?: SessionInfoLite | undefined; docs?: RequestDocs | undefined; timeline?: TimelineEntry[] | undefined; loading: boolean }
-function usePortalDetail(sessionId: string | undefined): PortalDetail {
+function usePortalDetail(sessionId: string | undefined): PortalDetail & { reload(): void } {
   const [state, setState] = useState<PortalDetail>({ loading: !!sessionId })
+  const [tick, setTick] = useState(0)
   useEffect(() => {
     if (!sessionId) { setState({ loading: false }); return }
     let alive = true
@@ -48,8 +49,8 @@ function usePortalDetail(sessionId: string | undefined): PortalDetail {
     load()
     const timer = setInterval(load, REQUEST_REFRESH_MS)
     return () => { alive = false; clearInterval(timer) }
-  }, [sessionId])
-  return state
+  }, [sessionId, tick])
+  return { ...state, reload: () => setTick((n) => n + 1) }
 }
 
 /** Состояние страницы документа во фрейме (customer-form, режим embed): открытая панель и вопросы. */
@@ -202,7 +203,7 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
             )
             : deepStage === 'building' && sessionId
               ? <BftRunning sessionId={sessionId} />
-              : <BftEmpty card={card} sessionId={sessionId} failed={deepStage === 'failed'} />}
+              : <BftEmpty card={card} sessionId={sessionId} failed={deepStage === 'failed'} onStarted={detail.reload} />}
         </div>
       ) : null}
 
@@ -221,15 +222,28 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
 }
 
 /** Полного БФТ ещё нет: три способа написать его своим агентом и кнопка «Написать БФТ» (модель портала). */
-function BftEmpty({ card, sessionId, failed }: { card: Card; sessionId: string | undefined; failed: boolean }): ReactElement {
+function BftEmpty({ card, sessionId, failed, onStarted }: { card: Card; sessionId: string | undefined; failed: boolean; onStarted(): void }): ReactElement {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const write = async () => {
     if (!sessionId) return
     setBusy(true); setError('')
+    const prev = (await loadDeepStatus(sessionId))?.startedAt ?? null
     const res = await startDeep(sessionId)
-    if (!res.ok) { setError(res.message); setBusy(false) }
-    // Успех — опрос документов покажет «ИИ-агент пишет БФТ».
+    if (!res.ok) { setError(res.message); setBusy(false); return }
+    // Портал принял просьбу: ждём, пока сборка реально началась (экран «ИИ-агент пишет БФТ»), —
+    // не оставляем вечное «Запускаю…». Не началась или сразу упала — показываем причину.
+    const deadline = Date.now() + 90_000
+    while (Date.now() < deadline) {
+      const s = await loadDeepStatus(sessionId)
+      // Состояние прошлой сборки (тот же startedAt) — не ответ на этот клик.
+      if (s && s.startedAt === prev && prev !== null) { await new Promise((r) => setTimeout(r, 2_000)); continue }
+      if (s?.stage === 'building' || s?.stage === 'rebuilding' || s?.stage === 'ready') { setBusy(false); onStarted(); return }
+      if (s?.stage === 'failed') { setError(s.error ?? 'сборка не удалась'); setBusy(false); onStarted(); return }
+      await new Promise((r) => setTimeout(r, 2_000))
+    }
+    setError('сборка не началась за 90 секунд — попробуйте ещё раз')
+    setBusy(false)
   }
   const prompt = `Напиши полный БФТ по заявке #${card.id}`
   return (
