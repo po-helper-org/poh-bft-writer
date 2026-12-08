@@ -109,12 +109,14 @@ if(document.readyState==="loading") document.addEventListener("DOMContentLoaded"
 /**
  * Режим фрейма (?embed=1): страница открыта вкладкой «БФТ» доски «Управление БФТ» (bft-manager).
  * Своей рейки и кнопки агента нет — их заменяют кнопки шапки доски: «?» (Вопросы) и «ИИ-агент».
- * Доска шлёт {type:"bft-embed", panel:"questions"|"agent"|null}; страница отвечает
+ * Доска шлёт {type:"bft-embed", panel:"questions"|"agent"|"ship"|null}; страница отвечает
  * {type:"bft-embed-state", panel, questions:{answered,total}|null} при каждом изменении.
  * Панель «Вопросы» во фрейме — справа, как колонка агента; открыта одна панель за раз.
+ * «ship» — та же выдвижная панель «Отгрузить в прод» (Confluence и JIRA, confluence-publish-page.ts),
+ * что и вне фрейма: страница открывает и закрывает её её же кнопками, логики отгрузки здесь нет.
  */
 const EMBED_STYLE = `<style id="bft-page-embed">
-html.cs-embed nav.cs-rail, html.cs-embed #bftAgentBtn{ display:none !important; }
+html.cs-embed nav.cs-rail, html.cs-embed #bftAgentBtn, html.cs-embed .cs-cf-btn{ display:none !important; }
 html.cs-embed .cs-sb{ left:auto; right:0; border-left:1px solid var(--line-soft); border-right:0; }
 @media (min-width:1180px){ html.cs-embed body.cs-sb-open{ padding-left:0; padding-right:var(--sb-w); } html.cs-embed body.cs-sb-open .promptbox{ right:calc(var(--sb-w) + 16px); } }
 </style>`
@@ -126,15 +128,18 @@ var ready=false;
 function agentOpen(){ var a=document.getElementById("bftAgent"); return !!(a&&a.classList.contains("open")); }
 function sideOpen(){ var q=document.getElementById("csSidebar"); return document.body.classList.contains("cs-sb-open")&&!!(q&&q.classList.contains("on")); }
 function counts(){ var t=document.getElementById("csSideToggle"); var m=t&&/\\((\\d+)\\/(\\d+)\\)/.exec(t.textContent||""); return m?{ answered:+m[1], total:+m[2] }:null; }
-function post(){ if(!ready) return; window.parent.postMessage({ type:"bft-embed-state", panel: agentOpen()?"agent":sideOpen()?"questions":null, questions:counts() }, location.origin); }
+function shipOpen(){ var c=document.getElementById("csCf"); return !!(c&&c.classList.contains("open")); }
+function post(){ if(!ready) return; window.parent.postMessage({ type:"bft-embed-state", panel: agentOpen()?"agent":shipOpen()?"ship":sideOpen()?"questions":null, questions:counts() }, location.origin); }
 function setAgent(open){ if(agentOpen()===open) return; var b=open?document.getElementById("bftAgentBtn"):document.getElementById("agClose"); if(b) b.click(); }
 function setSide(open){ if(window.csPanel) window.csPanel(open?"csSidebar":""); }
+function setShip(open){ if(shipOpen()===open) return; var b=open?document.querySelector("[data-cs-cf]"):document.getElementById("csCfX"); if(b) b.click(); }
 window.addEventListener("message", function(e){
   if(e.origin!==location.origin||e.source!==window.parent) return;
   var d=e.data; if(!d||d.type!=="bft-embed") return;
-  if(d.panel==="questions"){ setAgent(false); setSide(true); }
-  else if(d.panel==="agent"){ setSide(false); setAgent(true); }
-  else { setSide(false); setAgent(false); }
+  if(d.panel==="questions"){ setShip(false); setAgent(false); setSide(true); }
+  else if(d.panel==="agent"){ setShip(false); setSide(false); setAgent(true); }
+  else if(d.panel==="ship"){ setSide(false); setAgent(false); setShip(true); }
+  else { setShip(false); setSide(false); setAgent(false); }
   post();
 });
 function start(){
@@ -142,6 +147,8 @@ function start(){
   setSide(false); setAgent(false); ready=true; post();
   var ag=document.getElementById("bftAgent");
   if(ag) new MutationObserver(post).observe(ag,{ attributes:true, attributeFilter:["class"] });
+  var cf=document.getElementById("csCf");
+  if(cf) new MutationObserver(post).observe(cf,{ attributes:true, attributeFilter:["class"] });
   new MutationObserver(post).observe(document.body,{ attributes:true, attributeFilter:["class"] });
 }
 if(document.readyState==="complete") setTimeout(start,0); else window.addEventListener("load", function(){ setTimeout(start,0); });
