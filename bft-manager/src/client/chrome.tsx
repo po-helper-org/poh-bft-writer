@@ -13,6 +13,11 @@ export const Spark = (): ReactElement => (
   <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 1l1.6 4.4L14 7l-4.4 1.6L8 13l-1.6-4.4L2 7l4.4-1.6z" /></svg>
 )
 
+/** Самолётик «Отправить» — отгрузка БФТ в Confluence и JIRA (панель страницы документа). */
+export const IconSend = (): ReactElement => (
+  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true"><path d="M14.5 1.5L1.5 6.8l4.7 2L8.2 14.5l2.2-4.2zM6.2 8.8l8.3-7.3" /></svg>
+)
+
 export function AgentButton({ onClick, active, title }: { onClick(): void; active?: boolean; title?: string }): ReactElement {
   return (
     <button type="button" className="bm-hbtn" data-agent aria-pressed={active ?? undefined} onClick={onClick} title={title ?? 'ИИ-агент'}>

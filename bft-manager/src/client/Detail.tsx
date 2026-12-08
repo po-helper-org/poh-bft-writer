@@ -2,11 +2,11 @@
  * Детальная страница задачи (#bft/requests/12, #bft/board/40/bpx) — по целевым макетам.
  *
  *  - Шапка: «‹ Назад», вкладки «Заявка · БФТ · BPX · Планирование», справа — «ИИ-агент»;
- *    на «БФТ» — иконка «?» вопросов с числом открытых, на BPX — «Открыть / Скачать Blueprint».
+ *    на «БФТ» — иконка «?» вопросов с числом открытых и самолётик «Отправить» (отгрузка в Confluence и JIRA), на BPX — «Открыть / Скачать Blueprint».
  *  - «Заявка» — бриф (быстрая версия БФТ) и справа управление: статус, чат, «Передать PO»,
  *    сведения, роли, документы, форма, материалы, связи и история (те же, что «Информация» чата).
- *  - «БФТ» — полный БФТ во фрейме (customer-form, режим embed=1): его панели «Вопросы» и
- *    «ИИ-агент» открываются кнопками шапки через postMessage. Документа нет — три способа
+ *  - «БФТ» — полный БФТ во фрейме (customer-form, режим embed=1): его панели «Вопросы», «ИИ-агент» и
+ *    «Отгрузить в прод» (та же панель, что на странице документа) открываются кнопками шапки через postMessage. Документа нет — три способа
  *    написать его своим агентом и «Написать БФТ»; идёт сборка — экран работы агента.
  *  - BPX и полная карта Blueprint — пустые состояния, пока у портала нет данных Blueprint.
  *  - «Планирование» — экран планирования портала (ADR-0025) во фрейме.
@@ -20,7 +20,7 @@ import {
   ACCESS_PATH, attachmentsOf, BFT_STATUSES, bftDocLabel, cardView, docStates, historyOf, linkedBftNote, openTarget, plainText, portalPath, REQUEST_REFRESH_MS, REQUEST_STATUSES, ROLES, shortWhen, STATUS_NEEDS_ASSIGNEE, waitingLabel,
   type AttachmentRow, type BoardKind, type Section, type Card, type DocState, type DocTone, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite, type TimelineEntry,
 } from '../model.js'
-import { AgentButton, BlueprintPage, BpxEmpty, IconButton, Spark } from './chrome.js'
+import { AgentButton, BlueprintPage, BpxEmpty, IconButton, IconSend, Spark } from './chrome.js'
 import { IconBack, IconChat, IconDoc, IconExternal, IconLink, IconMore } from './icons.js'
 import { Avatar, CardMenu, PersonPicker, StatusTag } from './parts.js'
 import { goPortal, loadDeepStatus, loadRequestDocs, loadRequestInfo, loadTimeline, portalHref, startDeep } from './portalApi.js'
@@ -53,14 +53,14 @@ function usePortalDetail(sessionId: string | undefined): PortalDetail {
 }
 
 /** Состояние страницы документа во фрейме (customer-form, режим embed): открытая панель и вопросы. */
-interface EmbedState { panel: 'questions' | 'agent' | null; questions: { answered: number; total: number } | null }
+interface EmbedState { panel: 'questions' | 'agent' | 'ship' | null; questions: { answered: number; total: number } | null }
 const withEmbed = (url: string) => `${url}${url.includes('?') ? '&' : '?'}embed=1`
 
 /**
  * Мост к странице полного БФТ во фрейме: шапка детальной открывает её панели
  * («Вопросы», «ИИ-агент»), страница сообщает, что открыто и сколько вопросов.
  */
-function useEmbedBridge(): { ref: (el: HTMLIFrameElement | null) => void; state: EmbedState; toggle(panel: 'questions' | 'agent'): void } {
+function useEmbedBridge(): { ref: (el: HTMLIFrameElement | null) => void; state: EmbedState; toggle(panel: 'questions' | 'agent' | 'ship'): void } {
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null)
   const [state, setState] = useState<EmbedState>({ panel: null, questions: null })
   useEffect(() => {
@@ -70,14 +70,14 @@ function useEmbedBridge(): { ref: (el: HTMLIFrameElement | null) => void; state:
       if (!d || d.type !== 'bft-embed-state') return
       const q = d.questions as { answered?: unknown; total?: unknown } | null | undefined
       setState({
-        panel: d.panel === 'questions' || d.panel === 'agent' ? d.panel : null,
+        panel: d.panel === 'questions' || d.panel === 'agent' || d.panel === 'ship' ? d.panel : null,
         questions: q && typeof q.answered === 'number' && typeof q.total === 'number' ? { answered: q.answered, total: q.total } : null,
       })
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
   }, [frame])
-  const toggle = (panel: 'questions' | 'agent') => {
+  const toggle = (panel: 'questions' | 'agent' | 'ship') => {
     frame?.contentWindow?.postMessage({ type: 'bft-embed', panel: state.panel === panel ? null : panel }, location.origin)
   }
   return { ref: setFrame, state, toggle }
@@ -141,6 +141,11 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
         {showDoc ? (
           <IconButton label={formTotals?.total ? `Вопросы по БФТ: отвечено ${formTotals.answered} из ${formTotals.total}` : 'Вопросы по БФТ'} active={bridge.state.panel === 'questions'} badge={openQuestions || undefined} onClick={() => bridge.toggle('questions')}>
             <span className="bm-qmark" aria-hidden>?</span>
+          </IconButton>
+        ) : null}
+        {showDoc ? (
+          <IconButton label="Отправить: отгрузка в Confluence и JIRA" active={bridge.state.panel === 'ship'} onClick={() => bridge.toggle('ship')}>
+            <span data-ship-send><IconSend /></span>
           </IconButton>
         ) : null}
         {section === 'bpx' ? (
