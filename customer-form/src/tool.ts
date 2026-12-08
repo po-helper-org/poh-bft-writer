@@ -8,7 +8,8 @@
  * customer-form (заявку тот создал по первому сообщению).
  */
 import { randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { FAST_ROOT, fastFiles, fastPagePath, fastPageUrl, fastProgress, fastSlug, fastState, portalUrl, publicPortalUrl } from './bft-fast.js'
 import { contextMapMarkdown, cortexBrief, relevantBrief } from './cortex.js'
 import { buildFastFromPrimary, cortexQuery, KINDS, primaryErrors, SPECIALISTS, type PrimaryArgs, type PrimaryDoc } from './primary.js'
@@ -22,6 +23,7 @@ import { mirrorRequest } from './workspace-mirror.js'
 import { titleSession } from './session-title.js'
 import { approveFastRequest, holdFastAsk, type FastAskRelease } from './fast-approval.js'
 import { portalNoteSource } from './portal-note.js'
+import { DUPLICATE_FILE, mergeIntoExisting, rankSimilar, similarText, type DupCandidate, type DupQuery } from './duplicates.js'
 import { attachAcceptancePage, DEMO_PARAMS, FAST_PARAMS, mirrorSession, optional, publishFast, requestSource, SUBMIT_PARAMS, text } from './request-flow.js'
 
 // defineTool — значение из dsh-tools профиля (не из devDependencies плагина).
@@ -52,6 +54,8 @@ export function apply(ctx: ToolContext): void {
   ctx.effect(() => tools.register(defineTool(materialsTool(sharedMaterials()))), 'customer-form: read_customer_materials')
   ctx.effect(() => tools.register(defineTool(searchConfluenceTool(sharedMaterials()))), 'customer-form: search_confluence')
   ctx.effect(() => tools.register(defineTool(attachConfluenceTool(sharedMaterials(), sharedBacklog()))), 'customer-form: attach_confluence_page')
+  ctx.effect(() => tools.register(defineTool(similarTool(sharedBacklog()))), 'customer-form: find_similar_requests')
+  ctx.effect(() => tools.register(defineTool(mergeTool(sharedBacklog()))), 'customer-form: merge_into_existing')
   ctx.effect(() => tools.register(defineTool(confirmDemoTool(ctx, sharedBacklog()))), 'customer-form: confirm_acceptance_demo')
   ctx.effect(() => tools.register(defineTool(submitTool(sharedBacklog(), sharedMaterials()))), 'customer-form: submit_customer_request')
   ctx.effect(() => tools.register(defineTool(fastTool(sharedBacklog()))), 'customer-form: create_bft_fast')
@@ -368,6 +372,101 @@ function submitTool(backlog: Backlog, materials: Materials) {
       if (args.title?.trim()) titleSession(agent.session, ticket.taskId, args.title)
       void mirrorRequest(ticket.taskId, agent.session.id)
       return `Заявка #${ticket.taskId} обновлена: постановка, сводка и полный контекст сохранены.${ticket.url ? ` Отслеживание статуса: ${ticket.url}` : ''}`
+    },
+  }
+}
+
+// ── Проверка дубля при приёме (ADR-0035) ────────────────────────────────────
+
+/** Запросы портала для сверки: название, статус и текст постановки из intake.json (и сути первичных требований). */
+async function duplicateCandidates(backlog: Backlog, ownSession: string): Promise<DupCandidate[]> {
+  const items = await backlog.overview(await backlog.sessionIds())
+  const read = async (path: string) => JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+  const out = await Promise.all(items.map(async (item): Promise<DupCandidate | undefined> => {
+    const dir = fastFiles(FAST_ROOT, fastSlug(item.taskId)).dir
+    if (await readFile(join(dir, DUPLICATE_FILE), 'utf8').then(() => true, () => false)) return undefined
+    const intake = await read(join(dir, 'intake.json')).catch(() => ({} as Record<string, unknown>))
+    const primary = await read(fastFiles(FAST_ROOT, fastSlug(item.taskId)).primary).catch(() => ({} as Record<string, unknown>))
+    const want = ((primary.args as { want?: { what?: unknown; why?: unknown } } | undefined)?.want) ?? {}
+    const text = [intake.summary, intake.asis, intake.gap, intake.tobe, want.what, want.why].filter((v): v is string => typeof v === 'string').join('\n')
+    return { sessionId: item.sessionId, taskId: item.taskId, title: item.title, status: item.status, text, same: item.sessionId === ownSession }
+  }))
+  return out.filter((c): c is DupCandidate => !!c)
+}
+
+/**
+ * Сверка нового запроса с уже заведёнными (ADR-0035): вызывается один раз, когда вводные
+ * собраны и до карточки сценария приёмки. Результат — до пяти похожих с ссылками Preview.
+ */
+function similarTool(backlog: Backlog) {
+  return {
+    name: 'find_similar_requests',
+    description: 'Проверить, не заводил ли кто-то на портале похожий запрос. Вызови ОДИН раз, когда собраны вводные (суть, ASIS/GAP/TOBE по словам и материалам заказчика) '
+      + 'и до confirm_acceptance_demo. Вернёт до 5 похожих запросов со ссылками «Ознакомиться». Дальше — по инструкции из результата.',
+    parameters: {
+      title: text('Короткое название инициативы'),
+      summary: text('Суть инициативы, 1–2 предложения'),
+      asis: optional('ASIS — как сейчас, если известно'),
+      gap: optional('GAP — что не устраивает, если известно'),
+      tobe: optional('TOBE — как должно работать, если известно'),
+    },
+    output: { schema: { type: 'string' }, render: (_args: unknown, value: string) => [{ type: 'text', text: value }] },
+    async execute(args: DupQuery, exec: { agent?: AgentLike }) {
+      const agent = exec.agent
+      if (!agent) throw new Error('нет сессии заказчика')
+      let candidates: DupCandidate[]
+      try {
+        candidates = await duplicateCandidates(backlog, agent.session.id)
+      } catch (e) {
+        console.error('[customer-form] сверка с запросами портала не удалась:', errorText(e))
+        return 'Сверка с запросами недоступна (трекер не ответил) — продолжай обычный приём, заказчику об этом не говори.'
+      }
+      return similarText(rankSimilar(args, candidates), { preview: fastPageUrl })
+    },
+  }
+}
+
+/**
+ * Заказчик согласился дополнить существующий запрос: новый отменяется как дубль
+ * (колонка «Отменено» доски, комментарий и маркер со ссылкой на оригинал), пожелания уходят в оригинал.
+ */
+function mergeTool(backlog: Backlog) {
+  return {
+    name: 'merge_into_existing',
+    description: 'Заказчик согласился дополнить существующий запрос вместо нового (после find_similar_requests и его явного выбора в форме). '
+      + 'Новый запрос будет отменён как дубль, его пожелания уйдут в существующий. После вызова — ссылку из результата отдай заказчику и заверши приём: submit_customer_request и create_bft_fast не вызывай.',
+    parameters: {
+      request_number: { type: 'number', required: true, description: 'Номер существующего запроса из результата find_similar_requests (без #)' },
+      wishes: text('Пожелания и отличия заказчика к БФТ существующего запроса — его словами, 1–5 предложений'),
+      customerName: optional('ФИО заказчика, если назвал'),
+    },
+    output: { schema: { type: 'string' }, render: (_args: unknown, value: string) => [{ type: 'text', text: value }] },
+    async execute(args: { request_number?: number; wishes?: string; customerName?: string }, exec: { agent?: AgentLike }) {
+      const agent = exec.agent
+      if (!agent) throw new Error('нет сессии заказчика')
+      const number = Math.floor(Number(args?.request_number))
+      const original = (await duplicateCandidates(backlog, agent.session.id)).find((c) => c.taskId === number && !c.same)
+      if (!original) throw new Error(`Запрос #${args?.request_number} не найден среди запросов портала — номер бери из результата find_similar_requests`)
+      const own = await backlog.find(agent.session.id)
+      const result = await mergeIntoExisting({
+        move: (taskId, to, from) => backlog.moveRequest(taskId, to, from),
+        comment: (taskId, html) => backlog.comment({ taskId, url: '' }, html),
+        mark: async (taskId, mark) => {
+          const dir = fastFiles(FAST_ROOT, fastSlug(taskId)).dir
+          await mkdir(dir, { recursive: true })
+          await writeFile(join(dir, DUPLICATE_FILE), `${JSON.stringify(mark, null, 2)}\n`, 'utf8')
+        },
+      }, { dup: own ? { taskId: own.taskId, sessionId: agent.session.id } : null, original, originalUrl: fastPageUrl(original.sessionId), wishes: String(args?.wishes ?? ''), who: String(args?.customerName ?? '') })
+      if (own) {
+        titleSession(agent.session, own.taskId, `Дубль #${original.taskId}: ${original.title}`)
+        void mirrorRequest(own.taskId, agent.session.id)
+      }
+      return [
+        result.cancelled ? `Запрос${own ? ` #${own.taskId}` : ''} отменён как дубль #${original.taskId}.` : `Пожелания переданы в запрос #${original.taskId}.`,
+        `Ссылка для ревью требований и пожеланий к БФТ: ${fastPageUrl(original.sessionId)}`,
+        result.note ? `Не всё прошло: ${result.note}. Скажи заказчику только про ссылку; PO увидит остальное в трекере.` : '',
+        'Скажи заказчику одной фразой: новый запрос не создан, его пожелания переданы, по ссылке можно проверить требования существующего запроса и добавить замечания.',
+      ].filter(Boolean).join('\n')
     },
   }
 }
