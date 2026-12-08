@@ -203,7 +203,13 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-status-big { flex: 1; display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 14px; border: 0; border-radius: 14px; cursor: pointer; font: inherit;
   background: var(--dsw-alias-bg-layer-1); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2); color: inherit; }
 .bm-status-big .bm-caret { margin-left: auto; }
-.bm-info--col { grid-template-columns: minmax(0, 1fr); max-width: none; margin: 0; }
+/* Правая колонка: блоки не сжимаются по высоте (иначе при загрузке наезжают друг на друга)
+   и держат полную ширину колонки (иначе текст схлопывается в столбик из букв). */
+.bm-split-side > * { flex: none; min-width: 0; box-sizing: border-box; }
+.bm-info--col { display: flex; flex-direction: column; width: 100%; max-width: none; margin: 0; gap: 12px; }
+.bm-info--col .bm-info-main, .bm-info--col .bm-info-side { width: 100%; flex: none; }
+.bm-info--col .bm-panel { flex: none; width: 100%; box-sizing: border-box; }
+.bm-info--col .bm-row-main, .bm-info--col .bm-tl-body { overflow-wrap: anywhere; word-break: normal; }
 .bm-info--col .bm-info-side { position: static; }
 .bm-info--col .bm-kv { grid-template-columns: 110px minmax(0, 1fr); }
 .bm-brief { flex: 1; overflow-y: auto; padding: 24px 40px; color: #161618; }
