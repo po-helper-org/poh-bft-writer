@@ -52,7 +52,7 @@ import type { PublishRequest } from './confluence-publish.js'
 import { PublishFlow, registerConfluencePublish } from './confluence-publish-routes.js'
 import { withConfluence } from './confluence-publish-page.js'
 import { PinnedStore, registerConfluencePinned } from './confluence-pinned.js'
-import { FunnelStore, InitiativeFunnel, registerInitiatives, SourcesStore } from './initiatives.js'
+import { FunnelStore, InitiativeFunnel, registerInitiatives, registerManual, SOURCE_SESSION_PREFIX, SourcesStore } from './initiatives.js'
 import { JiraSettingsStore, jiraWorkflowId, readShipState, updateShipState } from './jira-ship.js'
 import { registerJiraShip, type JiraShipRequest } from './jira-ship-routes.js'
 import { infoJiraLink, linkShippedEpic } from './info-publish.js'
@@ -298,8 +298,15 @@ export function apply(ctx: HarnessContext): void {
   /** Свести с циклом сразу (не ждать сверки раз в минуту) — например, после ответов формы. */
   /** true — все события заявки доставлены в цикл; false — Temporal выключен или недоступен (дошлёт сверка). */
   let syncLifecycleNow: (sessionIds: string[]) => Promise<boolean> = async () => false
+  // Воронка инициатив («Классификация»): заявка, заведённая вручную в чате, встаёт в её «Inbox».
+  const funnelStore = new FunnelStore()
+  backlog.onRegistered = (sessionId, ticket, text) => {
+    registerManual(funnelStore, { taskId: ticket.taskId, url: ticket.url, sessionId, text, at: new Date().toISOString() })
+  }
   if (lifecycle.enabled) {
+    const registerInFunnel = backlog.onRegistered
     backlog.onRegistered = (sessionId, ticket, text) => {
+      registerInFunnel?.(sessionId, ticket, text)
       const at = new Date().toISOString()
       const title = text.trim().split('\n')[0].slice(0, 80) || undefined
       void lifecycle.record({ taskId: ticket.taskId, slug: fastSlug(ticket.taskId), sessionId, ...(title ? { title } : {}), createdAt: at }, registeredEvent(at, title))
@@ -1615,21 +1622,36 @@ export function apply(ctx: HarnessContext): void {
     scoped.effect(() => {
       const funnel = new InitiativeFunnel({
         sources: new SourcesStore(),
-        funnel: new FunnelStore(),
+        funnel: funnelStore,
         fetch: (url, init) => fetch(url, init),
         // Быстрая модель портала (локальные правки ИИ-агента), запасная — модель полного БФТ.
         model: () => { const m = reviseModels(); return m ? { main: m.local, fallback: m.fallback } : undefined },
         enqueue: (sessionId, text) => backlog.ensure(sessionId, text),
+        // Заметка PO — в историю заявки (хроника цикла); цикл выключен — заметку несёт комментарий задачи (bft-manager.intake).
+        history: async (sessionId, taskId, summary, eventId) => {
+          if (!lifecycle.enabled) return
+          const at = new Date().toISOString()
+          await lifecycle.record({ taskId, slug: fastSlug(taskId), sessionId, createdAt: at }, { eventId, at, actor: { kind: 'po' }, kind: 'note', summary })
+        },
         log: (line) => console.error(`[customer-form] ${line}`),
       })
       const offs = registerInitiatives(register, { funnel, isAdmin, who: (request) => whoIs(request, users, mode) })
       // Раз в час — сама; первый прогон через 2 минуты после старта (модели успевают подняться).
-      const tick = () => {
-        const cfg = funnel.deps.sources.read()
-        if (!funnel.running && cfg.sources.some((x) => x.enabled) && cfg.zone.trim()) void funnel.run('по расписанию').catch(() => undefined)
+      // Заявки, заведённые вручную до воронки (и пока портал не работал), — в «Inbox»: ждут первого шага PO в «Создан».
+      const backfill = async () => {
+        const ids = (await backlog.sessionIds()).filter((id) => !id.startsWith(SOURCE_SESSION_PREFIX))
+        for (const item of await backlog.overview(ids)) {
+          if (item.status === 'Создан') registerManual(funnelStore, { taskId: item.taskId, url: item.url, sessionId: item.sessionId, text: item.title, at: item.created || new Date().toISOString() })
+        }
       }
-      const first = setTimeout(tick, 120_000)
-      const hourly = setInterval(tick, 3_600_000)
+      const tick = async () => {
+        await backfill().catch((e) => console.error('[customer-form] ручные заявки в Inbox:', e))
+        const cfg = funnel.deps.sources.read()
+        const waiting = funnelStore.read().items.some((i) => i.status === 'new' && !i.gone)
+        if (!funnel.running && (cfg.sources.some((x) => x.enabled) || waiting)) void funnel.run('по расписанию').catch(() => undefined)
+      }
+      const first = setTimeout(() => { void tick() }, 120_000)
+      const hourly = setInterval(() => { void tick() }, 3_600_000)
       return () => { clearTimeout(first); clearInterval(hourly); offs.forEach((off) => off()) }
     }, 'customer-form: источники инициатив')
     // «Настройки → Интеграции → Confluence»: рекомендуемые страницы-родители — первыми в окне отправки.

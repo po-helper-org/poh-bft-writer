@@ -8,9 +8,10 @@
  *      Ключ — номер инициативы из первой колонки («INI-019 · …»), без номера — хэш названия.
  *   3. Классификация моделью портала: «относится ли потенциально к моей зоне» —
  *      mine / not_mine / unsure, уверенность и короткое обоснование.
- *   4. «Моя» с уверенностью от порога — заявкой в очередь «Входящие запросы» (трекер, статус
- *      «Создан»), если включено «ставить в очередь автоматически»; остальное PO решает руками
- *      в разделе «Классификация» на странице «Управление БФТ».
+ *   4. Решает PO в разделе «Классификация» («Управление БФТ»): «Inbox» → «В мою команду»
+ *      (заявка трекера, дальше — проработка БФТ на старте её воронки; заметка уходит в историю заявки)
+ *      или «Не моя зона». Вывод модели — подсказка на карточке, сам он ничего не переносит.
+ *   5. Заявка, заведённая вручную (чат портала), тоже встаёт в «Inbox» (registerManual).
  *
  * Хранилище — том данных: настройки `<DSH_HOME>/portal-settings/initiative-sources.json`,
  * воронка `<DSH_HOME>/initiatives/initiatives.json`. Ссылки на таблицы и содержимое
@@ -33,7 +34,6 @@ const MAX_SOURCES = 10
 const MAX_ROWS = 500
 /** Сколько инициатив классифицировать за один прогон — расход модели предсказуем. */
 export const CLASSIFY_PER_RUN = 40
-export const DEFAULT_THRESHOLD = 0.6
 /** Сессия заявки из воронки: чата у неё нет, как у заявок MCP. */
 export const SOURCE_SESSION_PREFIX = 'src-'
 
@@ -60,9 +60,6 @@ export interface SourcesFile {
   sources: InitiativeSource[]
   /** «Моя зона»: по нему модель решает, относится ли инициатива. */
   zone: string
-  /** «Моя» с уверенностью от порога — сразу в очередь проработки БФТ. */
-  autoQueue: boolean
-  threshold: number
   changedAt?: string
   by?: string
 }
@@ -96,12 +93,14 @@ export interface Initiative {
   classification?: Classification
   error?: string
   queued?: { taskId: number; url: string; at: string; by?: string; auto: boolean }
-  decided?: { action: 'queue' | 'reject'; by?: string; at: string }
+  decided?: { action: 'queue' | 'reject'; by?: string; at: string; note?: string }
+  /** Заявка заведена вручную (чат портала): задача трекера уже есть, «В мою команду» её не создаёт. */
+  manual?: { taskId: number; url: string; sessionId: string }
 }
 
 export interface FunnelFile { items: Initiative[]; lastRun?: RunReport }
 
-export interface RunReport { at: string; finishedAt?: string; by?: string; fetched: number; added: number; changed: number; classified: number; queued: number; errors: string[] }
+export interface RunReport { at: string; finishedAt?: string; by?: string; fetched: number; added: number; changed: number; classified: number; errors: string[] }
 
 // ————— разбор источника —————
 
@@ -236,11 +235,6 @@ export function parseClassification(reply: string, model: string, at: string): C
   return { verdict, confidence, reason: String(raw.reason ?? '').trim().slice(0, 400), signals, model, at }
 }
 
-/** Пройдёт ли «моя» в очередь сама: включено, не решено руками, уверенность от порога. */
-export const autoQueues = (cfg: Pick<SourcesFile, 'autoQueue' | 'threshold'>, item: Initiative): boolean =>
-  cfg.autoQueue && item.status === 'classified' && !item.decided && !item.queued && !item.gone
-  && item.classification?.verdict === 'mine' && item.classification.confidence >= cfg.threshold
-
 /** Текст заявки трекера: первая строка — название, дальше — строка источника и вывод классификации. */
 export function enqueueText(item: Initiative, source: InitiativeSource | undefined): string {
   const c = item.classification
@@ -255,6 +249,29 @@ export function enqueueText(item: Initiative, source: InitiativeSource | undefin
 }
 
 export const sessionOfInitiative = (key: string) => `${SOURCE_SESSION_PREFIX}${hashOf(key)}`
+
+/** Запись в историю заявки: куда перенесли, кто и заметка PO. */
+export function noteText(lane: string, note: string | undefined, by: string | undefined): string {
+  const text = (note ?? '').trim().slice(0, 1000)
+  return `Классификация: «${lane}»${by ? ` (${by})` : ''}${text ? ` — ${text}` : ''}`
+}
+
+/** Заявка, заведённая вручную (чат портала): встаёт в «Inbox» классификации; повтор — без дубля. */
+export function registerManual(store: FunnelStore, req: { taskId: number; url: string; sessionId: string; text: string; at: string }): boolean {
+  if (req.sessionId.startsWith(SOURCE_SESSION_PREFIX)) return false
+  const data = store.read()
+  const key = `manual:${req.taskId}`
+  if (data.items.some((i) => i.key === key)) return false
+  const lines = req.text.trim().split('\n')
+  const title = (lines[0] ?? '').trim().slice(0, 200) || `Заявка #${req.taskId}`
+  const text = req.text.trim().slice(0, 6000) || title
+  data.items.push({
+    key, sourceId: 'manual', title, text, fields: {}, hash: hashOf(text), row: 0, firstSeen: req.at, updatedAt: req.at,
+    status: 'new', manual: { taskId: req.taskId, url: req.url, sessionId: req.sessionId },
+  })
+  store.write(data)
+  return true
+}
 
 // ————— хранилище —————
 
@@ -272,12 +289,9 @@ export class SourcesStore {
   constructor(readonly file = join(process.env.DSH_HOME ?? '/data', 'portal-settings', 'initiative-sources.json')) {}
   read(): SourcesFile {
     const d = readJson<Partial<SourcesFile>>(this.file, {})
-    const t = Number(d.threshold)
     return {
       sources: Array.isArray(d.sources) ? d.sources.filter((s) => s && typeof s.url === 'string') : [],
       zone: typeof d.zone === 'string' ? d.zone : '',
-      autoQueue: d.autoQueue !== false,
-      threshold: Number.isFinite(t) && t > 0 && t <= 1 ? t : DEFAULT_THRESHOLD,
       ...(d.changedAt ? { changedAt: d.changedAt } : {}),
       ...(d.by ? { by: d.by } : {}),
     }
@@ -296,7 +310,7 @@ export class FunnelStore {
 
 /** Тело POST настроек → проверенные настройки или ошибки по-русски. */
 export function parseSourcesBody(body: unknown, before: SourcesFile): { value?: Omit<SourcesFile, 'changedAt' | 'by'>; errors: string[] } {
-  const b = (body ?? {}) as { sources?: unknown; zone?: unknown; autoQueue?: unknown; threshold?: unknown }
+  const b = (body ?? {}) as { sources?: unknown; zone?: unknown }
   const errors: string[] = []
   if (!Array.isArray(b.sources)) return { errors: ['Нужен список источников'] }
   if (b.sources.length > MAX_SOURCES) errors.push(`Не больше ${MAX_SOURCES} источников`)
@@ -315,14 +329,11 @@ export function parseSourcesBody(body: unknown, before: SourcesFile): { value?: 
       enabled: s.enabled !== false,
     })
   })
-  const t = Number(b.threshold)
   return {
     errors,
     value: {
       sources,
       zone: String(b.zone ?? '').trim().slice(0, 4000),
-      autoQueue: b.autoQueue !== false,
-      threshold: Number.isFinite(t) && t > 0 && t <= 1 ? t : before.threshold,
     },
   }
 }
@@ -364,6 +375,8 @@ export interface FunnelDeps {
   model(): { main: TextModel; fallback?: TextModel } | undefined
   /** Заявка в очередь «Входящие запросы»: существующая для сессии или новая. */
   enqueue(sessionId: string, text: string): Promise<{ taskId: number; url: string }>
+  /** Заметка в историю заявки (хроника портала). Нет заявки с хроникой — не обязательна. */
+  history?(sessionId: string, taskId: number, text: string, eventId: string): Promise<void>
   now?(): string
   log?(line: string): void
 }
@@ -380,7 +393,7 @@ export class InitiativeFunnel {
   async run(by?: string): Promise<RunReport> {
     if (this.running) throw new Error('разбор уже идёт')
     this.running = true
-    const report: RunReport = { at: this.now(), ...(by ? { by } : {}), fetched: 0, added: 0, changed: 0, classified: 0, queued: 0, errors: [] }
+    const report: RunReport = { at: this.now(), ...(by ? { by } : {}), fetched: 0, added: 0, changed: 0, classified: 0, errors: [] }
     try {
       const cfg = this.deps.sources.read()
       for (const source of cfg.sources.filter((s) => s.enabled)) {
@@ -399,14 +412,13 @@ export class InitiativeFunnel {
         }
       }
       report.classified = await this.classifyPending(cfg, report)
-      report.queued = await this.autoQueue(cfg, report)
     } finally {
       report.finishedAt = this.now()
       const data = this.deps.funnel.read()
       this.deps.funnel.write({ ...data, lastRun: report })
       this.running = false
       this.phase = ''
-      this.deps.log?.(`инициативы: прочитано ${report.fetched}, новых ${report.added}, изменилось ${report.changed}, классифицировано ${report.classified}, в очередь ${report.queued}${report.errors.length ? `, ошибок ${report.errors.length}` : ''}`)
+      this.deps.log?.(`инициативы: прочитано ${report.fetched}, новых ${report.added}, изменилось ${report.changed}, классифицировано ${report.classified}${report.errors.length ? `, ошибок ${report.errors.length}` : ''}`)
     }
     return report
   }
@@ -438,40 +450,40 @@ export class InitiativeFunnel {
     return done
   }
 
-  private async autoQueue(cfg: SourcesFile, report: RunReport): Promise<number> {
-    let queued = 0
-    for (const item of this.deps.funnel.read().items.filter((i) => autoQueues(cfg, i))) {
-      try { await this.queue(item.key, undefined, true); queued++ } catch (e) { report.errors.push(`${item.ref ?? item.title}: в очередь не встала — ${e instanceof Error ? e.message : String(e)}`) }
-    }
-    return queued
-  }
-
-  /** В очередь проработки БФТ: заявка трекера «Создан». Повтор — та же заявка (сессия по ключу). */
-  async queue(key: string, by?: string, auto = false): Promise<Initiative> {
+  /**
+   * «В мою команду»: заявка трекера (заведённая вручную — уже есть, из источника — новая во «Входящих»),
+   * заметка PO — в историю заявки. Повтор — та же заявка (сессия по ключу). Саму проработку БФТ
+   * на старте её воронки заводит «Управление БФТ» (bft-manager.intake) по номеру заявки.
+   */
+  async queue(key: string, by?: string, note?: string): Promise<Initiative> {
     const item = this.deps.funnel.read().items.find((i) => i.key === key)
     if (!item) throw new Error('инициатива не найдена')
     if (item.queued) return item
     const source = this.deps.sources.read().sources.find((s) => s.id === item.sourceId)
-    const ticket = await this.deps.enqueue(sessionOfInitiative(key), enqueueText(item, source))
+    const sessionId = item.manual?.sessionId ?? sessionOfInitiative(key)
+    const ticket = item.manual ?? await this.deps.enqueue(sessionId, enqueueText(item, source))
+    const text = noteText('В мою команду', note, by)
+    await this.deps.history?.(sessionId, ticket.taskId, text, `team:${hashOf(`${key}:${this.now()}`)}`).catch(() => undefined)
     return this.update(key, (cur) => ({
       ...cur, status: 'queued',
-      queued: { taskId: ticket.taskId, url: ticket.url, at: this.now(), ...(by ? { by } : {}), auto },
-      ...(auto ? {} : { decided: { action: 'queue' as const, ...(by ? { by } : {}), at: this.now() } }),
+      queued: { taskId: ticket.taskId, url: ticket.url, at: this.now(), ...(by ? { by } : {}), auto: false },
+      decided: { action: 'queue' as const, ...(by ? { by } : {}), at: this.now(), ...(note?.trim() ? { note: note.trim().slice(0, 1000) } : {}) },
     }))
   }
 
-  /** «Не моё» руками: из авто-очереди и повторной классификации выходит. */
-  reject(key: string, by?: string): Initiative {
-    return this.update(key, (cur) => {
-      if (cur.queued) throw new Error('уже в очереди — заявку закройте на доске')
-      return { ...cur, status: 'rejected', decided: { action: 'reject', ...(by ? { by } : {}), at: this.now() } }
-    })
+  /** «Не моя зона» руками: из повторной классификации выходит. Заметка — в историю заявки, если она уже есть. */
+  async reject(key: string, by?: string, note?: string): Promise<Initiative> {
+    const cur = this.deps.funnel.read().items.find((i) => i.key === key)
+    if (!cur) throw new Error('инициатива не найдена')
+    if (cur.queued) throw new Error('уже в команде — заявку закройте на доске')
+    if (cur.manual) await this.deps.history?.(cur.manual.sessionId, cur.manual.taskId, noteText('Не моя зона', note, by), `reject:${hashOf(`${key}:${this.now()}`)}`).catch(() => undefined)
+    return this.update(key, (c) => ({ ...c, status: 'rejected', decided: { action: 'reject', ...(by ? { by } : {}), at: this.now(), ...(note?.trim() ? { note: note.trim().slice(0, 1000) } : {}) } }))
   }
 
   /** Классифицировать заново: решение PO снимается. */
   reclassify(key: string): Initiative {
     return this.update(key, (cur) => {
-      if (cur.queued) throw new Error('уже в очереди')
+      if (cur.queued) throw new Error('уже в команде')
       const next: Initiative = { ...cur, status: 'new' }
       delete next.decided
       delete next.error
@@ -514,9 +526,7 @@ export function registerInitiatives(register: Register, deps: RoutesDeps): Array
       ...funnel.status(),
       lastRun: data.lastRun ?? null,
       sources: cfg.sources.map((s) => ({ id: s.id, title: s.title ?? '', url: s.url, enabled: s.enabled })),
-      configured: cfg.sources.some((s) => s.enabled) && !!cfg.zone.trim(),
-      autoQueue: cfg.autoQueue,
-      threshold: cfg.threshold,
+      configured: cfg.sources.some((s) => s.enabled),
       items: data.items,
     }
   }
@@ -552,12 +562,13 @@ export function registerInitiatives(register: Register, deps: RoutesDeps): Array
       path: INITIATIVE_DECIDE_ROUTE, methods: ['POST'], requestBody: 'buffered',
       fetch: async (request) => {
         if (!deps.isAdmin(request)) return json({ error: ADMIN_ONLY }, 403)
-        const body = (await request.json().catch(() => ({}))) as { key?: unknown; action?: unknown }
+        const body = (await request.json().catch(() => ({}))) as { key?: unknown; action?: unknown; note?: unknown }
         const key = String(body.key ?? '')
         const by = deps.who?.(request)
         try {
-          if (body.action === 'queue') await funnel.queue(key, by)
-          else if (body.action === 'reject') funnel.reject(key, by)
+          const note = typeof body.note === 'string' ? body.note : undefined
+          if (body.action === 'queue') await funnel.queue(key, by, note)
+          else if (body.action === 'reject') await funnel.reject(key, by, note)
           else if (body.action === 'reclassify') { funnel.reclassify(key); if (!funnel.running) void funnel.run(by).catch(() => undefined) }
           else return json({ error: 'Действие: queue, reject или reclassify' }, 400)
         } catch (e) {

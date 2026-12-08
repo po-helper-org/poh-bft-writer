@@ -5,8 +5,8 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  autoQueues, classifyPrompt, enqueueText, fetchSheetCsv, FunnelStore, InitiativeFunnel, mergeInitiatives, parseClassification,
-  parseCsv, parseSheetUrl, parseSourcesBody, registerInitiatives, rowsToInitiatives, sessionOfInitiative, SourcesStore,
+  classifyPrompt, enqueueText, fetchSheetCsv, FunnelStore, InitiativeFunnel, mergeInitiatives, parseClassification,
+  noteText, parseCsv, parseSheetUrl, parseSourcesBody, registerInitiatives, registerManual, rowsToInitiatives, sessionOfInitiative, SourcesStore,
 } from '../lib-test/initiatives.js'
 
 const SHEET = 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUv/edit?gid=0#gid=0'
@@ -85,26 +85,14 @@ test('промт: зона, правила источника и сама ини
   assert.match(classifyPrompt('', '', { title: 'T', text: '' }).user, /отвечай unsure/)
 })
 
-test('авто-очередь: только «моя» от порога, без решения PO', () => {
-  const base = { status: 'classified', classification: { verdict: 'mine', confidence: 0.7 } }
-  const cfg = { autoQueue: true, threshold: 0.6 }
-  assert.equal(autoQueues(cfg, base), true)
-  assert.equal(autoQueues({ ...cfg, autoQueue: false }, base), false)
-  assert.equal(autoQueues(cfg, { ...base, classification: { verdict: 'mine', confidence: 0.5 } }), false)
-  assert.equal(autoQueues(cfg, { ...base, classification: { verdict: 'unsure', confidence: 0.9 } }), false)
-  assert.equal(autoQueues(cfg, { ...base, decided: { action: 'reject' } }), false)
-  assert.equal(autoQueues(cfg, { ...base, gone: true }), false)
-})
-
 test('настройки: только Google Таблицы, id источника переживает правку', () => {
-  const before = { sources: [{ id: 'sKEEP', kind: 'google-sheet', url: SHEET, prompt: '', enabled: true }], zone: '', autoQueue: true, threshold: 0.6 }
-  const ok = parseSourcesBody({ sources: [{ id: 'sKEEP', url: SHEET, title: 'Реестр', prompt: 'p' }, { url: '' }], zone: ' зона ', autoQueue: false, threshold: 0.8 }, before)
+  const before = { sources: [{ id: 'sKEEP', kind: 'google-sheet', url: SHEET, prompt: '', enabled: true }], zone: '' }
+  const ok = parseSourcesBody({ sources: [{ id: 'sKEEP', url: SHEET, title: 'Реестр', prompt: 'p' }, { url: '' }], zone: ' зона ' }, before)
   assert.deepEqual(ok.errors, [])
   assert.equal(ok.value.sources.length, 1)
   assert.equal(ok.value.sources[0].id, 'sKEEP')
   assert.equal(ok.value.zone, 'зона')
-  assert.equal(ok.value.autoQueue, false)
-  assert.equal(ok.value.threshold, 0.8)
+  assert.ok(!('autoQueue' in ok.value), 'авто-очереди нет: решает PO в «Inbox»')
   assert.match(parseSourcesBody({ sources: [{ url: 'https://example.org/x' }] }, before).errors[0], /не ссылка на Google Таблицу/)
 })
 
@@ -123,11 +111,12 @@ test('загрузка CSV: редиректы только на Google, зак�
   await assert.rejects(fetchSheetCsv(SHEET, evil), /чужой адрес/)
 })
 
-function funnelWith({ replies, autoQueue = true, zone = 'Организаторы мероприятий' }) {
+function funnelWith({ replies, zone = 'Организаторы мероприятий' }) {
   const dir = mkdtempSync(join(tmpdir(), 'initiatives-'))
   const sources = new SourcesStore(join(dir, 'sources.json'))
-  sources.write({ sources: [{ id: 's1', kind: 'google-sheet', url: SHEET, title: 'Реестр', prompt: '', enabled: true }], zone, autoQueue, threshold: 0.6 })
+  sources.write({ sources: [{ id: 's1', kind: 'google-sheet', url: SHEET, title: 'Реестр', prompt: '', enabled: true }], zone })
   const tickets = []
+  const notes = []
   let n = 0
   const model = { label: 'fake · m', complete: async (prompt) => { const r = replies(prompt.user, n++); if (r instanceof Error) throw r; return r } }
   const funnel = new InitiativeFunnel({
@@ -135,43 +124,76 @@ function funnelWith({ replies, autoQueue = true, zone = 'Организатор�
     fetch: async (url) => (url.includes('docs.google.com') ? new Response(null, { status: 307, headers: { location: 'https://doc-0.sheets.googleusercontent.com/e' } }) : new Response(CSV, { status: 200 })),
     model: () => ({ main: model }),
     enqueue: async (sessionId, text) => { tickets.push({ sessionId, text }); return { taskId: 100 + tickets.length, url: '' } },
+    history: async (sessionId, taskId, text, eventId) => { notes.push({ sessionId, taskId, text, eventId }) },
     now: () => NOW,
   })
-  return { funnel, tickets }
+  return { funnel, tickets, notes }
 }
 
-test('прогон: таблица → классификация → «моя» от порога сама встаёт в очередь, остальное ждёт PO', async () => {
-  const { funnel, tickets } = funnelWith({
+test('прогон: таблица → классификация; всё ждёт решения PO в «Inbox», само ничего не встаёт в команду', async () => {
+  const { funnel, tickets, notes } = funnelWith({
     replies: (user) => user.includes('INI-019') ? '{"verdict":"mine","confidence":0.9,"reason":"приглашения организаторов"}'
       : user.includes('INI-011') ? '{"verdict":"unsure","confidence":0.5,"reason":"мало данных"}'
         : '{"verdict":"not_mine","confidence":0.8,"reason":"другая команда"}',
   })
   const report = await funnel.run('PO')
-  assert.deepEqual([report.fetched, report.added, report.classified, report.queued, report.errors.length], [3, 3, 3, 1, 0])
+  assert.deepEqual([report.fetched, report.added, report.classified, report.errors.length], [3, 3, 3, 0])
   const items = funnel.deps.funnel.read().items
   const by = Object.fromEntries(items.map((i) => [i.ref ?? 'none', i]))
-  assert.equal(by['INI-019'].status, 'queued')
-  assert.equal(by['INI-019'].queued.auto, true)
-  assert.equal(by['INI-011'].status, 'classified')
-  assert.equal(tickets.length, 1)
+  assert.equal(by['INI-019'].status, 'classified', 'даже «моя» с 90% ждёт PO')
+  assert.equal(tickets.length, 0, 'заявок в трекере нет, пока PO не перенёс в «В мою команду»')
+
+  // Повторный прогон: ничего нового — модель не зовём.
+  const again = await funnel.run()
+  assert.deepEqual([again.added, again.classified], [0, 0])
+
+  // «В мою команду» — заявка + заметка в историю; «Не моя зона» — отклонить.
+  const queued = await funnel.queue(by['INI-019'].key, 'PO', 'берём в Q1')
+  assert.equal(queued.status, 'queued')
+  assert.equal(queued.queued.taskId, 101)
+  assert.equal(queued.decided.note, 'берём в Q1')
   assert.equal(tickets[0].sessionId, sessionOfInitiative('s1:INI-019'))
   assert.match(tickets[0].text, /^INI-019 · Отправка приглашений/)
   assert.match(tickets[0].text, /Классификация: моя зона \(90%\)/)
+  assert.deepEqual([notes.length, notes[0].taskId, notes[0].sessionId], [1, 101, sessionOfInitiative('s1:INI-019')])
+  assert.equal(notes[0].text, 'Классификация: «В мою команду» (PO) — берём в Q1')
+  await funnel.queue(by['INI-019'].key, 'PO')
+  assert.equal(tickets.length, 1, 'повтор — та же заявка, без дубля и без второй заметки')
+  assert.equal(notes.length, 1)
 
-  // Повторный прогон: ничего нового — модель не зовём, дублей в очереди нет.
-  const again = await funnel.run()
-  assert.deepEqual([again.added, again.classified, again.queued], [0, 0, 0])
-
-  // PO: «не уверен» — в очередь руками, «не моя» — отклонить.
-  await funnel.queue(by['INI-011'].key, 'PO')
   const none = items.find((i) => !i.ref)
-  funnel.reject(none.key, 'PO')
+  await funnel.reject(none.key, 'PO', 'чужая команда')
   const after = Object.fromEntries(funnel.deps.funnel.read().items.map((i) => [i.ref ?? 'none', i]))
-  assert.equal(after['INI-011'].status, 'queued')
-  assert.equal(after['INI-011'].decided.by, 'PO')
   assert.equal(after.none.status, 'rejected')
-  assert.throws(() => funnel.reject(by['INI-019'].key), /уже в очереди/)
-  assert.equal(tickets.length, 2)
+  assert.equal(after.none.decided.note, 'чужая команда')
+  assert.equal(after['INI-011'].status, 'classified')
+  await assert.rejects(funnel.reject(by['INI-019'].key), /уже в команде/)
+
+  // Из «Не моя зона» — обратно в «Inbox» (классифицировать заново).
+  funnel.reclassify(none.key)
+  assert.equal(funnel.deps.funnel.read().items.find((i) => i.key === none.key).status, 'new')
+})
+
+test('заявка, заведённая вручную, встаёт в «Inbox»; «В мою команду» берёт её же задачу, без новой', async () => {
+  const { funnel, tickets, notes } = funnelWith({ replies: () => '{"verdict":"mine","confidence":0.7,"reason":"наша"}' })
+  const store = funnel.deps.funnel
+  assert.equal(registerManual(store, { taskId: 77, url: 'https://t/tasks/77', sessionId: 'sess-1', text: 'Нужен экспорт отчёта\nПодробности…', at: NOW }), true)
+  assert.equal(registerManual(store, { taskId: 77, url: '', sessionId: 'sess-1', text: 'x', at: NOW }), false, 'повтор — без дубля')
+  assert.equal(registerManual(store, { taskId: 5, url: '', sessionId: sessionOfInitiative('s1:INI-019'), text: 'x', at: NOW }), false, 'заявки из источника в Inbox уже есть')
+  const [manual] = store.read().items
+  assert.deepEqual([manual.key, manual.title, manual.status, manual.sourceId], ['manual:77', 'Нужен экспорт отчёта', 'new', 'manual'])
+
+  await funnel.run()
+  assert.equal(store.read().items.find((i) => i.key === 'manual:77').status, 'classified', 'ручную заявку классифицирует та же модель')
+  const queued = await funnel.queue('manual:77', 'PO', 'в мою команду')
+  assert.equal(queued.queued.taskId, 77)
+  assert.equal(tickets.filter((t) => t.sessionId === 'sess-1').length, 0, 'новая заявка в трекере не заводится')
+  assert.deepEqual([notes.at(-1).taskId, notes.at(-1).sessionId], [77, 'sess-1'])
+})
+
+test('noteText: куда перенесли, кто и заметка', () => {
+  assert.equal(noteText('Не моя зона', '  ', undefined), 'Классификация: «Не моя зона»')
+  assert.equal(noteText('В мою команду', ' берём ', 'Анна'), 'Классификация: «В мою команду» (Анна) — берём')
 })
 
 test('модель упала — ошибка у инициативы, повтор на следующем прогоне', async () => {

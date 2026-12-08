@@ -14,8 +14,6 @@ interface Source { id?: string; kind?: 'google-sheet'; url: string; title?: stri
 interface View {
   sources: Source[]
   zone: string
-  autoQueue: boolean
-  threshold: number
   changedAt?: string
   by?: string
   defaults: { prompt: string; zone: string }
@@ -58,7 +56,7 @@ export function InitiativeSourcesSettings(): ReactElement {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
-  const load = (v: View) => { setView(v); setDraft({ sources: v.sources.length ? v.sources : [blank(v.defaults.prompt)], zone: v.zone, autoQueue: v.autoQueue, threshold: v.threshold }) }
+  const load = (v: View) => { setView(v); setDraft({ sources: v.sources.length ? v.sources : [blank(v.defaults.prompt)], zone: v.zone }) }
   useEffect(() => { call<View>(SOURCES_ROUTE).then(load).catch((e) => setError(String(e instanceof Error ? e.message : e))) }, [])
   if (!view || !draft) return <div style={s.wrap} data-initiative-sources><p style={s.lead}>{error || 'Загружаю…'}</p></div>
 
@@ -84,8 +82,8 @@ export function InitiativeSourcesSettings(): ReactElement {
         <h2 style={s.title}>Источники инициатив</h2>
         <p style={s.lead}>
           Откуда портал забирает инициативы, чтобы не заносить их руками. Раз в час (и по кнопке) строки источника
-          попадают в воронку, модель решает, относится ли инициатива к вашей зоне, а «ваши» встают в очередь
-          «Входящие запросы» на проработку БФТ. Весь разбор — в <a href={portalHref(`/${CLASSIFY_HASH}`)} style={{ color: 'inherit' }}>«Управление БФТ → Классификация»</a>.
+          попадают в «Inbox» воронки, модель подсказывает, относится ли инициатива к вашей зоне, а вы переносите её
+          в «В мою команду» (дальше — проработка БФТ) или «Не моя зона». Весь разбор — в <a href={portalHref(`/${CLASSIFY_HASH}`)} style={{ color: 'inherit' }}>«Управление БФТ → Классификация»</a>.
         </p>
       </div>
 
@@ -117,19 +115,6 @@ export function InitiativeSourcesSettings(): ReactElement {
         <label style={s.label} htmlFor="initiative-zone">Моя зона</label>
         <div style={s.hint}>По этому описанию модель решает, относится ли инициатива к вам: продукт, команды, системы, типы задач — и что точно не ваше.</div>
         <textarea id="initiative-zone" style={{ ...s.area, minHeight: 110 }} value={draft.zone} placeholder={view.defaults.zone} onChange={(e) => patch({ zone: e.target.value })} />
-      </div>
-
-      <div style={s.block}>
-        <label style={{ ...s.label, display: 'flex', gap: 8, alignItems: 'center' }}>
-          <input type="checkbox" checked={draft.autoQueue} onChange={(e) => patch({ autoQueue: e.target.checked })} />
-          Ставить «мои» в очередь на проработку БФТ автоматически
-        </label>
-        <div style={s.row}>
-          <span style={s.hint}>Порог уверенности</span>
-          <input type="range" min={0.3} max={0.95} step={0.05} value={draft.threshold} onChange={(e) => patch({ threshold: Number(e.target.value) })} aria-label="Порог уверенности" />
-          <b style={{ fontSize: 13 }}>{Math.round(draft.threshold * 100)}%</b>
-        </div>
-        <div style={s.hint}>Ниже порога и «не уверен» — решаете вы в «Классификации»: «В очередь» или «Не моё».</div>
       </div>
 
       <div style={{ ...s.row, paddingTop: 4 }}>

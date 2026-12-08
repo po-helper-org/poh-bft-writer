@@ -471,6 +471,22 @@ export interface MoveResult {
   bft?: { id: number; title: string; created: boolean }
 }
 
+/** Статус запроса, пока по нему идёт проработка БФТ. */
+export const STATUS_IN_BFT = 'Проработка БФТ'
+
+/** «Классификация → В мою команду»: заявка уходит на старт воронки «Проработка БФТ» (колонка Backlog). */
+export interface IntakeRequest {
+  taskId: number
+  /** Заметка PO: уходит комментарием в заявку и в проработку БФТ. */
+  note?: string
+}
+
+export interface IntakeResult {
+  bft: { id: number; title: string; created: boolean }
+  /** Статус запроса после передачи. */
+  status: string
+}
+
 const DAY = 24 * 60 * 60 * 1000
 
 /** Полных суток в статусе. */
@@ -550,6 +566,9 @@ export type OpenTarget = { kind: 'chat'; sessionId: string; href: string } | { k
 
 /** «Доступ для ИИ-агентов» портала (customer-form, ADR-0023) — от корня портала, без ведущего «/». */
 export const ACCESS_PATH = 'api/customer-form.mcpAccess'
+
+/** «Настройки → Источники инициатив»: портал по ?settings= сам открывает раздел настроек (customer-form, openPortalSettingsFromLink). */
+export const SETTINGS_HREF = '/?settings=initiatives'
 
 export function openTarget(card: Pick<Card, 'id' | 'url' | 'links'>, sessions: ReadonlyMap<number, string>): OpenTarget {
   // Заявки из источников инициатив (ADR-0033, сессия src-…) чата не имеют — ведём в трекер.
@@ -720,18 +739,18 @@ export const SECTIONS: readonly Section[] = ['request', 'bft', 'bpx', 'plan', 'b
 export interface Route { tab: Tab; taskId?: number; section?: Section }
 
 /**
- * #bft, #bft/requests → входящие («Сбор идей»); #bft/board → доска БФТ; #bft/classify →
- * классификация инициатив (ADR-0033); #bft/quarter → квартальный план; #bft/requests/12,
- * #bft/board/40 → детальная страница задачи, #bft/board/40/bpx — её вкладка
- * (…/blueprint — полная карта Blueprint). Иначе страница закрыта.
+ * #bft, #bft/classify → «Классификация» (ADR-0033; старый #bft/requests без номера — туда же:
+ * «Сбор идей» убран, заявки живут в «Inbox» и в «Проработке БФТ»); #bft/board → доска БФТ;
+ * #bft/quarter → квартальный план; #bft/requests/12, #bft/board/40 → детальная страница задачи,
+ * #bft/board/40/bpx — её вкладка (…/blueprint — полная карта Blueprint). Иначе страница закрыта.
  */
 export function parseRoute(hash: string): Route | null {
-  if (/^#bft\/classify\/?$/.test(hash)) return { tab: 'classify' }
+  if (/^#bft(?:\/classify|\/requests)?\/?$/.test(hash)) return { tab: 'classify' }
   if (/^#bft\/quarter\/?$/.test(hash)) return { tab: 'quarter' }
   const m = /^#bft(?:\/(requests|board)(?:\/(\d+)(?:\/([a-z]+))?)?)?\/?$/.exec(hash)
   if (!m) return null
   const tab: Tab = m[1] === 'board' ? 'board' : 'requests'
-  if (!m[2]) return { tab }
+  if (!m[2]) return { tab: m[1] === 'board' ? 'board' : 'classify' }
   const section = SECTIONS.find((x) => x === m[3])
   if (m[3] && !section) return null
   return section ? { tab, taskId: Number(m[2]), section } : { tab, taskId: Number(m[2]) }
@@ -739,7 +758,7 @@ export function parseRoute(hash: string): Route | null {
 
 export function routeHash(route: Route | null): string {
   if (!route) return ''
-  if (route.tab === 'classify') return '#bft/classify'
+  if (route.tab === 'classify' || (route.tab === 'requests' && route.taskId === undefined)) return '#bft/classify'
   if (route.tab === 'quarter') return '#bft/quarter'
   const base = route.tab === 'board' ? '#bft/board' : '#bft'
   if (route.taskId === undefined) return base
@@ -748,7 +767,6 @@ export function routeHash(route: Route | null): string {
 
 /** Воронки меню ☰ «Управление БФТ» — в порядке работы: от идей до квартального плана. */
 export const FUNNELS: readonly { tab: Tab; label: string }[] = [
-  { tab: 'requests', label: 'Сбор идей' },
   { tab: 'classify', label: 'Классификация' },
   { tab: 'board', label: 'Проработка БФТ' },
   { tab: 'quarter', label: 'Квартальный план' },
@@ -944,39 +962,37 @@ export interface InitiativeView {
   classification?: { verdict: Verdict; confidence: number; reason: string; signals: string[]; model: string; at: string }
   error?: string
   queued?: { taskId: number; url: string; at: string; by?: string; auto: boolean }
-  decided?: { action: 'queue' | 'reject'; by?: string; at: string }
+  decided?: { action: 'queue' | 'reject'; by?: string; at: string; note?: string }
+  /** Заявка заведена вручную (чат портала), а не из источника. */
+  manual?: { taskId: number; url: string; sessionId: string }
   sourceId: string
 }
 export interface FunnelView {
   running: boolean
   phase: string
   configured: boolean
-  autoQueue: boolean
-  threshold: number
   sources: { id: string; title: string; url: string; enabled: boolean }[]
-  lastRun: { at: string; finishedAt?: string; by?: string; fetched: number; added: number; changed: number; classified: number; queued: number; errors: string[] } | null
+  lastRun: { at: string; finishedAt?: string; by?: string; fetched: number; added: number; changed: number; classified: number; errors: string[] } | null
   items: InitiativeView[]
 }
 
-export type FunnelLaneId = 'pending' | 'mine' | 'unsure' | 'not_mine' | 'queued' | 'rejected'
+export type FunnelLaneId = 'inbox' | 'team' | 'not_mine'
 export const FUNNEL_LANES: { id: FunnelLaneId; title: string; tone: string; hint: string }[] = [
-  { id: 'pending', title: 'На разборе', tone: 'neutral', hint: 'новые и изменившиеся — ждут модели' },
-  { id: 'mine', title: 'Моя зона', tone: 'success', hint: 'ниже порога или авто-очередь выключена — решите сами' },
-  { id: 'unsure', title: 'Не уверен', tone: 'warning', hint: 'признаков мало — решите сами' },
-  { id: 'queued', title: 'В очереди БФТ', tone: 'info', hint: 'заявка во «Входящих запросах»' },
-  { id: 'not_mine', title: 'Не моя зона', tone: 'neutral', hint: 'по мнению модели' },
-  { id: 'rejected', title: 'Отклонено', tone: 'neutral', hint: 'решение PO' },
+  { id: 'inbox', title: 'Inbox', tone: 'neutral', hint: 'новые инициативы и заявки — решите, чья это зона' },
+  { id: 'team', title: 'В мою команду', tone: 'success', hint: 'перенесите сюда — заявка встанет на старт «Проработки БФТ»' },
+  { id: 'not_mine', title: 'Не моя зона', tone: 'neutral', hint: 'перенесите сюда то, что вам не подходит' },
 ]
 
-/** Колонка воронки по состоянию инициативы. */
+/** Колонка воронки по решению PO: подсказка модели колонку не определяет. */
 export function funnelLane(item: InitiativeView): FunnelLaneId {
-  if (item.status === 'queued') return 'queued'
-  if (item.status === 'rejected') return 'rejected'
-  if (item.status !== 'classified' || !item.classification) return 'pending'
-  return item.classification.verdict
+  if (item.status === 'queued') return 'team'
+  if (item.status === 'rejected') return 'not_mine'
+  return 'inbox'
 }
 
-/** Инициативы по колонкам; пропавшие из источника — в конце колонки, внутри — по уверенности. */
+const VERDICT_RANK: Record<string, number> = { mine: 0, unsure: 1, not_mine: 2 }
+
+/** Инициативы по колонкам; пропавшие из источника — в конце колонки, в «Inbox» «моя зона» выше, внутри — по уверенности. */
 export function funnelLanes(items: readonly InitiativeView[], query = ''): Record<FunnelLaneId, InitiativeView[]> {
   const q = query.trim().toLowerCase()
   const lanes = Object.fromEntries(FUNNEL_LANES.map((l) => [l.id, [] as InitiativeView[]])) as Record<FunnelLaneId, InitiativeView[]>
@@ -984,7 +1000,8 @@ export function funnelLanes(items: readonly InitiativeView[], query = ''): Recor
     if (q && !`${item.ref ?? ''} ${item.title}`.toLowerCase().includes(q)) continue
     lanes[funnelLane(item)].push(item)
   }
-  for (const list of Object.values(lanes)) list.sort((a, b) => Number(!!a.gone) - Number(!!b.gone) || (b.classification?.confidence ?? 0) - (a.classification?.confidence ?? 0) || a.row - b.row)
+  const rank = (i: InitiativeView) => (i.classification ? VERDICT_RANK[i.classification.verdict] ?? 3 : 3)
+  for (const list of Object.values(lanes)) list.sort((a, b) => Number(!!a.gone) - Number(!!b.gone) || rank(a) - rank(b) || (b.classification?.confidence ?? 0) - (a.classification?.confidence ?? 0) || a.row - b.row)
   return lanes
 }
 

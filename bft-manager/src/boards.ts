@@ -13,8 +13,8 @@
  * обращении (идемпотентно) — сотрудники видят те же доски в UI Vikunja.
  */
 import {
-  BFT_STATUSES, currentRoles, escapeHtml, REQUEST_STATUSES, roleComment, rolesOfComments, STATUS_NEEDS_ASSIGNEE, statusComment, statusOfComment,
-  type Board, type BoardKind, type Card, type Column, type LinkRef, type MoveRequest, type MoveResult, type Overview, type Person,
+  BFT_STATUSES, currentRoles, escapeHtml, REQUEST_STATUSES, STATUS_IN_BFT, roleComment, rolesOfComments, STATUS_NEEDS_ASSIGNEE, statusComment, statusOfComment,
+  type Board, type BoardKind, type Card, type Column, type IntakeRequest, type IntakeResult, type LinkRef, type MoveRequest, type MoveResult, type Overview, type Person,
   type RoleMark, type RoleRequest,
 } from './model.js'
 import type { Tracker } from './tracker.js'
@@ -123,6 +123,39 @@ export class BftBoards {
     const entry = { bucketId: target.id, since: new Date().toISOString(), exact: true }
     this.since.set(task.id, entry)
     return { card: this.card(task, target, entry), bft }
+  }
+
+  /**
+   * «Классификация → В мою команду»: заявка встаёт на старт воронки «Проработка БФТ» — задача проработки
+   * в Backlog (новая или уже прикреплённая), запрос — в статус «Проработка БФТ». Заметка PO — комментарием
+   * в обе задачи (история заявки). Повтор безопасен: ничего не дублирует. Аналитика назначают потом (роль на карточке).
+   */
+  async intake(req: IntakeRequest): Promise<IntakeResult> {
+    const ready = await this.setup()
+    const task = await this.tracker.get<VkTask>(`/tasks/${req.taskId}`)
+    if (!task.labels?.some((l) => l.id === ready.labels.requests)) throw new BadRequest(`задача #${req.taskId} не с доски «${BOARDS.requests.view}»`)
+    const bft = await this.attachBft(ready, task, task.assignees?.[0], undefined)
+    const note = req.note?.trim() ? `<p>📝 ${escapeHtml(req.note.trim().slice(0, 1000))}</p>` : ''
+    const text = `<p>🧭 Классификация: «В мою команду». Проработка БФТ <a href="${this.taskUrl(bft.id)}">#${bft.id}</a> заведена в Backlog.</p>${note}`
+
+    const view = ready.views.requests
+    const buckets = await this.tracker.get<VkBucket[]>(`/projects/${ready.projectId}/views/${view.id}/buckets`)
+    const target = buckets.find((b) => b.title === STATUS_IN_BFT)
+    const known = this.since.get(task.id)
+    if (target && known?.bucketId !== target.id) {
+      const from = buckets.find((b) => b.id === known?.bucketId)?.title ?? REQUEST_STATUSES[0]
+      await this.tracker.post(`/projects/${ready.projectId}/views/${view.id}/buckets/${target.id}/tasks`, { task_id: task.id })
+      await this.tracker.put(`/tasks/${task.id}/comments`, { comment: statusComment(from, target.title, text) })
+      this.since.set(task.id, { bucketId: target.id, since: new Date().toISOString(), exact: true })
+    } else {
+      await this.tracker.put(`/tasks/${task.id}/comments`, { comment: text })
+    }
+    if (bft.created || note) {
+      await this.tracker.put(`/tasks/${bft.id}/comments`, {
+        comment: `<p>🧭 Пришла из «Классификации»: «В мою команду», запрос <a href="${this.taskUrl(task.id)}">#${task.id}</a> «${escapeHtml(task.title)}».</p>${note}`,
+      })
+    }
+    return { bft, status: STATUS_IN_BFT }
   }
 
   /**
@@ -318,7 +351,7 @@ export class BftBoards {
    * Проработка БФТ для запроса: существующая (выбрал PO или уже прикреплена)
    * или новая — в Backlog доски БФТ с тем же ответственным.
    */
-  private async attachBft(ready: Ready, request: VkTask, owner: VkUser, attachTo: MoveRequest['attachTo']): Promise<NonNullable<MoveResult['bft']>> {
+  private async attachBft(ready: Ready, request: VkTask, owner: VkUser | undefined, attachTo: MoveRequest['attachTo']): Promise<NonNullable<MoveResult['bft']>> {
     const isBft = (t: { labels?: VkLabel[] | null }) => !!t.labels?.some((l) => l.id === ready.labels.bft)
     const linked: VkTask[] = []
     for (const rel of request.related_tasks?.subtask ?? []) {
@@ -346,7 +379,7 @@ export class BftBoards {
     ].join('')
     const created = await this.tracker.put<VkTask>(`/projects/${ready.projectId}/tasks`, { title, description })
     await this.tracker.put(`/tasks/${created.id}/labels`, { label_id: ready.labels.bft })
-    await this.tracker.put(`/tasks/${created.id}/assignees`, { user_id: owner.id })
+    if (owner) await this.tracker.put(`/tasks/${created.id}/assignees`, { user_id: owner.id })
     await this.tracker.put(`/tasks/${request.id}/relations`, { other_task_id: created.id, relation_kind: 'subtask' })
     return { id: created.id, title, created: true }
   }
