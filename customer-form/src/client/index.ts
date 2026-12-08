@@ -25,6 +25,8 @@ import {
   statusesOf, type JiraSave, type SessionInfo, type StatusMove, type TicketStatuses,
 } from './panels.js'
 import { portalHref } from './url.js'
+import { ArchivedChat, hideArchivedChat, showArchivedChat } from './archived.js'
+import { linkedSessionOf, planLinkedChat } from '../archived.js'
 import { NOTE_CSS, PORTAL_NOTE_RULE, PortalNoteMark } from './note.js'
 import { INFO_KIND, INFO_TAB, InfoGlyph, InfoTitle, REQUESTS_KIND, REQUESTS_TAB, RequestsGlyph, RequestsGuideEntry, RequestsTab, RequestsTitle } from './guide.js'
 
@@ -325,6 +327,8 @@ export function apply(ctx: ClientContext): void {
     key: PORTAL_NOTE_RULE.id,
     priority: 100,
   }, PortalNoteMark as ComponentType<never>))
+  // Архивный чат по ссылке ?session=: «Разархивировать» вместо чата и своя правая панель (archived.tsx).
+  slots.inject('shell.overlay', () => slots.register({ name: 'shell.overlay', id: 'customer-form-archived' }, ArchivedChat as ComponentType<never>))
   // Мост — в списочном input.right: одиночный input.activity занят микрофоном.
   slots.inject('conversation.input.right', () => slots.register({ name: 'conversation.input.right', id: 'customer-form-bridge' }, InputBridge as ComponentType<never>))
   // Потоковый микрофон вместо штатного голосового ввода (ui-voice-input выключен в профиле, ADR-0008 rev4).
@@ -480,7 +484,7 @@ export function apply(ctx: ClientContext): void {
   void (async () => {
     try {
       const workspaces = ctx.get('workspaces') as IWorkspaces | undefined
-      const uiWorkspace = ctx.get('uiWorkspace') as { openSession(id: string): void } | undefined
+      const uiWorkspace = ctx.get('uiWorkspace') as { openSession(id: string): void; unarchiveSession(id: string): Promise<void> } | undefined
       const sessions = ctx.get('sessions') as { create(options: { workspaceId: WorkspaceId }): Promise<string> } | undefined
       if (!workspaces || !uiWorkspace || !sessions) return
       // create({path}) идемпотентен по пути (поведение из poh-bft-plugin).
@@ -490,20 +494,52 @@ export function apply(ctx: ClientContext): void {
       if (!path) throw new Error('узел не отдал путь workspace')
       const workspace = await workspaces.create({ path })
       // Ссылка на чат заявки (?session=<id>, Инбокс PO, ADR-0020) — открываем этот чат, нового не заводим.
-      const linked = new URLSearchParams(location.search).get('session')
-      if (linked && /^[\w-]{6,80}$/.test(linked)) {
+      const linked = linkedSessionOf(location.search)
+      if (linked) {
         activeSessionId = linked
         rememberSession(linked)
         // Список сессий на старте догружается: до этого openSession — «unknown session». Ждём, как create ниже.
-        for (let attempt = 0; ; attempt++) {
-          try {
-            await Promise.resolve(uiWorkspace.openSession(linked))
-            return
-          } catch (e) {
-            if (attempt >= 60) throw e
-            await new Promise((resolve) => setTimeout(resolve, 250))
+        const openLinked = async (): Promise<void> => {
+          for (let attempt = 0; ; attempt++) {
+            try {
+              await Promise.resolve(uiWorkspace.openSession(linked))
+              return
+            } catch (e) {
+              if (attempt >= 60) throw e
+              await new Promise((resolve) => setTimeout(resolve, 250))
+            }
           }
         }
+        // Архивные чаты ядро не открывает (сбрасывает выбор) — решаем до openSession (archived.ts).
+        let plan = planLinkedChat(workspaces.list.getSnapshot(), linked)
+        for (let attempt = 0; plan === 'wait' && attempt < 60; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 250))
+          plan = planLinkedChat(workspaces.list.getSnapshot(), linked)
+        }
+        if (plan === 'archived') {
+          let opened = false
+          const finish = async (): Promise<void> => {
+            if (opened) return
+            opened = true
+            unsubscribe()
+            hideArchivedChat()
+            await openLinked()
+          }
+          // Чат вернули из архива не здесь (другая вкладка, меню dsh) — открываем его, экран убираем.
+          const unsubscribe = workspaces.list.subscribe(() => {
+            if (planLinkedChat(workspaces.list.getSnapshot(), linked) === 'open') void finish().catch((e) => console.error('[customer-form] чат не открылся:', e))
+          })
+          showArchivedChat({
+            sessionId: linked,
+            restore: async () => {
+              await uiWorkspace.unarchiveSession(linked)
+              await finish()
+            },
+          })
+          return
+        }
+        await openLinked()
+        return
       }
       // Каждый вход — СВОЯ новая сессия. Штатные пути dsh web однопользовательские:
       // восстановление и openWorkspace переиспользуют пустую сессию, и два
