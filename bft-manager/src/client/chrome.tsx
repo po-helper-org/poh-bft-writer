@@ -21,7 +21,7 @@ export const IconSend = (): ReactElement => (
 export function AgentButton({ onClick, active, title }: { onClick(): void; active?: boolean; title?: string }): ReactElement {
   return (
     <button type="button" className="bm-hbtn" data-agent aria-pressed={active ?? undefined} onClick={onClick} title={title ?? 'ИИ-агент'}>
-      <span className="bm-spark"><Spark /></span>ИИ-агент
+      <span className="bm-spark"><Spark /></span><span className="bm-hbtn-label">ИИ-агент</span>
     </button>
   )
 }

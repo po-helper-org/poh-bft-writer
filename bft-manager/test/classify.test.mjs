@@ -1,7 +1,7 @@
 // «Классификация» (ADR-0033): адрес раздела и колонки воронки инициатив.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { FUNNEL_LANES, funnelLane, funnelLanes, parseRoute, percent, routeHash } from '../lib/model.js'
+import { FUNNEL_LANES, funnelLane, funnelLanes, parseRoute, percent, routeHash, runProblem } from '../lib/model.js'
 
 const item = (key, status, verdict, confidence, extra = {}) => ({
   key, title: `Инициатива ${key}`, text: '', fields: {}, row: 2, sourceId: 's1', status,
@@ -50,4 +50,16 @@ test('заявка из источника инициатив (src-…) откр
   const { openTarget } = await import('../lib/model.js')
   assert.deepEqual(openTarget({ id: 5, url: 'https://tracker.example/tasks/5', links: [] }, new Map([[5, 'src-abc']])), { kind: 'tracker', url: 'https://tracker.example/tasks/5' })
   assert.equal(openTarget({ id: 6, url: '', links: [] }, new Map([[6, 'session-1']])).kind, 'chat')
+})
+
+const run = (extra = {}) => ({ at: '2026-12-09T07:00:00Z', fetched: 37, added: 37, changed: 0, classified: 0, errors: [], ...extra })
+
+test('итог прогона без сводки: тихо, если всё в порядке; иначе — что делать', () => {
+  assert.equal(runProblem({ configured: true, lastRun: run() }), '')
+  assert.equal(runProblem({ configured: true, lastRun: null }), '')
+  assert.match(runProblem({ configured: false, lastRun: run({ fetched: 0 }) }), /не настроен/)
+  assert.match(runProblem({ configured: true, lastRun: run({ fetched: 0 }) }), /ничего не прочитано.*доступ/)
+  assert.equal(runProblem({ configured: true, lastRun: run({ fetched: 0, errors: ['Реестр: таблица закрыта'] }) }), 'Реестр: таблица закрыта', 'ошибка источника важнее общего «ничего»')
+  const many = runProblem({ configured: true, lastRun: run({ errors: ['a', 'b', 'c', 'd', 'e'] }) })
+  assert.equal(many, 'a\nb\nc\nи ещё 2')
 })

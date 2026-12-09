@@ -4,7 +4,7 @@
  * Было: инициативы для БФТ PO заносил руками. Стало:
  *   1. «Настройки → Источники инициатив»: источники (Google Таблица по ссылке «всем, у кого
  *      есть ссылка») и к каждому — короткий промт, как читать источник; общий промт «моя зона».
- *   2. Синхронизация (по кнопке и раз в час): строки источника → инициативы воронки.
+ *   2. Синхронизация (по кнопкам «Загрузить» / «Разобрать сейчас» и раз в час): строки источника → инициативы воронки.
  *      Ключ — номер инициативы из первой колонки («INI-019 · …»), без номера — хэш названия.
  *   3. Классификация моделью портала: «относится ли потенциально к моей зоне» —
  *      mine / not_mine / unsure, уверенность и короткое обоснование.
@@ -101,6 +101,9 @@ export interface Initiative {
 export interface FunnelFile { items: Initiative[]; lastRun?: RunReport }
 
 export interface RunReport { at: string; finishedAt?: string; by?: string; fetched: number; added: number; changed: number; classified: number; errors: string[] }
+
+/** Что делает прогон: `all` — загрузка и подсказки модели, `load` — только загрузка источников (без модели). */
+export type RunMode = 'all' | 'load'
 
 // ————— разбор источника —————
 
@@ -389,8 +392,12 @@ export class InitiativeFunnel {
 
   status() { return { running: this.running, phase: this.phase } }
 
-  /** Полный прогон: синхронизация включённых источников → классификация новых → авто-очередь. */
-  async run(by?: string): Promise<RunReport> {
+  /**
+   * Прогон: синхронизация включённых источников → подсказки модели для новых.
+   * `load` («Загрузить») — только первая половина: все инициативы источника попадают в воронку
+   * (новые — в «Inbox», изменившиеся — на повторный разбор, пропавшие — «gone»), модель не вызывается.
+   */
+  async run(by?: string, mode: RunMode = 'all'): Promise<RunReport> {
     if (this.running) throw new Error('разбор уже идёт')
     this.running = true
     const report: RunReport = { at: this.now(), ...(by ? { by } : {}), fetched: 0, added: 0, changed: 0, classified: 0, errors: [] }
@@ -411,14 +418,14 @@ export class InitiativeFunnel {
           report.errors.push(`${source.title || source.url}: ${e instanceof Error ? e.message : String(e)}`)
         }
       }
-      report.classified = await this.classifyPending(cfg, report)
+      if (mode === 'all') report.classified = await this.classifyPending(cfg, report)
     } finally {
       report.finishedAt = this.now()
       const data = this.deps.funnel.read()
       this.deps.funnel.write({ ...data, lastRun: report })
       this.running = false
       this.phase = ''
-      this.deps.log?.(`инициативы: прочитано ${report.fetched}, новых ${report.added}, изменилось ${report.changed}, классифицировано ${report.classified}${report.errors.length ? `, ошибок ${report.errors.length}` : ''}`)
+      this.deps.log?.(`инициативы${mode === 'load' ? ' (загрузка)' : ''}: прочитано ${report.fetched}, новых ${report.added}, изменилось ${report.changed}, классифицировано ${report.classified}${report.errors.length ? `, ошибок ${report.errors.length}` : ''}`)
     }
     return report
   }
@@ -553,8 +560,11 @@ export function registerInitiatives(register: Register, deps: RoutesDeps): Array
       fetch: async (request) => {
         if (!deps.isAdmin(request)) return json({ error: ADMIN_ONLY }, 403)
         if (funnel.running) return json(view())
+        const body = (await request.json().catch(() => ({}))) as { mode?: unknown }
+        // «Загрузить» — только источники; без тела («Разобрать сейчас», настройки) — загрузка и подсказки модели.
+        const mode: RunMode = body.mode === 'load' ? 'load' : 'all'
         // Прогон долгий (модель на каждую инициативу) — отвечаем сразу, ход виден по опросу.
-        void funnel.run(deps.who?.(request)).catch(() => undefined)
+        void funnel.run(deps.who?.(request), mode).catch(() => undefined)
         return json(view(), 202)
       },
     }),

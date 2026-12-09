@@ -28,6 +28,10 @@ html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
 .bm-hbtn:disabled { opacity: .45; cursor: default; }
 .bm-hbtn[aria-pressed="true"] { background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); box-shadow: none; }
 .bm-hbtn--icon { width: 48px; padding: 0; font-size: 18px; }
+a.bm-hbtn { text-decoration: none; }
+/* Место раздела в шапке: кнопки встают в строку шапки, как будто они её дети. */
+.bm-header-actions { display: contents; }
+.bm-hbtn[aria-busy="true"] { cursor: progress; }
 .bm-spark { display: inline-flex; color: #b8435e; }
 .bm-hbtn[aria-pressed="true"] .bm-spark { color: inherit; }
 .bm-qmark { font-weight: 700; }
@@ -84,14 +88,6 @@ html[data-portal-role="admin"] .bm-ico--board { display: inline-flex; }
 
 /* Сводка над доской — она же быстрые фильтры */
 .bm-boardwrap { height: 100%; display: flex; flex-direction: column; min-height: 0; }
-.bm-stats { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 20px 0; font-size: 13px; }
-.bm-stats > span { color: var(--dsw-alias-label-secondary); }
-.bm-stats > span b { color: var(--dsw-alias-label-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
-.bm-stat { display: inline-flex; align-items: center; gap: 6px; }
-.bm-stat-total { color: var(--dsw-alias-label-secondary); padding: 0 2px; }
-.bm-stat-total b { color: var(--dsw-alias-label-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
-.bm-stat-sep { width: 1px; height: 14px; margin: 0 4px; background: var(--dsw-alias-border-l2); }
-.bm-stat[data-tone] b { color: var(--bm-tone); }
 .bm-qf { gap: 6px; }
 .bm-qf b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .bm-qf[data-tone] b { color: var(--bm-tone); }
@@ -308,7 +304,7 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-note:focus-visible { outline: 1.5px solid var(--dsw-alias-brand-primary); outline-offset: 0; }
 .bm-settings-link { color: var(--dsw-alias-brand-primary); text-decoration: none; font-weight: 500; }
 .bm-settings-link:hover { text-decoration: underline; }
-.bm-empty .bm-settings-link, .bm-stats .bm-settings-link { font-size: inherit; }
+.bm-empty .bm-settings-link { font-size: inherit; }
 
 @media (max-width: 1100px) {
   .bm-info { grid-template-columns: minmax(0, 1fr); }
@@ -320,13 +316,24 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
   .bm-board { padding: 8px 12px 16px; scroll-snap-type: x mandatory; }
   .bm-lane { flex-basis: 82vw; max-width: none; scroll-snap-align: start; }
   .bm-lane--collapsed { flex-basis: 36px; }
-  .bm-stats { padding: 8px 12px 0; }
+  .bm-header { gap: 8px; }
+  .bm-header-actions .bm-hbtn { width: 44px; height: 44px; padding: 0; }
+  .bm-header-actions .bm-hbtn-label { display: none; }
   .bm-dh { padding: 8px 12px 0; }
   .bm-dh-row { flex-wrap: wrap; }
   .bm-dh-title { flex-basis: 100%; white-space: normal; margin: 2px 0 0 8px; font-size: 17px; }
   .bm-docbar { margin-left: 0; }
   .bm-dbody--info { padding: 12px; }
   .bm-kv { grid-template-columns: 120px minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  /* Шапка раздела с кнопками («Классификация») в 343 px: заголовок целиком — в первом ряду, кнопки справа — во втором, без подписей. */
+  .bm-header .bm-hbtn { width: 40px; height: 40px; padding: 0; border-radius: 12px; }
+  .bm-header [data-agent] .bm-hbtn-label { display: none; }
+  .bm-header:has(.bm-header-actions > *) { flex-wrap: wrap; row-gap: 8px; }
+  .bm-header:has(.bm-header-actions > *) .bm-title { flex: 1 1 calc(100% - 56px); }
+  .bm-header:has(.bm-header-actions > *) .bm-spacer { display: none; }
+  .bm-header-actions > :first-child { margin-left: auto; }
 }
 
 /* «Классификация» (ADR-0033): воронка инициатив — те же колонки и карточки, карточка раскрывается. */
@@ -345,6 +352,4 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-icard-actions:empty { display: none; }
 .bm-dot--pulse { display: inline-block; vertical-align: middle; animation: bmPulse 1s infinite; }
 @keyframes bmPulse { 50% { opacity: .25; } }
-.bm-stats a.bm-muted { text-decoration: none; }
-.bm-stats a.bm-muted:hover { text-decoration: underline; }
 `

@@ -4,11 +4,18 @@
  * (заявка встаёт на старт «Проработки БФТ», заметка PO — в историю заявки) и «Не моя зона».
  * Карточку переносят перетаскиванием или кнопками. Данные — customer-form; проработку БФТ
  * заводит bft-manager.intake. Источник настраивается в «Настройки → Источники инициатив».
+ *
+ * Кнопки раздела живут в шапке страницы, слева от «ИИ-агента» (портал в `slot`): настройки,
+ * «Разобрать сейчас» (иконка: загрузка источников и подсказки модели) и «Загрузить» (актуализация:
+ * все инициативы источника заново собираются в «Inbox», модель не вызывается). Сводки прогона
+ * на доске нет — после прогона показывается только то, что требует действия (runProblem).
  */
-import { useCallback, useEffect, useState, type DragEvent, type ReactElement } from 'react'
+import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import { FUNNEL_LANES, funnelLane, funnelLanes, percent, SETTINGS_HREF, type FunnelLaneId, type FunnelView, type InitiativeView, type IntakeResult, type Overview } from '../model.js'
-import { IconExternal } from './icons.js'
+import { FUNNEL_LANES, funnelLane, funnelLanes, percent, runProblem, SETTINGS_HREF, type FunnelLaneId, type FunnelSyncMode, type FunnelView, type InitiativeView, type IntakeResult, type Overview } from '../model.js'
+import { IconButton } from './chrome.js'
+import { IconDownload, IconExternal, IconPlay, IconSettings } from './icons.js'
 import { goPortal, portalHref } from './portalApi.js'
 import type { Call } from './BftPage.js'
 
@@ -34,11 +41,13 @@ export function SettingsLink(): ReactElement {
 /** Перенос, ожидающий заметки PO. */
 interface Moving { item: InitiativeView; to: 'team' | 'not_mine' }
 
-export function Classify({ call, data, query, onOpenTask, onOpenBft, onChanged }: {
+export function Classify({ call, data, query, slot, onOpenTask, onOpenBft, onChanged }: {
   call: Call
   /** Доски трекера: по ним карточка «В мою команду» ведёт на проработку БФТ. null — ещё не загружены. */
   data: Overview | null
   query: string
+  /** Место в шапке страницы слева от «ИИ-агента»: сюда раздел ставит свои кнопки. null — шапка ещё не построена. */
+  slot: HTMLElement | null
   onOpenTask(taskId: number): void
   onOpenBft(taskId: number): void
   /** Доски изменились (заведена проработка БФТ) — перечитать. */
@@ -63,9 +72,28 @@ export function Classify({ call, data, query, onOpenTask, onOpenBft, onChanged }
   }, [load, view?.running])
 
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
-  const sync = async () => {
-    try { setView(await request<FunnelView>('customer-form.initiativesSync', { method: 'POST' })); setError('') } catch (e) { fail(e) }
+  /** Прогон, который запустил PO в этом окне (не часовой): по его окончании покажем итог, если он требует действия. */
+  const [started, setStarted] = useState<FunnelSyncMode | null>(null)
+  // Итог прогона живёт отдельно от `error`: фоновый опрос сбрасывает ошибки, а итог нужно прочесть.
+  const [problem, setProblem] = useState('')
+  const watching = useRef(false)
+  const sync = async (mode: FunnelSyncMode) => {
+    try {
+      const next = await request<FunnelView>('customer-form.initiativesSync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }) })
+      // Только после ответа: опрос, пришедший раньше, не принимается за конец этого прогона.
+      watching.current = true
+      setStarted(mode)
+      setProblem('')
+      setView(next)
+      setError('')
+    } catch (e) { fail(e) }
   }
+  useEffect(() => {
+    if (!view || view.running || !watching.current) return
+    watching.current = false
+    setStarted(null)
+    setProblem(runProblem(view))
+  }, [view])
   const post = (key: string, action: 'queue' | 'reject' | 'reclassify', note?: string) =>
     request<FunnelView>('customer-form.initiativeDecide', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, action, ...(note ? { note } : {}) }) })
 
@@ -105,9 +133,25 @@ export function Classify({ call, data, query, onOpenTask, onOpenBft, onChanged }
 
   if (!view) return error ? <div className="bm-empty"><b>Классификация недоступна</b><span>{error}</span><Button variant="outline" size="sm" onClick={() => { void load() }}>Повторить</Button></div> : <div className="bm-empty"><span>Загружаю инициативы…</span></div>
 
+  const loading = view.running && started === 'load'
+  const busyTitle = `${view.phase || 'разбор идёт'}…`
+  const actions = slot ? createPortal(
+    <>
+      <a className="bm-hbtn bm-hbtn--icon" href={portalHref(SETTINGS_HREF)} aria-label="Настройки → Источники инициатив" title="Настройки → Источники инициатив" onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); goPortal(SETTINGS_HREF) }}><IconSettings size={18} /></a>
+      <button type="button" className="bm-hbtn" data-sync="load" disabled={view.running} aria-busy={loading || undefined} title={loading ? busyTitle : 'Загрузить: заново собрать все инициативы из источника в «Inbox»'} onClick={() => { void sync('load') }}>
+        {loading ? <span className="bm-dot bm-dot--pulse" /> : <IconDownload size={16} />}<span className="bm-hbtn-label">{loading ? 'Загружаю…' : 'Загрузить'}</span>
+      </button>
+      <IconButton label={view.running && !loading ? busyTitle : 'Разобрать сейчас'} disabled={view.running} onClick={() => { void sync('all') }}>
+        {view.running && !loading ? <span className="bm-dot bm-dot--pulse" /> : <IconPlay size={18} />}
+      </IconButton>
+    </>,
+    slot,
+  ) : null
+
   if (!view.configured && !view.items.length) {
     return (
       <div className="bm-empty">
+        {actions}
         <b>Источник инициатив не настроен</b>
         <span>Источник и «моя зона» задаются в <SettingsLink />.</span>
         <span>После настройки инициативы попадут сюда сами, раз в час. Заявки, заведённые вручную, появятся в «Inbox».</span>
@@ -115,7 +159,6 @@ export function Classify({ call, data, query, onOpenTask, onOpenBft, onChanged }
     )
   }
   const lanes = funnelLanes(view.items, query)
-  const run = view.lastRun
 
   const dropProps = (lane: FunnelLaneId) => ({
     onDragOver: (e: DragEvent) => { if (dragging) { e.preventDefault(); setOver(lane) } },
@@ -130,17 +173,9 @@ export function Classify({ call, data, query, onOpenTask, onOpenBft, onChanged }
 
   return (
     <div className="bm-boardwrap" data-classify>
-      <div className="bm-stats" aria-label="Разбор инициатив">
-        {view.running
-          ? <span className="bm-stat" data-tone="info"><span className="bm-dot bm-dot--pulse" /> {view.phase || 'разбор идёт'}…</span>
-          : run ? <span>Разбор {when(run.finishedAt ?? run.at)}: прочитано <b>{run.fetched}</b>, новых <b>{run.added}</b>, подсказок модели <b>{run.classified}</b></span> : <span>Разбора ещё не было</span>}
-        {run?.errors.length && !view.running ? <span className="bm-stat" data-tone="danger" title={run.errors.join('\n')}><b>{run.errors.length}</b> ошибок</span> : null}
-        <span className="bm-spacer" />
-        <SettingsLink />
-        {view.sources.filter((s) => s.enabled).map((s) => <a key={s.id} className="bm-muted" href={s.url} target="_blank" rel="noreferrer">{s.title || 'источник'} ↗</a>)}
-        <Button variant="outline" size="sm" disabled={view.running} onClick={() => { void sync() }}>{view.running ? 'Разбираю…' : 'Разобрать сейчас'}</Button>
-      </div>
+      {actions}
       {error ? <div className="bm-banner" role="alert">{error}<button type="button" className="bm-banner-x" onClick={() => setError('')} aria-label="Скрыть">×</button></div> : null}
+      {problem ? <div className="bm-banner" role="alert" data-run-problem style={{ whiteSpace: 'pre-line' }}>{problem}<button type="button" className="bm-banner-x" onClick={() => setProblem('')} aria-label="Скрыть">×</button></div> : null}
       <div className="bm-board bm-funnel" data-dragging={dragging ? '' : undefined}>
         {FUNNEL_LANES.map((lane) => (
           <section key={lane.id} className={`bm-lane${over === lane.id ? ' bm-drop' : ''}`} data-lane={lane.id} data-tone={lane.tone} aria-label={lane.title} {...dropProps(lane.id)}>

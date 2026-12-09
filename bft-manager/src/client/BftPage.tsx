@@ -104,6 +104,8 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
   const [banner, setBanner] = useState('')
   const [pending, setPending] = useState<Pending | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  // Место в шапке для кнопок раздела («Классификация» ставит туда загрузку и разбор).
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null)
 
   // Заявки портала (taskId → заявка): чат, стадия документа, артефакты (ADR-0020).
   const [portal, setPortal] = useState<Map<number, PortalItem>>(() => new Map())
@@ -187,6 +189,7 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
           <button type="button" className="bm-hbtn bm-hbtn--icon" aria-label="Меню" aria-expanded={menuOpen} title="Управление БФТ: воронки" onClick={() => setMenuOpen(true)}><IconMenu size={18} /></button>
           <h1 className="bm-title">{funnelLabel(tab)}</h1>
           <span className="bm-spacer" />
+          <span className="bm-header-actions" ref={setHeaderSlot} />
           <AgentButton onClick={() => go(null)} title="ИИ-агент портала — в чате" />
         </header>
       ) : null}
@@ -202,7 +205,7 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
       ) : null}
       {banner ? <div className="bm-banner" role="alert">{banner}<button type="button" className="bm-banner-x" onClick={() => setBanner('')} aria-label="Скрыть">×</button></div> : null}
       <div className="bm-body" id={`bm-panel-${tab}`}>
-        {classify ? <Classify call={call} data={data ?? null} query="" onOpenTask={openRequest} onOpenBft={(id) => openCard('bft', id)} onChanged={() => { void refresh() }} /> : null}
+        {classify ? <Classify call={call} data={data ?? null} query="" slot={headerSlot} onOpenTask={openRequest} onOpenBft={(id) => openCard('bft', id)} onChanged={() => { void refresh() }} /> : null}
         {quarter ? <QuarterPlan /> : null}
         {load.phase === 'loading' && !classify && !quarter ? <BoardSkeleton /> : null}
         {load.phase === 'error' && !classify && !quarter ? <div className="bm-empty"><b>Не удалось загрузить доски</b><span>{load.message}</span><Button variant="outline" size="sm" onClick={() => { void refresh() }}>Повторить</Button></div> : null}
