@@ -6,8 +6,9 @@
  *  - «Классификация» (#bft/classify, ADR-0033) — первая воронка: Inbox → «В мою команду» / «Не моя зона»
  *    (Classify.tsx); «В мою команду» заводит проработку БФТ на старте воронки «Проработка БФТ».
  *  - «Проработка БФТ» — канбан (Kanban.tsx): колонки = статусы, пустые и финальные свёрнуты;
- *    перенос карточки перетаскиванием или меню «⋯». Прежняя воронка «Сбор идей» убрана: её заявки
- *    живут в «Inbox» (пока не разобраны) и в «Проработке БФТ».
+ *    перенос карточки перетаскиванием или меню «⋯». Два вида одной воронки (переключатель над доской):
+ *    «Заявки» — прежняя воронка «Сбор идей» под новым именем, со всеми заявками и их статусами
+ *    (открывается по умолчанию), и «Требования БФТ» — задачи «Проработка БФТ» с меткой «бфт».
  *  - Клик по карточке — детальная страница задачи (Detail.tsx) со своим адресом.
  *  - Адреса: #bft, #bft/board — разделы; #bft/requests/12, #bft/board/40 — карточка (parseRoute).
  *
@@ -162,7 +163,15 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
   const data = load.phase === 'ready' ? load.data : undefined
   // Фильтров на доске нет (решение владельца): видны все карточки воронки.
   const match = useMemo(() => cardFilter('', 'all', 'all', Date.now(), portal), [portal])
-  const kind: BoardKind = 'bft'
+  // Вид доски «Проработка БФТ»: заявки (бывший «Сбор идей») или требования БФТ; выбор запоминается в браузере.
+  const [boardKind, setBoardKindState] = useState<BoardKind>(() => {
+    try { return localStorage.getItem('bft-manager.board-kind') === 'bft' ? 'bft' : 'requests' } catch { return 'requests' }
+  })
+  const setBoardKind = (next: BoardKind) => {
+    setBoardKindState(next)
+    try { localStorage.setItem('bft-manager.board-kind', next) } catch { /* не запомнится — не беда */ }
+  }
+  const kind: BoardKind = boardKind
   const found = data && route.taskId !== undefined ? findCard(data, tab, route.taskId) : undefined
   const quarter = tab === 'quarter'
   // Карточку открыли с доски этой страницы — «Назад» шагает по истории браузера (доска с прокруткой как была);
@@ -171,11 +180,11 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
   const openCard = (k: BoardKind, id: number) => { fromBoard.current = true; go({ tab: k === 'bft' ? 'board' : 'requests', taskId: id }) }
   const back = () => {
     if (fromBoard.current) { fromBoard.current = false; history.back() }
-    else go({ tab })
+    else go({ tab: tab === 'requests' ? 'board' : tab })
   }
 
   const classify = tab === 'classify'
-  const counts: Partial<Record<Tab, number>> = data ? { board: countOf(data.bft) } : {}
+  const counts: Partial<Record<Tab, number>> = data ? { board: countOf(data[boardKind]) } : {}
   // Заявка, у которой уже есть проработка БФТ, открывается её карточкой: заявка — вкладка внутри.
   const openRequest = (id: number) => {
     const bft = data?.requests.columns.flatMap((c) => c.cards).find((c) => c.id === id)?.links[0]
@@ -230,6 +239,18 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
         ) : null}
         {data && route.taskId === undefined && !classify && !quarter ? (
           <div className="bm-boardwrap">
+            <div className="bm-board-kind">
+              <SegmentedControl
+                id="bm-board-kind"
+                label="Вид доски"
+                value={kind}
+                onChange={(v) => setBoardKind(v === 'bft' ? 'bft' : 'requests')}
+                options={[
+                  { value: 'requests', label: `Заявки · ${countOf(data.requests)}` },
+                  { value: 'bft', label: `Требования БФТ · ${countOf(data.bft)}` },
+                ]}
+              />
+            </div>
             <Kanban
               key={kind}
               kind={kind}

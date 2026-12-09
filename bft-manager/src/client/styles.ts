@@ -88,6 +88,7 @@ a.bm-hbtn { text-decoration: none; }
 
 /* Сводка над доской — она же быстрые фильтры */
 .bm-boardwrap { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.bm-board-kind { flex: none; padding: 0 0 12px; max-width: 100%; }
 .bm-qf { gap: 6px; }
 .bm-qf b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .bm-qf[data-tone] b { color: var(--bm-tone); }
