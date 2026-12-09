@@ -11,9 +11,9 @@
  * Разбор ответов — в model.ts (portalItemsOf, sessionInfoOf, requestDocsOf).
  * Портал не ответил — undefined: страница работает на данных трекера.
  */
-import { portalItemsOf, REQUEST_DOCS_PATH, requestDocsOf, sessionInfoOf, type PortalItem, type RequestDocs, type SessionInfoLite, type TimelineEntry } from '../model.js'
+import { portalItemsOf, portalRelative, REQUEST_DOCS_PATH, requestDocsOf, sessionInfoOf, type PortalItem, type RequestDocs, type SessionInfoLite, type TimelineEntry } from '../model.js'
 
-const portalUrl = (path: string) => new URL(path, document.baseURI)
+const portalUrl = (path: string) => new URL(portalRelative(path), document.baseURI)
 
 async function getJson<T>(path: string): Promise<T | undefined> {
   try {

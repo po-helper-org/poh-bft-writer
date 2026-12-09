@@ -1,7 +1,7 @@
 // «Классификация» (ADR-0033): адрес раздела и колонки воронки инициатив.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { FUNNEL_LANES, funnelLane, funnelLanes, parseRoute, percent, routeHash, runProblem } from '../lib/model.js'
+import { FUNNEL_LANES, funnelLane, funnelLanes, parseRoute, percent, portalRelative, routeHash, runProblem, SETTINGS_HREF } from '../lib/model.js'
 
 const item = (key, status, verdict, confidence, extra = {}) => ({
   key, title: `Инициатива ${key}`, text: '', fields: {}, row: 2, sourceId: 's1', status,
@@ -62,4 +62,14 @@ test('итог прогона без сводки: тихо, если всё в 
   assert.equal(runProblem({ configured: true, lastRun: run({ fetched: 0, errors: ['Реестр: таблица закрыта'] }) }), 'Реестр: таблица закрыта', 'ошибка источника важнее общего «ничего»')
   const many = runProblem({ configured: true, lastRun: run({ errors: ['a', 'b', 'c', 'd', 'e'] }) })
   assert.equal(many, 'a\nb\nc\nи ещё 2')
+})
+
+test('ссылки портала не уходят в корень домена: под префиксом /bft/ ведущий «/» срезается', () => {
+  const base = 'https://host.example/bft/'
+  const at = (path) => new URL(portalRelative(path), base).toString()
+  assert.equal(at(SETTINGS_HREF), 'https://host.example/bft/?settings=initiatives', 'настройки — внутри портала, а не /hub/')
+  assert.equal(at('/'), 'https://host.example/bft/', '«Новая заявка»')
+  assert.equal(at('api/customer-form.mcpAccess'), 'https://host.example/bft/api/customer-form.mcpAccess')
+  assert.equal(at('./?session=s1'), 'https://host.example/bft/?session=s1')
+  assert.equal(new URL(SETTINGS_HREF, base).toString(), 'https://host.example/?settings=initiatives', 'так было: мимо портала')
 })
