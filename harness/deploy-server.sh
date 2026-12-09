@@ -64,6 +64,12 @@ for v in DEPLOY_HOST DEPLOY_DIR PORTAL_PUBLIC_URL PORTAL_TRUSTED_HOSTS; do
   [ -n "${!v:-}" ] || { echo "✗ В $SERVER_ENV не задан $v" >&2; exit 1; }
 done
 HOST=$DEPLOY_HOST
+# DEPLOY_HOST=local — «сервер» это эта же машина (автодеплой, deploy/apply.sh): те же шаги и тот же
+# замок, но без ssh и без rsync по сети. Остальной скрипт не знает разницы: ssh/rsync ниже — функции.
+if [ "$HOST" = local ]; then
+  ssh() { shift; bash -c "$*"; }
+  rsync() { local a=() x; for x in "$@"; do case "$x" in local:~/*) x="$HOME/${x#local:~/}" ;; esac; a+=("$x"); done; command rsync "${a[@]}"; }
+fi
 # Пути на сервере (DEPLOY_DIR, SOURCES_MCP_CONFIG) — относительно домашнего, без ~ и
 # без «/» в начале: «. server.env» раскрыл бы ~ в локальный $HOME.
 for v in DEPLOY_DIR SOURCES_MCP_CONFIG BFT_MEMORY_DIR BFT_MEMORY_GLOSSARY BFT_MEMORY_ITMAP BFT_MEMORY_BFT BFT_MEMORY_CURATED; do
