@@ -135,7 +135,46 @@ kill "$HOLD" 2>/dev/null || true; wait "$HOLD" 2>/dev/null || true
 HOME="$FAKE_HOME" bash "$FAKE_HOME/srv/harness/deploy/corp-dns-watch.sh" && grep -q "customer-web" "$FAKE_HOME/docker.log" && ok "сторож DNS без замка — проверяет (jiraBrowse из настроек через customer-web)" || bad "сторож DNS без замка"
 deploy && ok "замок свободен — выкладка" || { bad "после освобождения замка"; cat "$W/out"; }
 
-[ "$FAKE_HOME/srv/harness/.env" ] && [ "$(stat -f %Lp "$FAKE_HOME/srv/harness/.env" 2>/dev/null || stat -c %a "$FAKE_HOME/srv/harness/.env")" = 600 ] && ok "harness/.env на сервере — 600" || bad ".env не 600"
+[ "$FAKE_HOME/srv/harness/.env" ] && [ "$(stat -c %a "$FAKE_HOME/srv/harness/.env" 2>/dev/null || stat -f %Lp "$FAKE_HOME/srv/harness/.env")" = 600 ] && ok "harness/.env на сервере — 600" || bad ".env не 600"
 
 [ "$FAKE_HOME/srv/.deploy.lock" ] && [ -f "$FAKE_HOME/srv/.deploy.lock" ] && ok "rsync --delete не удаляет замок" || bad "замок удалён"
+
+# ── DEPLOY_HOST=local и шаг автодеплоя deploy/apply.sh: «сервер» — эта же машина, ssh не нужен ──
+L="$W/lrepo"
+mkdir -p "$L/harness/deploy" "$L/harness/docs" "$L/deploy" "$L/customer-form"
+cp "$HERE/../deploy-server.sh" "$L/harness/"
+cp "$HERE/corp-dns-watch.sh" "$L/harness/deploy/"
+cp "$HERE/../../deploy/apply.sh" "$L/deploy/"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$L/harness/start.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$L/harness/deploy/install-corp-dns-watch.sh"
+chmod +x "$L/harness/start.sh" "$L/deploy/apply.sh"
+printf 'harness/deploy/server.env\n' > "$L/.gitignore"
+echo a > "$L/customer-form/a"; echo a > "$L/harness/docs/a.md"
+git -C "$L" init -q -b main
+git -C "$L" -c user.email=t@example.org -c user.name=t add -A
+git -C "$L" -c user.email=t@example.org -c user.name=t commit -qm A
+lcommit() { echo "$2" > "$L/$1"; git -C "$L" add -A; git -C "$L" -c user.email=t@example.org -c user.name=t commit -qm "$2"; }
+apply() { (cd "$L" && HOME="$FAKE_HOME" bash deploy/apply.sh) > "$W/out" 2>&1; }
+lserved() { cat "$FAKE_HOME/lsrv/harness/.deployed-rev" 2>/dev/null || true; }
+lhead() { git -C "$L" rev-parse HEAD; }
+
+apply && grep -q "не включён" "$W/out" && [ -z "$(lserved)" ] && ok "apply.sh без server.env — пропуск с кодом 0, ничего не выложено" || { bad "apply без server.env"; cat "$W/out"; }
+
+printf 'DEPLOY_HOST=fake\nDEPLOY_DIR=lsrv\nPORTAL_PUBLIC_URL=https://portal.example.org/bft\nPORTAL_TRUSTED_HOSTS=portal.example.org\n' > "$L/harness/deploy/server.env"
+apply && grep -q "не local" "$W/out" && [ -z "$(lserved)" ] && ok "apply.sh при DEPLOY_HOST не local — пропуск (чужая копия server.env не пойдёт по ssh)" || { bad "apply при DEPLOY_HOST=fake"; cat "$W/out"; }
+
+sed -i 's/^DEPLOY_HOST=.*/DEPLOY_HOST=local/' "$L/harness/deploy/server.env"
+# в local-режиме ssh-заглушка из PATH не должна вызываться: подменяем её падающей
+printf '#!/usr/bin/env bash\necho "ssh вызван: $*" >&2; exit 99\n' > "$W/bin/ssh"
+apply && [ "$(lserved)" = "$(lhead)" ] && ok "DEPLOY_HOST=local: первая выкладка без ssh, .deployed-rev = HEAD" || { bad "local: первая выкладка"; cat "$W/out"; }
+[ -f "$FAKE_HOME/lsrv/customer-form/a" ] && ok "  код на «сервере» (локальный rsync)" || bad "код не доехал"
+
+lcommit harness/docs/a.md "только документация"
+before=$(lserved)
+apply && grep -q "выкладка не нужна" "$W/out" && [ "$(lserved)" = "$before" ] && ok "правка harness/docs не пересобирает портал" || { bad "docs-only"; cat "$W/out"; }
+
+lcommit customer-form/a "код портала"
+FAKE_HTTP=502 apply && bad "502 должен упасть" || { [ "$(lserved)" = "$before" ] && ok "502 после сборки — шаг падает (автодеплой откатит и пришлёт алерт), .deployed-rev прежний" || bad "502: .deployed-rev изменился"; }
+apply && [ "$(lserved)" = "$(lhead)" ] && ok "изменился customer-form — выкладка поверх выложенного" || { bad "выкладка кода"; cat "$W/out"; }
+
 [ "$FAILS" = 0 ] && echo "Все проверки выкладки прошли" || { echo "Провалено: $FAILS" >&2; exit 1; }
