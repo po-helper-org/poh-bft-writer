@@ -976,6 +976,26 @@ export interface FunnelView {
   items: InitiativeView[]
 }
 
+/** Что запускают кнопки шапки: `load` — «Загрузить» (только источники), `all` — «Разобрать сейчас» (источники и подсказки модели). */
+export type FunnelSyncMode = 'load' | 'all'
+
+/**
+ * Что показать после прогона, который запустил PO: сводки в шапке нет, поэтому — только то, что требует
+ * действия. Ошибки источника и модели (не больше трёх строк), «источник не настроен» и «ничего не прочитано».
+ * Всё в порядке — пустая строка.
+ */
+export function runProblem(view: Pick<FunnelView, 'configured' | 'lastRun'>): string {
+  const run = view.lastRun
+  if (!view.configured) return 'Источник инициатив не настроен: добавьте ссылку на Google Таблицу в «Настройки → Источники инициатив».'
+  if (!run) return ''
+  if (run.errors.length) {
+    const shown = run.errors.slice(0, 3).join('\n')
+    return run.errors.length > 3 ? `${shown}\nи ещё ${run.errors.length - 3}` : shown
+  }
+  if (!run.fetched) return 'Из источника ничего не прочитано: проверьте ссылку, лист и доступ «всем, у кого есть ссылка» в «Настройки → Источники инициатив».'
+  return ''
+}
+
 export type FunnelLaneId = 'inbox' | 'team' | 'not_mine'
 export const FUNNEL_LANES: { id: FunnelLaneId; title: string; tone: string; hint: string }[] = [
   { id: 'inbox', title: 'Inbox', tone: 'neutral', hint: 'новые инициативы и заявки — решите, чья это зона' },

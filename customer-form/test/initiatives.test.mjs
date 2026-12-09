@@ -196,6 +196,38 @@ test('noteText: куда перенесли, кто и заметка', () => {
   assert.equal(noteText('В мою команду', ' берём ', 'Анна'), 'Классификация: «В мою команду» (Анна) — берём')
 })
 
+test('«Загрузить»: все инициативы источника встают в «Inbox», модель не зовётся; повтор не плодит дубли и не трогает решения PO', async () => {
+  let asked = 0
+  const { funnel } = funnelWith({ replies: () => { asked++; return '{"verdict":"mine","confidence":0.9,"reason":"да"}' } })
+  const first = await funnel.run('PO', 'load')
+  assert.deepEqual([first.fetched, first.added, first.classified, first.errors.length], [3, 3, 0, 0])
+  assert.equal(asked, 0, 'подсказки модели — отдельная кнопка')
+  const items = funnel.deps.funnel.read().items
+  assert.deepEqual(items.map((i) => i.status), ['new', 'new', 'new'], 'все ждут решения в «Inbox»')
+  await funnel.reject(items[0].key, 'PO', 'не наша')
+  const again = await funnel.run('PO', 'load')
+  assert.deepEqual([again.fetched, again.added, again.changed], [3, 0, 0])
+  const after = funnel.deps.funnel.read().items
+  assert.equal(after.length, 3)
+  assert.equal(after.find((i) => i.key === items[0].key).status, 'rejected', 'решение PO сохранилось')
+  assert.equal(asked, 0)
+  const full = await funnel.run('PO')
+  assert.equal(full.classified, 2, 'без режима — как раньше: загрузка и подсказки для ждущих решения')
+  assert.equal(asked, 2)
+})
+
+test('«Загрузить» вернул пропавшую из источника инициативу в «Inbox»', async () => {
+  const { funnel } = funnelWith({ replies: () => '{"verdict":"mine","confidence":0.9,"reason":"да"}' })
+  await funnel.run('PO', 'load')
+  const data = funnel.deps.funnel.read()
+  data.items[1] = { ...data.items[1], gone: true }
+  funnel.deps.funnel.write(data)
+  await funnel.run('PO', 'load')
+  const back = funnel.deps.funnel.read().items[1]
+  assert.equal(back.gone, undefined)
+  assert.equal(back.status, 'new')
+})
+
 test('модель упала — ошибка у инициативы, повтор на следующем прогоне', async () => {
   const { funnel } = funnelWith({ replies: (_, n) => (n === 0 ? new Error('402 баланс') : '{"verdict":"not_mine","confidence":0.9,"reason":"нет"}') })
   const first = await funnel.run()
@@ -220,6 +252,14 @@ test('маршруты — только администратору; разбо
   const view = await (await call('/api/customer-form.initiatives')).json()
   assert.equal(view.items.length, 3)
   assert.equal(view.configured, true)
+  assert.equal(view.lastRun.classified, 3, 'без тела — загрузка и подсказки')
+  const load = await call('/api/customer-form.initiativesSync', { method: 'POST', body: JSON.stringify({ mode: 'load' }) })
+  assert.equal(load.status, 202)
+  while (funnel.running) await new Promise((r) => setTimeout(r, 5))
+  const reloaded = await (await call('/api/customer-form.initiatives')).json()
+  assert.equal(reloaded.lastRun.classified, 0, 'mode=load — модель не зовётся')
+  assert.equal(reloaded.lastRun.fetched, 3)
+  assert.equal(reloaded.items.length, 3)
   const bad = await call('/api/customer-form.initiativeDecide', { method: 'POST', body: JSON.stringify({ key: 'нет', action: 'queue' }) })
   assert.equal(bad.status, 400)
 })
