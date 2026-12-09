@@ -569,6 +569,11 @@ export const ACCESS_PATH = 'api/customer-form.mcpAccess'
 
 /** «Настройки → Источники инициатив»: портал по ?settings= сам открывает раздел настроек (customer-form, openPortalSettingsFromLink). */
 export const SETTINGS_HREF = '/?settings=initiatives'
+/**
+ * Путь портала → относительный к <base> страницы. Портал живёт и в корне домена, и под префиксом
+ * (https://host/bft/ за nginx): ведущий «/» ушёл бы в корень домена мимо портала (там — другой сервис, 502).
+ */
+export const portalRelative = (path: string): string => path.replace(/^\/+/, '')
 
 export function openTarget(card: Pick<Card, 'id' | 'url' | 'links'>, sessions: ReadonlyMap<number, string>): OpenTarget {
   // Заявки из источников инициатив (ADR-0033, сессия src-…) чата не имеют — ведём в трекер.
