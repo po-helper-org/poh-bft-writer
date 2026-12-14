@@ -14,7 +14,7 @@
  * Данные: overview трекера и портал customer-form (client/portalApi.ts); вся логика —
  * в model.ts (docStates, historyOf, cardView, …).
  */
-import { useEffect, useState, type ReactElement, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { Button, Menu, SegmentedTabs, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   ACCESS_PATH, attachmentsOf, BFT_STATUSES, bftDocLabel, cardView, docStates, historyOf, linkedBftNote, openTarget, plainText, portalPath, REQUEST_REFRESH_MS, REQUEST_STATUSES, ROLES, shortWhen, STATUS_NEEDS_ASSIGNEE, waitingLabel,
@@ -23,7 +23,7 @@ import {
 import { AgentButton, BlueprintPage, BpxEmpty, IconButton, IconSend, Spark } from './chrome.js'
 import { IconBack, IconChat, IconDoc, IconExternal, IconLink, IconMore } from './icons.js'
 import { Avatar, CardMenu, PersonPicker, StatusTag } from './parts.js'
-import { goPortal, loadDeepStatus, loadRequestDocs, loadRequestInfo, loadTimeline, portalHref, startDeep } from './portalApi.js'
+import { goPortal, loadDeepStatus, loadRequestDocs, loadRequestInfo, loadTimeline, portalHref, startDeep, type BuildStatus } from './portalApi.js'
 
 const day = (iso: string) => {
   const t = Date.parse(iso)
@@ -36,9 +36,8 @@ const day = (iso: string) => {
  * Портал не ответил на опросе — оставляем прежнее, а не пустоту. Нет сессии — только трекер.
  */
 type PortalDetail = { info?: SessionInfoLite | undefined; docs?: RequestDocs | undefined; timeline?: TimelineEntry[] | undefined; loading: boolean }
-function usePortalDetail(sessionId: string | undefined): PortalDetail & { reload(): void } {
+function usePortalDetail(sessionId: string | undefined): PortalDetail {
   const [state, setState] = useState<PortalDetail>({ loading: !!sessionId })
-  const [tick, setTick] = useState(0)
   useEffect(() => {
     if (!sessionId) { setState({ loading: false }); return }
     let alive = true
@@ -49,8 +48,8 @@ function usePortalDetail(sessionId: string | undefined): PortalDetail & { reload
     load()
     const timer = setInterval(load, REQUEST_REFRESH_MS)
     return () => { alive = false; clearInterval(timer) }
-  }, [sessionId, tick])
-  return { ...state, reload: () => setTick((n) => n + 1) }
+  }, [sessionId])
+  return state
 }
 
 /** Состояние страницы документа во фрейме (customer-form, режим embed): открытая панель и вопросы. */
@@ -82,6 +81,41 @@ function useEmbedBridge(): { ref: (el: HTMLIFrameElement | null) => void; state:
     frame?.contentWindow?.postMessage({ type: 'bft-embed', panel: state.panel === panel ? null : panel }, location.origin)
   }
   return { ref: setFrame, state, toggle }
+}
+
+/** Статус сборки читаем напрямую: сводка доски обновляется независимо от кнопки. */
+function useGeneration(sessionId: string | undefined) {
+  const [status, setStatus] = useState<BuildStatus>()
+  const [starting, setStarting] = useState(false)
+  const [error, setError] = useState('')
+  const [disconnected, setDisconnected] = useState(false)
+  const version = useRef(0)
+  useEffect(() => {
+    if (!sessionId || starting) return
+    const current = ++version.current
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      const next = await loadDeepStatus(sessionId)
+      if (current !== version.current) return
+      setDisconnected(!next)
+      if (next) setStatus(next)
+      timer = setTimeout(() => { void poll() }, next?.stage === 'building' ? 2000 : REQUEST_REFRESH_MS)
+    }
+    void poll()
+    return () => { ++version.current; clearTimeout(timer) }
+  }, [sessionId, starting])
+  const write = async () => {
+    if (!sessionId || starting) return
+    ++version.current
+    setError('')
+    setDisconnected(false)
+    setStarting(true)
+    const result = await startDeep(sessionId)
+    if (result.ok) setStatus({ stage: 'building', startedAt: result.startedAt })
+    else setError(result.message)
+    setStarting(false)
+  }
+  return { status, starting, error, disconnected, write }
 }
 
 const SECTION_TABS: readonly { value: Section; label: string }[] = [
@@ -117,12 +151,18 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
   const title = card.title.replace(/^Проработка БФТ:\s*/, '')
   const chatHref = target.kind === 'chat' ? portalHref(target.href) : undefined
   const bridge = useEmbedBridge()
-  const showDoc = section === 'bft' && !!deep && deepStage !== 'building'
+  const generation = useGeneration(section === 'bft' ? sessionId : undefined)
+  const stage = generation.status?.stage ?? deepStage
+  const running = generation.starting || stage === 'building' || stage === 'rebuilding'
+  const docUrl = deep?.url ?? (stage === 'ready' && sessionId ? portalPath(docs?.deep.url ?? `api/customer-form.bftFast?session=${encodeURIComponent(sessionId)}`) : undefined)
+  const showDoc = section === 'bft' && stage === 'ready' && !!docUrl && !running
+  const [agentHidden, setAgentHidden] = useState(false)
   const formTotals = bridge.state.questions ?? (docs?.form ? { answered: docs.form.answered, total: docs.form.total } : null)
   const openQuestions = formTotals ? formTotals.total - formTotals.answered : 0
 
   const agent = () => {
-    if (showDoc) bridge.toggle('agent')
+    if (section === 'bft' && running) setAgentHidden(!agentHidden)
+    else if (showDoc) bridge.toggle('agent')
     else if (target.kind === 'chat') goPortal(target.href)
     else onSection('bft')
   }
@@ -155,7 +195,7 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
             <IconButton label="Скачать Blueprint — появится, когда Blueprint соберут" disabled><span aria-hidden>⤓</span></IconButton>
           </>
         ) : null}
-        <AgentButton onClick={agent} active={showDoc && bridge.state.panel === 'agent'} title={showDoc ? 'ИИ-агент правок документа' : chatHref ? 'ИИ-агент — в чате заявки' : 'ИИ-агент'} />
+        <AgentButton onClick={agent} active={section === 'bft' && running ? !agentHidden : showDoc && bridge.state.panel === 'agent'} title={running && section === 'bft' ? 'Ход генерации БФТ' : showDoc ? 'ИИ-агент правок документа' : chatHref ? 'ИИ-агент — в чате заявки' : 'ИИ-агент'} />
       </header>
 
       {section === 'request' ? (
@@ -198,17 +238,16 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
 
       {section === 'bft' ? (
         <div className="bm-dbody bm-dbody--doc" role="tabpanel">
-          {showDoc && deep
+          {showDoc && docUrl
             ? (
               <>
-                <iframe ref={bridge.ref} className="bm-docframe" src={withEmbed(deep.url)} title={`${deep.label} — заявка #${card.id}`} />
-                {deepStage === 'rebuilding' ? <div className="bm-docnote">ИИ-агент пересобирает БФТ — показана прежняя версия</div> : null}
+                <iframe ref={bridge.ref} className="bm-docframe" src={withEmbed(docUrl)} title={`${deep?.label ?? 'Полный БФТ'} — заявка #${card.id}`} />
                 {downloads.length ? <div className="bm-docdl">{downloads.map((d) => <a key={d.format} href={d.url} className="bm-chip" download title={`Скачать .${d.format}`}>.{d.format}</a>)}</div> : null}
               </>
             )
-            : deepStage === 'building' && sessionId
-              ? <BftRunning sessionId={sessionId} />
-              : <BftEmpty card={card} sessionId={sessionId} failed={deepStage === 'failed'} onStarted={detail.reload} />}
+            : running && sessionId
+              ? <BftRunning status={generation.starting ? undefined : generation.status} starting={generation.starting} hidden={agentHidden} disconnected={generation.disconnected} />
+              : <BftEmpty card={card} sessionId={sessionId} failed={stage === 'failed'} error={generation.error || generation.status?.error} onWrite={() => { setAgentHidden(false); void generation.write() }} />}
         </div>
       ) : null}
 
@@ -227,29 +266,7 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
 }
 
 /** Полного БФТ ещё нет: три способа написать его своим агентом и кнопка «Написать БФТ» (модель портала). */
-function BftEmpty({ card, sessionId, failed, onStarted }: { card: Card; sessionId: string | undefined; failed: boolean; onStarted(): void }): ReactElement {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const write = async () => {
-    if (!sessionId) return
-    setBusy(true); setError('')
-    const prev = (await loadDeepStatus(sessionId))?.startedAt ?? null
-    const res = await startDeep(sessionId)
-    if (!res.ok) { setError(res.message); setBusy(false); return }
-    // Портал принял просьбу: ждём, пока сборка реально началась (экран «ИИ-агент пишет БФТ»), —
-    // не оставляем вечное «Запускаю…». Не началась или сразу упала — показываем причину.
-    const deadline = Date.now() + 90_000
-    while (Date.now() < deadline) {
-      const s = await loadDeepStatus(sessionId)
-      // Состояние прошлой сборки (тот же startedAt) — не ответ на этот клик.
-      if (s && s.startedAt === prev && prev !== null) { await new Promise((r) => setTimeout(r, 2_000)); continue }
-      if (s?.stage === 'building' || s?.stage === 'rebuilding' || s?.stage === 'ready') { setBusy(false); onStarted(); return }
-      if (s?.stage === 'failed') { setError(s.error ?? 'сборка не удалась'); setBusy(false); onStarted(); return }
-      await new Promise((r) => setTimeout(r, 2_000))
-    }
-    setError('сборка не началась за 90 секунд — попробуйте ещё раз')
-    setBusy(false)
-  }
+function BftEmpty({ card, sessionId, failed, error, onWrite }: { card: Card; sessionId: string | undefined; failed: boolean; error: string | undefined; onWrite(): void }): ReactElement {
   const prompt = `Напиши полный БФТ по заявке #${card.id}`
   return (
     <div className="bm-bftempty">
@@ -272,34 +289,29 @@ function BftEmpty({ card, sessionId, failed, onStarted }: { card: Card; sessionI
           <a className="bm-linkbtn" href={portalHref(ACCESS_PATH)}>Доступ для ИИ-агентов ↗</a>
         </section>
       </div>
-      {sessionId ? <button type="button" className="bm-bigbtn bm-bigbtn--accent" disabled={busy} onClick={() => { void write() }}><Spark />{busy ? 'Запускаю…' : failed ? 'Написать БФТ заново' : 'Написать БФТ'}</button> : <p className="bm-muted">Задачу завели не через диалог заказчика — написать БФТ моделью портала нельзя.</p>}
+      {sessionId ? <button type="button" className="bm-bigbtn bm-bigbtn--accent" onClick={onWrite}><Spark />{failed ? 'Написать БФТ заново' : 'Написать БФТ'}</button> : <p className="bm-muted">Задачу завели не через диалог заказчика — написать БФТ моделью портала нельзя.</p>}
       {error ? <p className="bm-err" role="alert">Не получилось: {error}</p> : null}
     </div>
   )
 }
 
 /** ИИ-агент портала пишет полный БФТ: основная область заблокирована, справа — ход работы. */
-function BftRunning({ sessionId }: { sessionId: string }): ReactElement {
-  const [startedAt, setStartedAt] = useState<string | null>(null)
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => {
-    let alive = true
-    void loadDeepStatus(sessionId).then((s) => { if (alive && s) setStartedAt(s.startedAt) })
-    const t = setInterval(() => setNow(Date.now()), 30_000)
-    return () => { alive = false; clearInterval(t) }
-  }, [sessionId])
-  const started = startedAt ? Date.parse(startedAt) : NaN
-  const minutes = Number.isFinite(started) ? Math.max(0, Math.round((now - started) / 60_000)) : undefined
+function BftRunning({ status, starting, hidden, disconnected }: { status: BuildStatus | undefined; starting: boolean; hidden: boolean; disconnected: boolean }): ReactElement {
+  const progress = status?.progress
   return (
     <div className="bm-running">
       <div className="bm-running-main" aria-busy="true">
-        <div className="bm-running-veil"><span className="bm-spin" aria-hidden />Документ откроется, когда ИИ-агент закончит</div>
+        <div className="bm-running-veil"><span className="bm-spin" aria-hidden />Генерируется БФТ</div>
       </div>
-      <aside className="bm-running-side" aria-label="ИИ-агент">
-        <div className="bm-running-head"><span className="bm-spark"><Spark /></span>ИИ-агент пишет полный БФТ</div>
-        <p className="bm-muted">{minutes === undefined ? 'Сборка идёт.' : `Начал ${minutes ? `${minutes} мин назад` : 'только что'}.`} Обычно это занимает 10–20 минут: контекст заявки, проверки канона, черновик и самопроверка.</p>
-        <p className="bm-muted">Страницу можно закрыть — документ появится на вкладке «БФТ».</p>
-      </aside>
+      {!hidden && <aside className="bm-running-side" aria-label="Чат ИИ-агента">
+        <div className="bm-running-head"><span className="bm-spark"><Spark /></span>ИИ-агент</div>
+        <div role="log" aria-label="Ход генерации">
+          <p>{starting ? 'Отправка запроса на сборку…' : 'Запрос на сборку принят.'}</p>
+          {progress?.steps.map((step, i) => <p key={i}>{step}</p>)}
+        </div>
+        {progress?.output && <section aria-label="Ответ модели"><b>{progress.model}</b><pre>{progress.output}</pre></section>}
+        {disconnected && <p role="status">Связь с порталом прервана. Обновляем статус…</p>}
+      </aside>}
     </div>
   )
 }
