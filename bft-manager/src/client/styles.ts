@@ -3,6 +3,18 @@
  * доски poh-bft-plugin: светлая и тёмная темы приходят от оболочки.
  */
 export const CSS = `
+.bm-requirements { position:fixed; inset:0 0 0 auto; z-index:39; pointer-events:auto; width:min(420px,100vw); box-sizing:border-box; display:flex; flex-direction:column; gap:10px; padding:14px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); border-left:1px solid var(--dsw-alias-border-l2); font-size:14px; }
+.bm-requirements header,.bm-requirements footer { display:flex; align-items:center; gap:8px; }
+.bm-requirements strong { flex:1; }
+.bm-requirements button,.bm-requirements > a { cursor:pointer; border:1px solid var(--dsw-alias-border-l2); color:inherit; border-radius:8px; background:var(--dsw-alias-bg-layer-1); padding:5px 10px; font:inherit; }
+.bm-requirements nav { flex:1; overflow-y:auto; min-height:0; overscroll-behavior:contain; }
+.bm-requirements details { border:1px solid var(--dsw-alias-border-l2); border-radius:8px; margin-bottom:8px; overflow:hidden; }
+.bm-requirements summary { cursor:pointer; padding:9px; background:var(--dsw-alias-bg-layer-1); }
+.bm-requirements summary small { float:right; }
+.bm-requirements article { display:grid; gap:5px; padding:9px 12px; border-top:1px solid var(--dsw-alias-border-l2); overflow-wrap:anywhere; }
+.bm-requirements a { color:inherit; text-decoration:none; }
+.bm-requirements a:hover { text-decoration:underline; }
+.bm-requirements > a { text-align:center; }
 .bm-trigger { position: fixed; top: 10px; left: 12px; z-index: 35; pointer-events: auto; }
 /* Администратор портала видит сайдбар dsh: его кнопка и логотип — в левом углу, «Меню» — справа. */
 html[data-portal-role="admin"] .bm-trigger { left: auto; right: 52px; }

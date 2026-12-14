@@ -901,6 +901,7 @@ export function linkedBftNote(docs: Pick<RequestDocs, 'bft'> | undefined, hasCha
 /** Заявка портала (customer-form.bftList): стадия документа, артефакты, вопросы формы. */
 export interface PortalArtifact { kind: string; label: string; url: string; note?: string; downloads?: { format: string; url: string }[] }
 export interface PortalItem {
+  reviewed?: boolean
   taskId: number
   sessionId: string
   stageLabel: string
@@ -934,6 +935,7 @@ export function portalItemsOf(list: unknown): Map<number, PortalItem> {
     out.set(i.taskId, {
       taskId: i.taskId,
       sessionId: i.sessionId,
+      ...(i.reviewed === true ? { reviewed: true } : {}),
       stageLabel: typeof i.stageLabel === 'string' ? i.stageLabel : '',
       ...(typeof i.chatUrl === 'string' ? { chatUrl: i.chatUrl } : {}),
       ...(q && typeof q.total === 'number' ? { questions: { total: q.total, answered: Number(q.answered) || 0 } } : {}),

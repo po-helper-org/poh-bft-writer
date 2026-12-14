@@ -9,7 +9,7 @@ const nav = read('../src/client/nav.tsx')
 const styles = read('../src/client/styles.ts')
 
 test('строки левого меню и их главные панели', () => {
-  assert.match(index, /label: 'Управление БФТ'/)
+  assert.match(index, /label: 'Управление требованиями'/)
   assert.match(index, /label: 'Доступ для ИИ-агентов'/)
   assert.match(index, /name: 'sidebar\.panellist', id: item\.id/)
   assert.match(index, /name: 'main', key: item\.id/)
@@ -17,7 +17,7 @@ test('строки левого меню и их главные панели', (
 })
 
 test('панель запускает действие и возвращает беседу', () => {
-  assert.match(nav, /routeHash\(\{ tab: 'classify' \}\)/)
+  assert.match(nav, /new Event\('bft-manager:requirements'\)/)
   assert.match(nav, /selectPanel\(null\)/g)
   assert.match(nav, /location\.assign\(new URL\(ACCESS_PATH, document\.baseURI\)/)
 })

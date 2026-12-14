@@ -1,3 +1,4 @@
+import { RequirementsSidebar } from './RequirementsSidebar.js'
 /**
  * «Управление БФТ» — страница PO (ADR-0009).
  *
@@ -50,9 +51,17 @@ function useRoute(): [Route | null, (route: Route | null, replace?: boolean) => 
 
 export function BftManager({ call }: { call: Call }): ReactElement {
   const [route, go] = useRoute()
+  const [sidebar, setSidebar] = useState(false)
+  useEffect(() => {
+    const toggle = () => setSidebar(open => !open)
+    window.addEventListener('bft-manager:requirements', toggle)
+    return () => window.removeEventListener('bft-manager:requirements', toggle)
+  }, [])
+  useEffect(() => { if (route) setSidebar(false) }, [route])
   return (
     <>
-      {route === null ? <BftMenu onOpen={() => go({ tab: 'classify' })} /> : null}
+      {route === null ? <BftMenu onOpen={() => setSidebar(true)} /> : null}
+      {sidebar && !route && <RequirementsSidebar call={call} onClose={() => setSidebar(false)} />}
       {route !== null ? <BftPage call={call} route={route} go={go} /> : null}
     </>
   )
@@ -65,7 +74,7 @@ function BftMenu({ onOpen }: { onOpen(): void }): ReactElement {
   const [align, setAlign] = useState<'start' | 'end'>('start')
   const items: MenuEntry[] = [
     { id: 'chat', label: 'Новая заявка', icon: <IconChat size={16} /> },
-    { id: 'bft', label: 'Управление БФТ', icon: <IconBoard size={16} /> },
+    { id: 'bft', label: 'Управление требованиями', icon: <IconBoard size={16} /> },
     { id: 'access', label: 'Доступ для ИИ-агентов', icon: <IconLink size={16} /> },
   ]
   return (
