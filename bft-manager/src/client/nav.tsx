@@ -5,11 +5,11 @@
  * в «Новая заявка» словарём портала (customer-form).
  *
  * Строка sidebar.panellist выбирает главную панель с тем же id. Здесь панель —
- * запуск действия: доска открывается своим оверлеем (#bft/classify), и главная
+ * запуск действия: список требований открывается справа, и главная
  * колонка сразу возвращается к беседе; «Доступ» — страница портала.
  */
 import { useEffect, type ReactElement } from 'react'
-import { ACCESS_PATH, routeHash } from '../model.js'
+import { ACCESS_PATH } from '../model.js'
 import { IconBoard, IconLink } from './icons.js'
 
 export const NAV_BOARD = 'bft-board'
@@ -30,8 +30,7 @@ export function AccessIcon({ size }: { size: number }): ReactElement {
 
 export function BoardLauncher(): null {
   useEffect(() => {
-    const hash = routeHash({ tab: 'classify' })
-    if (hash && location.hash !== hash) location.hash = hash
+    window.dispatchEvent(new Event('bft-manager:requirements'))
     navHost.layout?.selectPanel(null)
   }, [])
   return null

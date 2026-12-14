@@ -24,7 +24,7 @@ const when = (iso?: string) => (iso ? new Date(iso).toLocaleString('ru-RU', { da
 const VERDICT: Record<string, string> = { mine: 'похоже на мою зону', not_mine: 'похоже, не моя', unsure: 'не уверен' }
 const DRAG_TYPE = 'text/bft-initiative'
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(api(path), { cache: 'no-store', ...init })
   const text = await res.text()
   let body: unknown

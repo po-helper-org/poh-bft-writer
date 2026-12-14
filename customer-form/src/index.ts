@@ -1470,7 +1470,10 @@ export function apply(ctx: HarnessContext): void {
           ...(form ? { form: { id: form.id, publishedAt: form.publishedAt, revokedAt: form.revokedAt, total: questions.length, answered: questions.filter((q) => form.answers[q.qid]?.status === 'answer').length } } : {}),
         }
         const docs = await requestDocsFor(item.taskId, item.sessionId).catch(() => undefined)
-        return { ...bftCard(item, state, { portal: portalUrl, form: formUrl, ticket: item.url && !isLoopbackUrl(item.url) ? item.url : undefined, lifecycle: lifecycle.enabled ? portalUrl(`/api/customer-form.lifecyclePage?session=${encodeURIComponent(item.sessionId)}`) : undefined }), ...(docs ? { docs } : {}) }
+        const revisions = deep?.stage === 'ready' ? await readRevisions(files) : []
+        const lastEdit = revisions.filter(r => r.stage === 'ready' && (r.kind === 'review' || r.edits || r.kind === 'undo')).at(-1)
+        const reviewed = !!deep && lastEdit?.kind === 'review' && !!lastEdit.finishedAt && lastEdit.finishedAt >= deep.startedAt
+        return { reviewed, ...bftCard(item, state, { portal: portalUrl, form: formUrl, ticket: item.url && !isLoopbackUrl(item.url) ? item.url : undefined, lifecycle: lifecycle.enabled ? portalUrl(`/api/customer-form.lifecyclePage?session=${encodeURIComponent(item.sessionId)}`) : undefined }), ...(docs ? { docs } : {}) }
       }))
     }
 

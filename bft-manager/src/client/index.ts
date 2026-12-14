@@ -50,7 +50,7 @@ export function apply(ctx: ClientContext): void {
   // Левое меню администратора: строка выбирает главную панель с тем же id, панель запускает действие.
   navHost.layout = ctx.get('layout') as unknown as LayoutLike
   const NAV = [
-    { id: NAV_BOARD, order: 10, label: 'Управление БФТ', icon: BoardIcon, launcher: BoardLauncher },
+    { id: NAV_BOARD, order: 10, label: 'Управление требованиями', icon: BoardIcon, launcher: BoardLauncher },
     { id: NAV_ACCESS, order: 20, label: 'Доступ для ИИ-агентов', icon: AccessIcon, launcher: AccessLauncher },
   ]
   for (const item of NAV) {
