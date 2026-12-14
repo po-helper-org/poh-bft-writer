@@ -31,9 +31,9 @@ export type StatusTone = 'neutral' | 'info' | 'success' | 'danger' | 'warning'
 
 export function statusTone(status: string): StatusTone {
   if (status.startsWith('Отмен')) return 'danger'
-  if (status.startsWith('В работу') || status === 'Утвержден заказчиком') return 'success'
-  if (status === 'Создан' || status === 'Backlog') return 'neutral'
-  if (status === STATUS_NEEDS_ASSIGNEE || status === 'Ожидает согласования') return 'warning'
+  if (status === 'PUBLISHED' || status.startsWith('В работу') || status === 'Утвержден заказчиком') return 'success'
+  if (status === 'Создан' || status === 'Backlog' || status === 'BACKLOG') return 'neutral'
+  if (status === 'REVIEW_DONE' || status === STATUS_NEEDS_ASSIGNEE || status === 'Ожидает согласования') return 'warning'
   return 'info'
 }
 

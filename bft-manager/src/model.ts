@@ -31,7 +31,7 @@ export const BFT_STATUSES = [
 export const STATUS_NEEDS_ASSIGNEE = 'Ожидает PO'
 
 /** Финальные статусы: SLA на них не считается. */
-export const FINAL_STATUSES: readonly string[] = ['Отменено', 'Отменен', 'Утвержден заказчиком', 'В работу: влёт этого квартала', 'В работу: в следующий квартал']
+export const FINAL_STATUSES: readonly string[] = ['PUBLISHED', 'Отменено', 'Отменен', 'Утвержден заказчиком', 'В работу: влёт этого квартала', 'В работу: в следующий квартал']
 
 export type BoardKind = 'requests' | 'bft'
 
@@ -49,6 +49,7 @@ export interface LinkRef {
 }
 
 export interface Card {
+  funnelMark?: import('./funnel.js').FunnelMark
   id: number
   title: string
   status: string
@@ -816,6 +817,7 @@ export function plainText(html: string | undefined): string {
 export interface DocRow { tone: DocTone; label: string; at?: string; url?: string }
 export type BftDocState = 'shipped' | 'published' | 'ready' | 'building' | 'failed' | 'fast' | 'none'
 export interface RequestDocs {
+  reviewedAt?: string
   taskId: number
   sessionId: string
   bft: { state: BftDocState; tone: DocTone; label: string; hasDocument: boolean }
@@ -857,6 +859,7 @@ export function requestDocsOf(value: unknown): RequestDocs | undefined {
   return {
     taskId: v.taskId,
     sessionId: v.sessionId,
+    ...(typeof v.reviewedAt === 'string' ? { reviewedAt: v.reviewedAt } : {}),
     bft: { state: b.state, tone: TONES.includes(b.tone) ? b.tone : 'idle', label: b.label, hasDocument: b.hasDocument === true },
     scenario: { ...scenario, ...(typeof v.scenario.title === 'string' ? { title: v.scenario.title } : {}) },
     fast,

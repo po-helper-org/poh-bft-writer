@@ -122,6 +122,11 @@ export function apply(ctx: HarnessContext): void {
     const register = (scoped.get('connection') as ConnectionLike).fetch?.register
     if (typeof register !== 'function') return
     scoped.effect(() => register(rpcRoute('/api/bft-manager.overview', () => boards.overview())), 'bft-manager: /api/bft-manager.overview')
+    scoped.effect(() => register(rpcRoute('/api/bft-manager.stage', async ({ taskId, stage }) => {
+      if (typeof taskId !== 'number' || !Number.isSafeInteger(taskId) || taskId <= 0) throw new BadRequest('Нужен номер задачи')
+      await boards.setFunnelStage(taskId, stage)
+      return { taskId, stage }
+    })), 'bft-manager: /api/bft-manager.stage')
     scoped.effect(() => register(rpcRoute('/api/bft-manager.move', (payload) => boards.move(moveRequest(payload)))), 'bft-manager: /api/bft-manager.move')
     scoped.effect(() => register(rpcRoute('/api/bft-manager.intake', (payload) => boards.intake(intakeRequest(payload)))), 'bft-manager: /api/bft-manager.intake')
     scoped.effect(() => register(rpcRoute('/api/bft-manager.role', (payload) => boards.setRole(roleRequest(payload)))), 'bft-manager: /api/bft-manager.role')

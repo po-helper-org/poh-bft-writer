@@ -67,7 +67,7 @@ import { formInfo, type FormInfo } from './info-form.js'
 import { withPageTheme } from './page-theme.js'
 import { bftFastPage } from './bft-fast-route.js'
 import { withAgent } from './agent-page.js'
-import { canUndo, dshModel, newRevision, normalizeRemarks, planQueue, poWords, queueRemarks, readRevisions, reviewAfterForm, reviewDue, reviseDeep, revisionsContext, saveRevisions, sinceReview, undoRevision, type Revision, type TextModel } from './bft-revise.js'
+import { canUndo, dshModel, newRevision, normalizeRemarks, planQueue, poWords, queueRemarks, readRevisions, reviewedAt, reviewAfterForm, reviewDue, reviseDeep, revisionsContext, saveRevisions, sinceReview, undoRevision, type Revision, type TextModel } from './bft-revise.js'
 import { docRevOf, pickBlocks } from './doc-sections.js'
 import { reviewAgentFrom, reviewAgentModel } from './review-agent.js'
 import { ProviderHealth } from './provider-health.js'
@@ -778,8 +778,9 @@ export function apply(ctx: HarnessContext): void {
     const deep = fast?.approvedAt ? await readDeepState(deepFiles(files, slug)) : undefined
     const deepFile = deep ? await stat(deepFiles(files, slug).md).then((st) => st.size > 0, () => false) : false
     const questions = form ? latestVersion(form)?.questions ?? [] : []
+    const review = deepFile ? reviewedAt(await readRevisions(files).catch(() => []), deep?.finishedAt) : undefined
     return requestDocs({
-      taskId, sessionId, deepFile, confluence, jira, ship, formUrl,
+      taskId, sessionId, deepFile, confluence, jira, ship, formUrl, ...(review ? { reviewedAt: review } : {}),
       demo: record ? { title: record.demo.title, approved: !!record.approvedAt, approvedAt: record.approvedAt ?? null } : null,
       fast: building ? { building: true } : fast ? { approvedAt: fast.approvedAt ?? null, building: false } : null,
       deep: deep ? { stage: deep.stage, startedAt: deep.startedAt, finishedAt: deep.finishedAt ?? null } : null,

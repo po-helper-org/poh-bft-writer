@@ -17,6 +17,7 @@ import {
   type Board, type BoardKind, type Card, type Column, type IntakeRequest, type IntakeResult, type LinkRef, type MoveRequest, type MoveResult, type Overview, type Person,
   type RoleMark, type RoleRequest,
 } from './model.js'
+import { isManualStage, lastStageMark, stageComment, type FunnelMark } from './funnel.js'
 import type { Tracker } from './tracker.js'
 
 interface VkUser { id: number; username: string; name: string }
@@ -29,6 +30,7 @@ interface VkTask {
   created: string
   updated: string
   done: boolean
+  project_id: number
   assignees: VkUser[] | null
   labels: VkLabel[] | null
   attachments: VkAttachment[] | null
@@ -38,7 +40,7 @@ interface VkAttachment { id: number; created?: string; file: { name: string; siz
 interface VkBucket { id: number; title: string; position: number; count?: number; tasks?: VkTask[] | null }
 interface VkView { id: number; title: string; view_kind: string; default_bucket_id: number; done_bucket_id: number }
 interface VkProject { id: number; title: string; owner?: VkUser; views?: VkView[] }
-interface VkComment { comment: string; created: string }
+interface VkComment { id: number; comment: string; created: string }
 
 const BOARDS: Record<BoardKind, { view: string; label: string; color: string; statuses: readonly string[] }> = {
   requests: { view: 'Запросы', label: 'запрос', color: '69758a', statuses: REQUEST_STATUSES },
@@ -74,7 +76,7 @@ export class BftBoards {
    * в трекере — поэтому запись живёт, пока не изменилась задача (`updated`) и не старше
    * ROLE_MARKS_TTL_MS; setRole() свою задачу сбрасывает.
    */
-  private readonly marks = new Map<number, { log: RoleMark[]; updated: string; at: number }>()
+  private readonly marks = new Map<number, { log: RoleMark[]; funnelMark?: FunnelMark; updated: string; at: number }>()
 
   constructor(private readonly tracker: Tracker) {}
 
@@ -87,6 +89,17 @@ export class BftBoards {
     link(requests, bft, 'subtask')
     link(bft, requests, 'parenttask')
     return { requests: requests.board, bft: bft.board, people, trackerUrl: this.tracker.cfg.publicUrl, loadedAt: new Date().toISOString() }
+  }
+
+  async setFunnelStage(taskId: number, stage: unknown): Promise<void> {
+    if (!isManualStage(stage)) throw new BadRequest('Этап нельзя установить вручную')
+    const ready = await this.setup()
+    const task = await this.tracker.get<VkTask>(`/tasks/${taskId}`)
+    if (task.project_id !== ready.projectId || !task.labels?.some((l) => l.id === ready.labels.requests || l.id === ready.labels.bft)) {
+      throw new BadRequest(`Задача #${taskId} не входит в проработку БФТ`)
+    }
+    await this.tracker.put(`/tasks/${taskId}/comments`, { comment: stageComment(stage) })
+    this.marks.delete(taskId)
   }
 
   async move(req: MoveRequest): Promise<MoveResult> {
@@ -198,12 +211,25 @@ export class BftBoards {
     return { name: file.file.name, body: await this.tracker.download(`/tasks/${taskId}/attachments/${attachmentId}`) }
   }
 
+  private async comments(taskId: number): Promise<VkComment[]> {
+    const comments: VkComment[] = []
+    for (let page = 1; ; page++) {
+      const rows = await this.tracker.get<VkComment[] | null>(`/tasks/${taskId}/comments?per_page=${PAGE}&page=${page}`)
+      if (!rows?.length) break
+      // Старые версии трекера отдают сразу весь список и игнорируют page.
+      if (page > 1 && rows[0]!.id === comments[0]!.id) break
+      comments.push(...rows)
+      if (rows.length < PAGE) break
+    }
+    return comments
+  }
+
   /** Отметки ролей задачи: свежие из кэша или из её комментариев; люди — по логину из `people`. */
   private async roleLog(task: VkTask, people: readonly Person[]): Promise<RoleMark[]> {
     const fresh = this.freshMarks(task)
     if (fresh) return fresh
-    const comments = await this.tracker.get<VkComment[]>(`/tasks/${task.id}/comments`).catch(() => [] as VkComment[])
-    return this.keepMarks(task, rolesOfComments(comments, people).log)
+    const comments = await this.comments(task.id)
+    return this.keepMarks(task, rolesOfComments(comments, people).log, lastStageMark(comments))
   }
 
   /** Отметки из кэша, если задача не менялась и запись не старше ROLE_MARKS_TTL_MS. */
@@ -212,8 +238,8 @@ export class BftBoards {
     return hit && hit.updated === task.updated && Date.now() - hit.at < ROLE_MARKS_TTL_MS ? hit.log : undefined
   }
 
-  private keepMarks(task: VkTask, log: RoleMark[]): RoleMark[] {
-    this.marks.set(task.id, { log, updated: task.updated, at: Date.now() })
+  private keepMarks(task: VkTask, log: RoleMark[], funnelMark?: FunnelMark): RoleMark[] {
+    this.marks.set(task.id, { log, funnelMark, updated: task.updated, at: Date.now() })
     return log
   }
 
@@ -318,9 +344,14 @@ export class BftBoards {
     const known = this.since.get(task.id)
     if (known?.bucketId === bucket.id && this.freshMarks(task)) return known
     let entry: Since
-    const comments = await this.tracker.get<VkComment[]>(`/tasks/${task.id}/comments`).catch(() => [] as VkComment[])
+    const comments = await this.comments(task.id).catch(() => undefined)
+    if (!comments) {
+      if (known?.bucketId === bucket.id) return known
+      const initial = bucket.id === view.default_bucket_id
+      return { bucketId: bucket.id, since: initial ? task.created : task.updated, exact: initial }
+    }
     // Те же комментарии несут отметки ролей (ADR-0032) — читаем их заодно, без второго запроса.
-    this.keepMarks(task, rolesOfComments(comments, people).log)
+    this.keepMarks(task, rolesOfComments(comments, people).log, lastStageMark(comments))
     if (known?.bucketId === bucket.id) return known
     const mark = comments.filter((c) => statusOfComment(c.comment) === bucket.title).sort((a, b) => Date.parse(b.created) - Date.parse(a.created))[0]
     if (mark) entry = { bucketId: bucket.id, since: mark.created, exact: true }
@@ -392,6 +423,7 @@ export class BftBoards {
       id: task.id,
       title: task.title,
       status: bucket.title,
+      funnelMark: this.marks.get(task.id)?.funnelMark,
       bucketId: bucket.id,
       since: since.since,
       sinceExact: since.exact,

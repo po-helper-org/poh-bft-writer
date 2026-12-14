@@ -39,6 +39,7 @@ export type DeepDocStage = 'none' | 'building' | 'rebuilding' | 'ready' | 'faile
 export type BftDocState = 'shipped' | 'published' | 'ready' | 'building' | 'failed' | 'fast' | 'none'
 
 export interface RequestDocs {
+  reviewedAt?: string
   taskId: number
   sessionId: string
   bft: { state: BftDocState; tone: DocTone; label: string; /** Документ есть (полный или быстрая версия) — карточке не писать «без БФТ». */ hasDocument: boolean }
@@ -58,6 +59,7 @@ export interface RequestDocs {
 }
 
 export interface RequestDocsInput {
+  reviewedAt?: string
   taskId: number
   sessionId: string
   demo?: { title: string; approved: boolean; approvedAt?: string | null } | null
@@ -150,5 +152,5 @@ export function requestDocs(input: RequestDocsInput): RequestDocs {
               ? { state: 'fast', tone: f.approvedAt ? 'ok' : 'wait', label: `Быстрая версия БФТ · ${f.building ? 'собирается' : f.approvedAt ? 'согласована' : 'на согласовании'}`, hasDocument: true }
               : { state: 'none', tone: 'idle', label: 'Документа БФТ ещё нет', hasDocument: false }
 
-  return { taskId: input.taskId, sessionId: input.sessionId, bft, scenario, fast, deep, confluence, jira, form }
+  return { ...(input.reviewedAt ? { reviewedAt: input.reviewedAt } : {}), taskId: input.taskId, sessionId: input.sessionId, bft, scenario, fast, deep, confluence, jira, form }
 }

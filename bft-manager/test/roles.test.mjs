@@ -39,7 +39,7 @@ test('текущая роль — последняя отметка по вре�
 /** Поддельный трекер: проект «БФТ», два вида с колонками, задача #5 с лейблом «запрос». */
 function fakeTracker() {
   const comments = { 5: [{ comment: roleComment('po', ivan), created: '2026-12-01T00:00:00Z' }] }
-  const task = { id: 5, title: 'Запрос', created: '2026-12-01T00:00:00Z', updated: '2026-12-01T00:00:00Z', done: false, assignees: [ivan], labels: [{ id: 101, title: 'запрос' }], attachments: [{ id: 9, file: { name: 'M1-zametki.md', size: 10 } }], related_tasks: {} }
+  const task = { id: 5, project_id: 1, title: 'Запрос', created: '2026-12-01T00:00:00Z', updated: '2026-12-01T00:00:00Z', done: false, assignees: [ivan], labels: [{ id: 101, title: 'запрос' }], attachments: [{ id: 9, file: { name: 'M1-zametki.md', size: 10 } }], related_tasks: {} }
   const calls = []
   const buckets = (statuses) => statuses.map((title, i) => ({ id: 1000 + i, title, position: i }))
   return {
@@ -55,7 +55,10 @@ function fakeTracker() {
       if (path === '/projects/1/views/11/buckets') return buckets(['Backlog', 'Взято в аналитику', 'Первичный БФТ', 'Ожидает согласования', 'Утвержден заказчиком', 'Отменен'])
       if (path === '/projects/1/projectusers') return [ivan]
       if (path === '/tasks/5') return structuredClone(task)
-      if (path === '/tasks/5/comments') return structuredClone(comments[5])
+      if (path.startsWith('/tasks/5/comments?')) {
+        const page = Number(new URL(path, 'http://tracker').searchParams.get('page'))
+        return structuredClone(comments[5].map((c, id) => ({ ...c, id })).slice(50 * (page - 1), 50 * page))
+      }
       // Загрузка доски: вид отдаёт колонки с задачами; #5 — в «Создан» доски запросов.
       const view = /^\/projects\/1\/views\/(10|11)\/tasks\?/.exec(path)
       if (view) return view[1] === '10' ? buckets(['Создан']).map((b) => ({ ...b, tasks: [structuredClone(task)], count: 1 })) : buckets(['Backlog']).map((b) => ({ ...b, tasks: [], count: 0 }))
@@ -153,4 +156,16 @@ test('назначение до первой загрузки доски: люд
   const card = await cardOf(boards)
   assert.deepEqual(card.roles, { po: ivan, techlead: anna })
   assert.ok(card.roleLog.every((m) => m.person === null || m.person.id > 0), JSON.stringify(card.roleLog))
+})
+
+test('ручной этап хранится в трекере, переживает перезапуск и не меняет колонку цикла заявки', async () => {
+  const tracker = fakeTracker()
+  const boards = new BftBoards(tracker)
+  for (let i = 0; i < 50; i++) tracker.comments[5].push({ comment: 'Обсуждение заявки', created: '2026-12-01' })
+  await boards.setFunnelStage(5, 'DEEP_DONE')
+  const card = await cardOf(new BftBoards(tracker))
+  assert.equal(card.funnelMark.stage, 'DEEP_DONE')
+  assert.equal(card.status, 'Создан')
+  await assert.rejects(boards.setFunnelStage(5, 'PUBLISHED'), BadRequest)
+  assert.equal(writes(tracker).length, 1)
 })

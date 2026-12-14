@@ -6,10 +6,7 @@ import { RequirementsSidebar } from './RequirementsSidebar.js'
  *    (личные токены MCP, ADR-0023).
  *  - «Классификация» (#bft/classify, ADR-0033) — первая воронка: Inbox → «В мою команду» / «Не моя зона»
  *    (Classify.tsx); «В мою команду» заводит проработку БФТ на старте воронки «Проработка БФТ».
- *  - «Проработка БФТ» — канбан (Kanban.tsx): колонки = статусы, пустые и финальные свёрнуты;
- *    перенос карточки перетаскиванием или меню «⋯». Два вида одной воронки (переключатель над доской):
- *    «Заявки» — прежняя воронка «Сбор идей» под новым именем, со всеми заявками и их статусами
- *    (открывается по умолчанию), и «Требования БФТ» — задачи «Проработка БФТ» с меткой «бфт».
+ *  - «Проработка БФТ» — единый канбан заявок и их документов.
  *  - Клик по карточке — детальная страница задачи (Detail.tsx) со своим адресом.
  *  - Адреса: #bft, #bft/board — разделы; #bft/requests/12, #bft/board/40 — карточка (parseRoute).
  *
@@ -17,17 +14,18 @@ import { RequirementsSidebar } from './RequirementsSidebar.js'
  * и маршруты портала customer-form (заявки, хроника, входящие).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { Button, Menu, Modal, Pill, SegmentedControl, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Menu, Modal, SegmentedControl, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ACCESS_PATH, boardRefreshMs, cardFilter, defaultSection, findCard, FUNNELS, funnelLabel, menuAlign, openTarget, parseRoute, portalItemOf, routeHash, STATUS_NEEDS_ASSIGNEE,
-  type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person, type PortalItem, type QuickFilter, type RoleRequest, type Route, type Tab,
+  ACCESS_PATH, boardRefreshMs, defaultSection, findCard, funnelLabel, menuAlign, openTarget, parseRoute, portalItemOf, routeHash, STATUS_NEEDS_ASSIGNEE,
+  type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person, type PortalItem, type RoleRequest, type Route, type Tab,
 } from '../model.js'
 import { Classify } from './Classify.js'
 import { Detail } from './Detail.js'
-import { IconBoard, IconChat, IconLink, IconMenu, IconUser } from './icons.js'
+import { IconBoard, IconChat, IconLink, IconMenu } from './icons.js'
 import { AgentButton, FunnelDrawer, QuarterPlan } from './chrome.js'
+import { buildFunnel, moveChoices, type FunnelCard } from '../funnel.js'
 import { Kanban } from './Kanban.js'
-import { Avatar, PersonPicker } from './parts.js'
+import { PersonPicker } from './parts.js'
 import { goPortal, loadPortalItems } from './portalApi.js'
 
 export type Call = <T>(endpoint: string, payload?: unknown) => Promise<{ ok: true; value: T } | { ok: false; message: string }>
@@ -120,10 +118,6 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
   // Заявки портала (taskId → заявка): чат, стадия документа, артефакты (ADR-0020).
   const [portal, setPortal] = useState<Map<number, PortalItem>>(() => new Map())
   const sessions = useMemo(() => new Map([...portal].map(([id, item]) => [id, item.sessionId] as const)), [portal])
-  const loadPortal = useCallback(async () => {
-    const items = await loadPortalItems()
-    if (items) setPortal(items) // портал не ответил — клик откроет Vikunja, как раньше
-  }, [])
   const openChat = useCallback((card: Pick<Card, 'id' | 'url' | 'links'>) => {
     const target = openTarget(card, sessions)
     if (target.kind === 'chat') goPortal(target.href)
@@ -131,12 +125,15 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
     else setBanner(`У задачи #${card.id} нет чата в портале: её завели не через диалог заказчика.`)
   }, [sessions])
 
+  const refreshId = useRef(0)
   const refresh = useCallback(async () => {
-    void loadPortal()
-    const res = await call<Overview>('bft-manager.overview')
+    const id = ++refreshId.current
+    const [res, items] = await Promise.all([call<Overview>('bft-manager.overview'), loadPortalItems()])
+    if (id !== refreshId.current) return
+    if (items) setPortal(items)
     if (res.ok) { setLoad({ phase: 'ready', data: res.value }); setBanner('') }
     else setLoad((prev) => prev.phase === 'ready' ? (setBanner(res.message), prev) : { phase: 'error', message: res.message })
-  }, [call, loadPortal])
+  }, [call])
 
   const detailOpen = route.taskId !== undefined
   useEffect(() => {
@@ -170,18 +167,19 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
   }
 
   const data = load.phase === 'ready' ? load.data : undefined
-  // Фильтров на доске нет (решение владельца): видны все карточки воронки.
-  const match = useMemo(() => cardFilter('', 'all', 'all', Date.now(), portal), [portal])
-  // Вид доски «Проработка БФТ»: заявки (бывший «Сбор идей») или требования БФТ; выбор запоминается в браузере.
-  const [boardKind, setBoardKindState] = useState<BoardKind>(() => {
-    try { return localStorage.getItem('bft-manager.board-kind') === 'bft' ? 'bft' : 'requests' } catch { return 'requests' }
-  })
-  const setBoardKind = (next: BoardKind) => {
-    setBoardKindState(next)
-    try { localStorage.setItem('bft-manager.board-kind', next) } catch { /* не запомнится — не беда */ }
+  const funnel = useMemo(() => data && buildFunnel(data, portal), [data, portal])
+  const moveStage = async (card: FunnelCard, stage: string) => {
+    if (stage === card.status) return
+    if (!moveChoices(card).some((s) => s === stage)) {
+      setBanner(stage === 'PUBLISHED' ? 'Для публикации нужны завершённые отгрузки в JIRA и Confluence.' : `Документы уже подтверждают этап ${card.documentStage}.`)
+      return
+    }
+    const res = await call('bft-manager.stage', { taskId: card.id, stage })
+    if (res.ok) await refresh()
+    else setBanner(res.message)
   }
-  const kind: BoardKind = boardKind
   const found = data && route.taskId !== undefined ? findCard(data, tab, route.taskId) : undefined
+  const funnelCard = found && funnel?.byId.get(found.card.id)
   const quarter = tab === 'quarter'
   // Карточку открыли с доски этой страницы — «Назад» шагает по истории браузера (доска с прокруткой как была);
   // пришли по прямой ссылке — ведёт на доску раздела, а не прочь из портала.
@@ -193,7 +191,7 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
   }
 
   const classify = tab === 'classify'
-  const counts: Partial<Record<Tab, number>> = data ? { board: countOf(data[boardKind]) } : {}
+  const counts: Partial<Record<Tab, number>> = funnel ? { board: funnel.total } : {}
   // Заявка, у которой уже есть проработка БФТ, открывается её карточкой: заявка — вкладка внутри.
   const openRequest = (id: number) => {
     const bft = data?.requests.columns.flatMap((c) => c.cards).find((c) => c.id === id)?.links[0]
@@ -226,13 +224,15 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
         {classify ? <Classify call={call} data={data ?? null} query="" slot={headerSlot} onOpenTask={openRequest} onOpenBft={(id) => openCard('bft', id)} onChanged={() => { void refresh() }} /> : null}
         {quarter ? <QuarterPlan /> : null}
         {load.phase === 'loading' && !classify && !quarter ? <BoardSkeleton /> : null}
-        {load.phase === 'error' && !classify && !quarter ? <div className="bm-empty"><b>Не удалось загрузить доски</b><span>{load.message}</span><Button variant="outline" size="sm" onClick={() => { void refresh() }}>Повторить</Button></div> : null}
+        {load.phase === 'error' && !classify && !quarter ? <div className="bm-empty"><b>Не удалось загрузить доску</b><span>{load.message}</span><Button variant="outline" size="sm" onClick={() => { void refresh() }}>Повторить</Button></div> : null}
         {data && route.taskId !== undefined && !found ? (
-          <div className="bm-empty"><b>Задача #{route.taskId} не найдена</b><span>Её могли перенести в другой проект или удалить.</span><Button variant="outline" size="sm" onClick={() => go({ tab })}>К доске</Button></div>
+          <div className="bm-empty"><b>Задача #{route.taskId} не найдена</b><span>Её могли перенести в другой проект или удалить.</span><Button variant="outline" size="sm" onClick={() => go({ tab: 'board' })}>К доске</Button></div>
         ) : null}
-        {data && found ? (
+        {data && found && funnelCard ? (
           <Detail
             key={found.card.id}
+            funnelCard={funnelCard}
+            onStage={(stage) => { void moveStage(funnelCard, stage) }}
             kind={found.kind}
             card={found.card}
             data={data}
@@ -246,32 +246,15 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
             onRole={(role, personId) => { void setRole({ kind: found.kind, taskId: found.card.id, role, personId }) }}
           />
         ) : null}
-        {data && route.taskId === undefined && !classify && !quarter ? (
-          <div className="bm-boardwrap">
-            <div className="bm-board-kind">
-              <SegmentedControl
-                id="bm-board-kind"
-                label="Вид доски"
-                value={kind}
-                onChange={(v) => setBoardKind(v === 'bft' ? 'bft' : 'requests')}
-                options={[
-                  { value: 'requests', label: `Заявки · ${countOf(data.requests)}` },
-                  { value: 'bft', label: `Требования БФТ · ${countOf(data.bft)}` },
-                ]}
-              />
-            </div>
-            <Kanban
-              key={kind}
-              kind={kind}
-              board={data[kind]}
-              match={match}
-              portal={portal}
-              onOpen={(card) => openCard(kind, card.id)}
-              onOpenLinked={openCard}
-              onChat={openChat}
-              onMove={(card, status) => requestMove(kind, card, status)}
-            />
-          </div>
+        {funnel && route.taskId === undefined && !classify && !quarter ? (
+          <Kanban
+            funnel={funnel}
+            portal={portal}
+            onOpen={(card) => openCard(card.source, card.id)}
+            onOpenLinked={openCard}
+            onChat={openChat}
+            onMove={(card, stage) => { void moveStage(card, stage) }}
+          />
         ) : null}
       </div>
       {pending && data ? (
@@ -294,7 +277,7 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
 function BoardSkeleton(): ReactElement {
   return (
     <div className="bm-board" aria-busy="true" aria-label="Загружаю доску из Vikunja">
-      {[3, 2, 4, 1].map((n, i) => (
+      {[3, 2, 4, 1, 2].map((n, i) => (
         <section key={i} className="bm-lane bm-lane--skel">
           <header className="bm-lane-head"><span className="bm-skel" style={{ width: '50%' }} /></header>
           <div className="bm-lane-body">{Array.from({ length: n }, (_, j) => <div key={j} className="bm-card bm-card--skel"><span className="bm-skel" style={{ width: '30%' }} /><span className="bm-skel" /><span className="bm-skel" style={{ width: '70%' }} /></div>)}</div>
@@ -303,13 +286,6 @@ function BoardSkeleton(): ReactElement {
     </div>
   )
 }
-
-function countOf(board: Board): number {
-  return board.columns.reduce((sum, column) => sum + column.count, 0)
-}
-
-
-
 
 /**
  * Переход запроса в «Ожидает PO»: ответственный обязателен; к запросу
