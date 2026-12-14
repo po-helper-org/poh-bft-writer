@@ -111,3 +111,23 @@ test('settleSkippedDeep: отказ цикла собирать → failed с п
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('поток генерации: в панели появляется текст модели до конца вызова', async () => {
+  const { generate } = await import('../lib-test/bft-deep.js')
+  const progress = { steps: [], output: 'прошлая попытка', model: '' }
+  const llm = {
+    prepareCall: async () => ({
+      config: {},
+      async *stream() {
+        yield { type: 'reasoning-delta', text: 'внутреннее событие' }
+        yield { type: 'text-delta', text: 'Начало БФТ' }
+        assert.equal(progress.model, 'writer')
+        assert.equal(progress.output, 'Начало БФТ')
+        yield { type: 'text-delta', text: '.'.repeat(6100) }
+      },
+    }),
+  }
+  const result = await generate(llm, { provider: 'test', model: 'writer' }, { system: '', user: '' }, new AbortController().signal, 32000, progress)
+  assert.equal(result, 'Начало БФТ' + '.'.repeat(6100))
+  assert.equal(progress.output, '.'.repeat(6000))
+})

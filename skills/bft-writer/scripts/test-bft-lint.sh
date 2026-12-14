@@ -30,6 +30,17 @@ for doc in "${GOLDEN[@]}"; do
   fi
 done
 
+# Ссылка на стандарт СТ-MB-02 не содержит отдельного ключа трекера MB-02.
+doc=$(mktemp)
+cp "${GOLDEN[1]}" "$doc"
+printf '\nСтандарт СТ-MB-02. Задача MB-02.\n' >> "$doc"
+refs=$(python3 "$LINT" "$doc" | grep -c ' LN001 ')
+rm -f "$doc"
+if [ "$refs" -ne 1 ]; then
+  echo "FAIL  LN001: ожидался один голый ключ, получено $refs"
+  fails=$((fails + 1))
+fi
+
 broken_out=$(python3 "$LINT" "$BROKEN" 2>&1)
 broken_rc=$?
 if [ "$broken_rc" -eq 0 ]; then

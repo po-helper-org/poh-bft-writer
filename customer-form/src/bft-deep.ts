@@ -20,8 +20,9 @@
  *  - страница ревью — bft-html-export.py (`<slug>.html` рядом с `-fast.html`).
  */
 import { balanceMessage, isBalanceError } from './provider-health.js'
+import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { BORDER, isoToday, type FastFiles } from './bft-fast.js'
 import { anchorLine, autoFix, check, checkContext, coverageChecklist, formatFinding, REPORT_ONLY, type CheckFinding, type Intake } from './canon-check.js'
@@ -64,7 +65,9 @@ export async function readDeepState(files: DeepFiles): Promise<DeepState | undef
 }
 
 export async function saveDeepState(files: DeepFiles, state: DeepState): Promise<void> {
-  await writeFile(files.state, JSON.stringify(state), 'utf8')
+  const temp = `${files.state}.${randomUUID()}.tmp`
+  await writeFile(temp, JSON.stringify(state), 'utf8')
+  await rename(temp, files.state)
 }
 
 /** Маршрут модели и потоковый вызов — структурно, как их отдаёт dsh-llm. */
@@ -444,11 +447,12 @@ export function fixQueries(raw: string[], subject: ReconSubject): string[] {
 }
 
 /** Поисковые запросы по заявке для источников данных; модель не ответила — название заявки. */
-export async function searchQueries(llm: LlmLike, route: DeepRoute, fastMd: string, signal: AbortSignal): Promise<string[]> {
+export async function searchQueries(llm: LlmLike, route: DeepRoute, fastMd: string, signal: AbortSignal, progress?: DeepProgress): Promise<string[]> {
   const subject = reconSubject(fastMd)
   let raw: string[] = []
   try {
-    const text = await generate(llm, route, { system: QUERIES_PROMPT, user: fastMd.split(BORDER)[0]!.slice(0, 12_000) }, signal, 400)
+    progress?.steps.push('Подготовка запросов по корпоративным источникам.')
+    const text = await generate(llm, route, { system: QUERIES_PROMPT, user: fastMd.split(BORDER)[0]!.slice(0, 12_000) }, signal, 400, progress)
     const parsed = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? '[]') as unknown
     raw = Array.isArray(parsed) ? parsed.filter((q): q is string => typeof q === 'string' && q.trim().length > 1).map((q) => q.trim()).slice(0, 6) : []
   } catch (e) {
@@ -481,14 +485,15 @@ function fastSummary(fastMd: string): string {
 }
 
 /** Триаж находок разведки одним дешёвым вызовом модели; ответ не разобрался — ошибка (карта без вердиктов). */
-export async function triageFindings(llm: LlmLike, route: DeepRoute, fastMd: string, items: TriageItem[], signal: AbortSignal): Promise<TriageVerdict[]> {
+export async function triageFindings(llm: LlmLike, route: DeepRoute, fastMd: string, items: TriageItem[], signal: AbortSignal, progress?: DeepProgress): Promise<TriageVerdict[]> {
   if (!items.length) return []
   const user = [
     `Заявка:\n${fastSummary(fastMd)}`,
     'Находки:',
     ...items.map((item) => `### ref: ${item.ref}\n${item.kind === 'jira' ? 'Jira' : 'Confluence'} · ${item.title}\nТип: ${item.type}${item.status ? ` · Статус: ${item.status}` : ''}\n${item.text || '(текста нет)'}`),
   ].join('\n\n')
-  const text = await generate(llm, route, { system: TRIAGE_PROMPT, user }, signal, 6000)
+  progress?.steps.push(`Сверка найденных материалов с заявкой (${items.length}).`)
+  const text = await generate(llm, route, { system: TRIAGE_PROMPT, user }, signal, 6000, progress)
   const parsed = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? 'null') as unknown
   if (!Array.isArray(parsed)) throw new Error('триаж: ответ модели — не JSON-массив')
   return parsed.filter((v): v is TriageVerdict => !!v && typeof v === 'object' && typeof (v as TriageVerdict).ref === 'string' && typeof (v as TriageVerdict).relevance === 'string')
@@ -532,11 +537,12 @@ export function deepReasoning(route: DeepRoute, env = process.env): string | und
  * рассуждения до лимита, поток оборвался) переспрашивается один раз; ошибка
  * говорит, почему пусто: причина завершения, объём рассуждений, расход токенов.
  */
-export async function generate(llm: LlmLike, route: DeepRoute, prompt: { system: string; user: string }, signal: AbortSignal, maxTokens = 32_000): Promise<string> {
+export async function generate(llm: LlmLike, route: DeepRoute, prompt: { system: string; user: string }, signal: AbortSignal, maxTokens = 32_000, progress?: DeepProgress): Promise<string> {
   let why = ''
   const effort = deepReasoning(route)
   for (let attempt = 1; attempt <= 2; attempt++) {
     const call = await llm.prepareCall({ ...route, maxTokens, ...(effort ? { reasoningEffort: effort } : {}) }, signal)
+    if (progress) { progress.model = route.model; progress.output = '' }
     let text = ''
     let reasoning = 0
     let finish: unknown
@@ -547,7 +553,10 @@ export async function generate(llm: LlmLike, route: DeepRoute, prompt: { system:
       messages: [{ role: 'user', content: [{ type: 'text', text: prompt.user }] }],
       signal,
     })) {
-      if (chunk.type === 'text-delta' && chunk.text) text += chunk.text
+      if (chunk.type === 'text-delta' && chunk.text) {
+        text += chunk.text
+        if (progress) progress.output = text.slice(-6000)
+      }
       else if (chunk.type === 'reasoning-delta' && chunk.text) reasoning += chunk.text.length
       else if (chunk.type === 'finish') finish = chunk.reason
       else if (chunk.type === 'usage') usage = (chunk as { usage?: unknown }).usage
@@ -568,7 +577,14 @@ export function python(script: string, args: string[]): Promise<{ code: number; 
   })
 }
 
+export interface DeepProgress {
+  steps: string[]
+  model: string
+  output: string
+}
+
 export interface DeepInput {
+  progress?: DeepProgress
   /** Начало сборки, если портал отметил его раньше (разведка по источникам — до сборки). */
   startedAt?: string
   llm: LlmLike
@@ -735,12 +751,17 @@ export async function buildDeep(input: DeepInput): Promise<DeepState> {
     const max = input.attempts ?? 3
     let previous: PreviousAttempt | undefined
     for (attempt = 1; attempt <= max; attempt++) {
-      const verdict = await judge.judge(await generate(input.llm, input.route, judge.prompt(previous), signal), attempt === max)
+      const progress = input.progress
+      progress?.steps.push(`Попытка ${attempt} из ${max}. Модель пишет документ.`)
+      const raw = await generate(input.llm, input.route, judge.prompt(previous), signal, undefined, progress)
+      progress?.steps.push('Проверка документа по правилам БФТ.')
+      const verdict = await judge.judge(raw, attempt === max)
       trail.fixes = verdict.fixes
       trail.warnings = verdict.warnings
       trail.lintErrorsByAttempt.push(verdict.lintErrors)
       trail.checkErrorsByAttempt.push(verdict.checkErrors)
       if (verdict.ok) return await finishDeep(input, judge, verdict.canon, trail, attempt, startedAt)
+      progress?.steps.push(`Проверка выявила ошибок: ${verdict.errors.length}. ${formatFinding(verdict.errors[0]!)}`)
       previous = verdict.previous
       console.error(`[customer-form] bft-deep ${input.slug}: попытка ${attempt} — ошибок ${verdict.errors.length}:\n${previous.errors}`)
     }

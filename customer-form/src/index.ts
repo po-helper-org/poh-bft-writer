@@ -32,7 +32,7 @@ import { customerDeepPage, customerFastPage, deepFailedPage, waitingPage } from 
 import { requestsError, requestsList, requestsShell } from './requests-page.js'
 import { DEEP_PICKUP_MS, failStaleDeep, needsPickup, requestDeep, settleSkippedDeep } from './deep-watch.js'
 import { formRevisions, pendingAnswers } from './form-remarks.js'
-import { buildDeep, type DeepJudgeInput, fixQueries, goldenCanon, saveDeepState, searchQueries, deepFiles, readDeepState, readIntake, reconSubject, sourcesForModel, triageFindings, type DeepRoute, type DeepState, type LlmLike, type ReconSubject, type SourcesStatus, type TriageItem, type TriageVerdict } from './bft-deep.js'
+import { buildDeep, type DeepJudgeInput, fixQueries, goldenCanon, saveDeepState, searchQueries, deepFiles, readDeepState, readIntake, reconSubject, sourcesForModel, triageFindings, type DeepProgress, type DeepRoute, type DeepState, type LlmLike, type ReconSubject, type SourcesStatus, type TriageItem, type TriageVerdict } from './bft-deep.js'
 import { EXPORT_TYPES, exportDocument, type ExportFormat } from './export.js'
 import { buildFastFromPrimary, type PrimaryDoc } from './primary.js'
 import { qualityMetrics } from './quality-metrics.js'
@@ -482,7 +482,7 @@ export function apply(ctx: HarnessContext): void {
    * (план C8, строка status deep): fresh — свежая карта; previous — источник лёг,
    * взята прошлая; none — опрошены, находок нет; unavailable — не подключены или сбой.
    */
-  const sourcesMap = async (fastMdPath: string, mapPath: string, plan: { llm: LlmLike; route(): DeepRoute } | { queries: string[] }): Promise<{ markdown: string; status: SourcesStatus }> => {
+  const sourcesMap = async (fastMdPath: string, mapPath: string, plan: { llm: LlmLike; route(): DeepRoute } | { queries: string[] }, progress?: DeepProgress): Promise<{ markdown: string; status: SourcesStatus }> => {
     const unavailable = { markdown: '', status: { mode: 'unavailable' as const, source: '', count: 0 } }
     const sources = dataSources
     // E2E (флаг e2e-hooks ставит harness/e2e-customer.sh): тесты не ходят в настоящие Jira/Confluence.
@@ -492,12 +492,12 @@ export function apply(ctx: HarnessContext): void {
       const fastMd = await readFile(fastMdPath, 'utf8')
       // Запросы — моделью портала или готовые от внешнего агента (MCP, ADR-0023): тогда и триаж его, не портала.
       const runtime = 'llm' in plan ? plan : undefined
-      const queries = 'queries' in plan ? fixQueries(plan.queries, reconSubject(fastMd)) : await searchQueries(plan.llm, plan.route(), fastMd, AbortSignal.timeout(60_000))
+      const queries = 'queries' in plan ? fixQueries(plan.queries, reconSubject(fastMd)) : await searchQueries(plan.llm, plan.route(), fastMd, AbortSignal.timeout(60_000), progress)
       if (!queries.length) return unavailable
       // Бюджет разведки с триажем — 80 с: вместе с запросами укладываемся в 90 с (метрика recon_ms).
       const recon = await sources.recon(queries, {
         top: 10, read: 7, deadlineMs: 80_000, subject: reconSubject(fastMd), rankBy: fixQueries([], reconSubject(fastMd)),
-        ...(runtime ? { triage: (items: TriageItem[], signal: AbortSignal) => triageFindings(runtime.llm, runtime.route(), fastMd, items, AbortSignal.any([signal, AbortSignal.timeout(45_000)])) } : {}),
+        ...(runtime ? { triage: (items: TriageItem[], signal: AbortSignal) => triageFindings(runtime.llm, runtime.route(), fastMd, items, AbortSignal.any([signal, AbortSignal.timeout(45_000)]), progress) } : {}),
       })
       if (!recon) return unavailable
       if (recon.errors.length) console.error('[customer-form] источники данных ответили с ошибками:', recon.errors.slice(0, 5))
@@ -525,9 +525,10 @@ export function apply(ctx: HarnessContext): void {
    * recon: live — разведка по Jira/Confluence; fixture — готовая карта находок.
    */
   const runDeep = async (fast: FastFiles, slug: string, request: string, runtime: DeepRuntime, startedAt: string,
-    recon: { mode: 'live' } | { mode: 'fixture'; markdown: string }) => {
-    const prepared = await deepContextInput(fast, slug, request, recon.mode === 'live' ? { mode: 'live', plan: runtime } : recon)
-    const state = await buildDeep({ ...prepared.input, startedAt, llm: runtime.llm, route: runtime.route(), onBalance: (p) => providerHealth.exhausted(p) })
+    recon: { mode: 'live' } | { mode: 'fixture'; markdown: string }, progress?: DeepProgress) => {
+    const prepared = await deepContextInput(fast, slug, request, recon.mode === 'live' ? { mode: 'live', plan: runtime } : recon, progress)
+    progress?.steps.push('Контекст заявки собран.')
+    const state = await buildDeep({ ...prepared.input, ...(progress ? { progress } : {}), startedAt, llm: runtime.llm, route: runtime.route(), onBalance: (p) => providerHealth.exhausted(p) })
     return { state, sources: prepared.sources, sourcesPath: prepared.sourcesPath, context: prepared.context, reconMs: prepared.reconMs }
   }
   /**
@@ -536,14 +537,14 @@ export function apply(ctx: HarnessContext): void {
    * внешнего агента через MCP (ADR-0023) — одинаковый контекст и проверки.
    */
   const deepContextInput = async (fast: FastFiles, slug: string, request: string,
-    recon: { mode: 'live'; plan: DeepRuntime | { queries: string[] } } | { mode: 'fixture'; markdown: string }) => {
+    recon: { mode: 'live'; plan: DeepRuntime | { queries: string[] } } | { mode: 'fixture'; markdown: string }, progress?: DeepProgress) => {
     const context = await readFile(fast.contextMap, 'utf8').catch(() => '')
     const sourcesPath = join(fast.dir, 'sources.md')
     const reconStart = Date.now()
     let sources = ''
     let sourcesStatus: SourcesStatus
     if (recon.mode === 'live') {
-      const found = await sourcesMap(fast.md, sourcesPath, recon.plan)
+      const found = await sourcesMap(fast.md, sourcesPath, recon.plan, progress)
       sources = found.markdown
       sourcesStatus = found.status
     } else {
@@ -584,32 +585,39 @@ export function apply(ctx: HarnessContext): void {
     }
     return { input, sources, sourcesPath, context, reconMs }
   }
-  const deepRunning = new Set<string>()
+  const deepRunning = new Map<string, { startedAt: string; progress: DeepProgress }>()
   /** ИИ-агент правок (ADR-0021): одна правка на заявку за раз. */
   const reviseRunning = new Set<string>()
   /** Собрать полный БФТ в этом процессе и дождаться конца (из активности цикла или без Temporal). */
   const runDeepNow = async (ticket: Ticket, sessionId: string, runtime: DeepRuntime, startedAt: string): Promise<DeepState> => {
     const slug = fastSlug(ticket.taskId)
     const fast = fastFiles(FAST_ROOT, slug)
-    deepRunning.add(slug)
+    const progress: DeepProgress = { steps: ['Сбор контекста заявки и поиск по источникам.'], model: '', output: '' }
+    deepRunning.set(slug, { startedAt, progress })
     try {
       // «Собирается» — сразу: разведка по источникам идёт до сборки, заказчик видит экран ожидания.
       await saveDeepState(deepFiles(fast, slug), { stage: 'building', startedAt })
       void mirrorRequest(ticket.taskId, sessionId)
-      const { state, sources, sourcesPath } = await runDeep(fast, slug, deepRequestRef(ticket.taskId, sessionId), runtime, startedAt, { mode: 'live' })
+      const { state, sources, sourcesPath } = await runDeep(fast, slug, deepRequestRef(ticket.taskId, sessionId), runtime, startedAt, { mode: 'live' }, progress)
       // Полный БФТ и карта источников — в папку заявки, не дожидаясь трекера.
       void mirrorRequest(ticket.taskId, sessionId)
       await reportDeep(backlog, ticket, slug, deepFiles(fast, slug), state, sources ? sourcesPath : undefined)
       return state
+    } catch (e) {
+      await settleSkippedDeep(deepFiles(fast, slug), startedAt, e instanceof Error ? e.message : String(e))
+      throw e
     } finally {
       deepRunning.delete(slug)
     }
   }
   /** Просьба собрать ушла в цикл, сборка ещё не началась: повторный клик не шлёт вторую. */
-  const deepAsked = new Map<string, number>()
+  const deepAsked = new Map<string, { startedAt: string; saved: Promise<void> }>()
+  const forgetRequest = (slug: string, startedAt: string) => {
+    if (deepAsked.get(slug)?.startedAt === startedAt) deepAsked.delete(slug)
+  }
   const DEEP_ASK_MS = 5 * 60_000
   /** Сборка заявки идёт (или только что запрошена) в этом процессе — сторож её не трогает. */
-  const deepBusy = (slug: string) => deepRunning.has(slug) || reviseRunning.has(slug) || Date.now() - (deepAsked.get(slug) ?? 0) < DEEP_ASK_MS
+  const deepBusy = (slug: string) => deepRunning.has(slug) || reviseRunning.has(slug) || Date.now() - Date.parse(deepAsked.get(slug)?.startedAt ?? '') < DEEP_ASK_MS
   /** Сторож сборок (раз в 5 мин): зависший «building» — в «failed», чтобы канбан и страница не ждали вечно. */
   const sweepStaleDeep = async () => {
     const slugs = await readdir(FAST_ROOT).catch(() => [] as string[])
@@ -629,7 +637,7 @@ export function apply(ctx: HarnessContext): void {
    * Temporal недоступен — собираем в этом процессе, как раньше. Повторный вызов во время
    * сборки ничего не делает.
    */
-  const startDeep = (ticket: Ticket, sessionId: string, reason: 'approved' | 'retry' | 'answers' = 'approved'): boolean => {
+  const startDeep = async (ticket: Ticket, sessionId: string, reason: 'approved' | 'retry' | 'answers' = 'approved'): Promise<string | false> => {
     const slug = fastSlug(ticket.taskId)
     // Заявку MCP пишет модель внешнего агента (ADR-0023): портал свою модель на неё не тратит —
     // ни по «Да, согласен» на странице, ни по ответам формы; пересобирает агент (bft_prepare_full_bft).
@@ -637,20 +645,29 @@ export function apply(ctx: HarnessContext): void {
       console.error(`[customer-form] bft-deep ${slug}: заявка MCP — собирает внешний агент, модель портала не вызываю`)
       return false
     }
-    // Явное «Написать БФТ заново» не глотаем из-за прежней просьбы, до которой цикл так и не дошёл:
-    // повторный клик сбрасывает её. Сборка, которая реально идёт, — по-прежнему не дублируется.
-    if (deepRunning.has(slug) || (reason !== 'retry' && Date.now() - (deepAsked.get(slug) ?? 0) < DEEP_ASK_MS)) return true
+    const active = deepRunning.get(slug)
+    if (active) return active.startedAt
+    const queued = deepAsked.get(slug)
+    if (queued && Date.now() - Date.parse(queued.startedAt) < DEEP_ASK_MS) {
+      await queued.saved
+      return queued.startedAt
+    }
     if (!deepRuntime) {
       console.error('[customer-form] bft-deep: модель портала недоступна (ctx.llm)')
       return false
     }
     const runtime = deepRuntime
     const startedAt = new Date().toISOString()
-    deepAsked.set(slug, Date.now())
+    const files = deepFiles(fastFiles(FAST_ROOT, slug), slug)
+    const saved = saveDeepState(files, { stage: 'building', startedAt })
+    deepAsked.set(slug, { startedAt, saved })
+    try { await saved } catch (e) { forgetRequest(slug, startedAt); throw e }
+    const buildHere = async () => {
+      if (deepAsked.get(slug)?.startedAt !== startedAt || deepRunning.has(slug)) return
+      forgetRequest(slug, startedAt)
+      await runDeepNow(ticket, sessionId, runtime, startedAt)
+    }
     void (async () => {
-      const fast = fastFiles(FAST_ROOT, slug)
-      // Экран ожидания — сразу, не дожидаясь, пока цикл дойдёт до портала.
-      await saveDeepState(deepFiles(fast, slug), { stage: 'building', startedAt })
       const summary = reason === 'retry' ? 'Запрошена сборка полного БФТ заново' : reason === 'answers' ? 'Ответы формы — запрошена пересборка' : 'Первичные требования согласованы — запрошена сборка полного БФТ'
       // Цикл принял событие — собирает он; цикл закрыт (заявку уже перенесли «В работу») или
       // недоступен — собираем здесь: иначе deep.json так и останется «building» без сборки.
@@ -660,20 +677,23 @@ export function apply(ctx: HarnessContext): void {
           { taskId: ticket.taskId, slug, sessionId, createdAt: startedAt },
           { eventId: `deep:requested:${startedAt}`, at: startedAt, actor: { kind: reason === 'retry' ? 'po' : 'customer' }, kind: 'deepRequested', summary, data: { reason, startedAt } },
         ),
-        buildHere: () => { deepAsked.delete(slug); return runDeepNow(ticket, sessionId, runtime, startedAt) },
+        buildHere,
         log: (m) => console.error(m),
       })
-    })().catch((e) => { deepAsked.delete(slug); console.error('[customer-form] bft-deep упал:', e) })
+    })().catch(async (e) => {
+      forgetRequest(slug, startedAt)
+      await settleSkippedDeep(files, startedAt, String(e)).catch(() => undefined)
+      console.error('[customer-form] bft-deep упал:', e)
+    })
     // Цикл принял просьбу, но сборку не начал — собираем в портале (иначе вечное «building»).
     const pickup = setTimeout(() => void (async () => {
       const state = await readDeepState(deepFiles(fastFiles(FAST_ROOT, slug), slug)).catch(() => undefined)
       if (!needsPickup(state, startedAt, !deepAsked.has(slug) || deepRunning.has(slug))) return
       console.error(`[customer-form] bft-deep ${slug}: цикл не начал сборку за ${DEEP_PICKUP_MS / 1000} с — собираю в портале`)
-      deepAsked.delete(slug)
-      await runDeepNow(ticket, sessionId, runtime, startedAt)
+      await buildHere()
     })().catch((e) => console.error('[customer-form] bft-deep: сборка в портале упала:', e)), DEEP_PICKUP_MS)
     pickup.unref?.()
-    return true
+    return startedAt
   }
   /**
    * Активность цикла (шаг 3): собрать полный БФТ и дождаться конца. Пульс раз в 20 с —
@@ -683,7 +703,7 @@ export function apply(ctx: HarnessContext): void {
   const buildDeepActivity = async (req: DeepBuildRequest): Promise<DeepBuildResult> => {
     const slug = fastSlug(req.taskId)
     const skipped = async (reason: string): Promise<DeepBuildResult> => {
-      deepAsked.delete(slug)
+      forgetRequest(slug, req.startedAt)
       // Страница не должна вечно показывать «собирается» там, где цикл сборку отменил.
       await settleSkippedDeep(deepFiles(fastFiles(FAST_ROOT, slug), slug), req.startedAt, reason).catch(() => undefined)
       return { stage: 'skipped', startedAt: req.startedAt, reason }
@@ -693,29 +713,29 @@ export function apply(ctx: HarnessContext): void {
     const activity = Context.current()
     const beat = setInterval(() => activity.heartbeat(), 20_000)
     try {
-      deepAsked.delete(slug)
-      // Идёт сборка (без цикла) или правка ИИ-агента — дождаться: правка ляжет в документ, сборка её учтёт.
+      const ticket = await backlog.find(req.sessionId)
+      if (!ticket) return skipped('заявка не найдена в трекере')
+      const files = deepFiles(fastFiles(FAST_ROOT, slug), slug)
+      let done = await readDeepState(files)
       while (deepRunning.has(slug) || reviseRunning.has(slug)) {
         activity.heartbeat()
         await new Promise((r) => setTimeout(r, 10_000))
+        done = await readDeepState(files)
       }
-      const fast = fastFiles(FAST_ROOT, slug)
-      // Портал уже собрал эту просьбу сам (цикл не успел за DEEP_PICKUP_MS) — второй раз не собираем.
-      const done = await readDeepState(deepFiles(fast, slug))
+      if (done && done.startedAt > req.startedAt) return skipped('начата более новая сборка')
       if (done && done.startedAt === req.startedAt && (done.stage === 'ready' || done.stage === 'failed')) {
+        forgetRequest(slug, req.startedAt)
         return { stage: done.stage, startedAt: req.startedAt, ...(done.finishedAt ? { finishedAt: done.finishedAt } : {}), ...(done.error ? { error: done.error } : {}) }
       }
       if (req.lastSubmitAt) {
-        const deep = await readDeepState(deepFiles(fast, slug))
         // Ответы уже учтены ГОТОВОЙ сборкой, начатой после них, — повторять не нужно. «building»
         // здесь — прерванная попытка (своя сборка в этом процессе уже дождалась выше): заявка #7
         // после рестарта портала получила «учтено» от собственной оборванной попытки и зависла.
-        if (deep?.stage === 'ready' && deep.startedAt > req.lastSubmitAt) return skipped('ответы уже учтены сборкой')
+        if (done?.stage === 'ready' && done.startedAt > req.lastSubmitAt) return skipped('ответы уже учтены сборкой')
       }
       if (!deepRuntime) throw new Error('модель портала недоступна (ctx.llm)')
-      const ticket = await backlog.find(req.sessionId)
-      if (!ticket) return skipped('заявка не найдена в трекере')
       console.error(`[customer-form] bft-deep ${slug}: сборка по циклу заявки (${req.reason}, попытка ${activity.info.attempt})`)
+      forgetRequest(slug, req.startedAt)
       const state = await runDeepNow(ticket, req.sessionId, deepRuntime, req.startedAt)
       return { stage: state.stage === 'ready' ? 'ready' : 'failed', startedAt: req.startedAt, ...(state.finishedAt ? { finishedAt: state.finishedAt } : {}), ...(state.error ? { error: state.error } : {}) }
     } finally {
@@ -850,7 +870,7 @@ export function apply(ctx: HarnessContext): void {
     const ticket = await backlog.find(req.sessionId)
     if (!ticket) return { started: false, reason: 'заявка не найдена в трекере' }
     console.error(`[customer-form] форма ${slug}: ответы — пересобираю полный БФТ (по циклу заявки)`)
-    return startDeep(ticket, req.sessionId, 'answers') ? { started: true } : { started: false, reason: 'модель портала недоступна или заявку собирает внешний агент' }
+    return await startDeep(ticket, req.sessionId, 'answers') ? { started: true } : { started: false, reason: 'модель портала недоступна или заявку собирает внешний агент' }
   }
   /** Активность цикла (шаг 4): перенос карточки между авто-колонками + строка в задачу. */
   const escapeHtml = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
@@ -904,7 +924,7 @@ export function apply(ctx: HarnessContext): void {
 
   // Тот же запуск — согласованию из формы чата (confirm_bft_fast, fast-approval.ts).
   ctx.effect(() => {
-    portalHooks.startDeep = startDeep
+    portalHooks.startDeep = async (ticket, sessionId) => !!(await startDeep(ticket, sessionId))
     return () => { portalHooks.startDeep = undefined }
   }, 'customer-form: полный БФТ по согласованию из чата')
 
@@ -1839,7 +1859,9 @@ export function apply(ctx: HarnessContext): void {
         const slug = ticket ? fastSlug(ticket.taskId) : ''
         // Зависшая сборка («building» дольше 30 мин, ничего не идёт) — сразу «failed»: страница покажет «Собрать заново».
         const state = ticket ? await failStaleDeep(deepFiles(fastFiles(FAST_ROOT, slug), slug), deepBusy(slug)) : undefined
-        return Response.json({ stage: state?.stage ?? 'none', startedAt: state?.startedAt ?? null, ...(state?.error ? { error: state.error } : {}) }, { headers: { 'cache-control': 'no-store' } })
+        const active = deepRunning.get(slug)
+        const progress = state?.stage === 'building' && active?.startedAt === state.startedAt ? active.progress : undefined
+        return Response.json({ ...(progress ? { progress } : {}), stage: state?.stage ?? 'none', startedAt: state?.startedAt ?? null, ...(state?.error ? { error: state.error } : {}) }, { headers: { 'cache-control': 'no-store' } })
       },
     }), 'customer-form: /api/customer-form.bftDeepStatus')
     scoped.effect(() => register({
@@ -1859,7 +1881,8 @@ export function apply(ctx: HarnessContext): void {
         if (!ticket) return Response.json({ error: 'заявка не найдена' }, { status: 404 })
         if (isMcpSession(sessionId)) return Response.json({ error: 'заявку ведёт внешний агент через MCP — модель портала её не собирает; соберите БФТ агентом (bft_prepare_full_bft)' }, { status: 409 })
         if (!(await fastState(fastFiles(FAST_ROOT, fastSlug(ticket.taskId))))?.approvedAt) return Response.json({ error: 'первичные требования не согласованы' }, { status: 409 })
-        return startDeep(ticket, sessionId, 'retry') ? Response.json({ ok: true }) : Response.json({ error: 'модель портала недоступна' }, { status: 503 })
+        const startedAt = await startDeep(ticket, sessionId, 'retry')
+        return startedAt ? Response.json({ ok: true, startedAt }) : Response.json({ error: 'модель портала недоступна' }, { status: 503 })
       },
     }), 'customer-form: /api/customer-form.bftDeepRetry')
 

@@ -15,7 +15,7 @@ import { moscowTime, type Backlog, type Ticket } from './host.js'
 import { mirrorRequest } from './workspace-mirror.js'
 
 /** Сборка полного БФТ — замыкание узла (ему нужна модель портала). */
-export const portalHooks: { startDeep?: (ticket: Ticket, sessionId: string) => boolean } = {}
+export const portalHooks: { startDeep?: (ticket: Ticket, sessionId: string) => boolean | Promise<boolean> } = {}
 
 export interface FastApproval {
   approvedAt: string
@@ -35,7 +35,7 @@ export async function approveFastRequest(backlog: Backlog, ticket: Ticket, sessi
   let deep = true
   if (first) {
     void reportFastApproval(backlog, ticket, slug, files.html, state.approvedAt!)
-    deep = portalHooks.startDeep?.(ticket, sessionId) ?? false
+    deep = await portalHooks.startDeep?.(ticket, sessionId) ?? false
   }
   void mirrorRequest(ticket.taskId, sessionId)
   return { approvedAt: state.approvedAt!, first, deep }
