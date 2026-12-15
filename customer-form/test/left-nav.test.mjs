@@ -8,7 +8,7 @@ const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
 test('«Новая сессия» в словаре портала — «Новая заявка»', () => {
   const index = read('../src/client/index.ts')
   assert.match(index, /'session\.new\.label': 'Новая заявка'/)
-  assert.match(index, /sidebar: RU_SIDEBAR/)
+  assert.match(index, /sidebar: opsWorkspace \? \{\} : RU_SIDEBAR/)
 })
 
 // Профиль лежит в harness/ — в образе стадия customer-form его не видит, там проверка пропускается.

@@ -566,7 +566,7 @@ function unescapeHtml(text: string): string {
 export type OpenTarget = { kind: 'chat'; sessionId: string; href: string } | { kind: 'tracker'; url: string } | { kind: 'none' }
 
 /** «Доступ для ИИ-агентов» портала (customer-form, ADR-0023) — от корня портала, без ведущего «/». */
-export const ASSISTANT_PATH = 'api/customer-form.assistant'
+export const ASSISTANT_PATH = './?workspace=bft'
 export const ACCESS_PATH = 'api/customer-form.mcpAccess'
 
 /** «Настройки → Источники инициатив»: портал по ?settings= сам открывает раздел настроек (customer-form, openPortalSettingsFromLink). */

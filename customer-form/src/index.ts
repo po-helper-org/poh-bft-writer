@@ -40,6 +40,7 @@ import { parseSources } from './canon-check.js'
 import { customerWordsContext } from './intake.js'
 import { DEFAULT_LOCAL, mergePortalModels, MODELS_ROUTE, readPortalModels, REVIEW_AGENT, sameRoute, writePortalModels, type ModelRoute, type PortalModels } from './models.js'
 import { ADMIN_ONLY_ENDPOINTS, ADMIN_PAGE, ADMIN_STATUS, adminOnlyResponse, adminPage, isAdmin } from './admin.js'
+import { isOpsAgent, opsPrompt, opsRegistry, opsWorkspacePath, opsWorkspaceTitle } from './ops-workspace.js'
 import { siblingHref } from './links.js'
 import { isMcpSession } from './request-flow.js'
 import { authMode, McpTokens, SESSION_COOKIE, sessionCookie, Users, whoIs } from './access.js'
@@ -118,7 +119,7 @@ const QUALITY_RUN = '/api/customer-form.qualityRun'
 const QUALITY_ROOT = join(process.env.DSH_HOME ?? '/data', 'quality')
 
 interface SystemPromptLike {
-  section(section: { name: string; order: number; text: string | (() => string) }): () => void
+  section(section: { name: string; order: number; text: string | ((context: { scope?: AgentLike }) => string) }): () => void
 }
 
 interface HarnessContext {
@@ -291,6 +292,11 @@ export function apply(ctx: HarnessContext): void {
   const workspacePath = `${process.env.DSH_HOME ?? '/data'}/Customer-requests`
   // workspaces.create требует существующий каталог (realpath): создаём заранее.
   mkdir(workspacePath, { recursive: true }).catch(() => undefined)
+  ctx.inject(['workspaceRegistry'], scoped => {
+    const registry = scoped.get('workspaceRegistry') as { create(path: string, title?: string): Promise<unknown> }
+    void mkdir(opsWorkspacePath(), { recursive: true }).then(() => registry.create(opsWorkspacePath(), opsWorkspaceTitle))
+      .catch(e => console.error('[customer-form] не удалось зарегистрировать пространство БФТ:', e))
+  })
 
   const backlog = sharedBacklog()
   // Жизненный цикл БФТ (ADR-0022): новая заявка → её workflow; заявки, заведённые раньше, —
@@ -1087,6 +1093,7 @@ export function apply(ctx: HarnessContext): void {
       const sessionId = agent.session.id
       voice.remember(agent)
       const found = collectMaterials(materials, attachments, sessionId, message)
+      if (isOpsAgent(agent)) return
       void (async () => {
         try {
           const known = await backlog.find(sessionId)
@@ -1117,7 +1124,7 @@ export function apply(ctx: HarnessContext): void {
 
   ctx.inject(['systemPrompt'], (scoped: HarnessContext) => {
     const systemPrompt = scoped.get('systemPrompt') as SystemPromptLike | undefined
-    systemPrompt?.section({ name: 'customer-form', order: 500, text: () => CUSTOMER_PROMPT })
+    systemPrompt?.section({ name: 'customer-form', order: 500, text: ({ scope }) => isOpsAgent(scope) ? opsPrompt : CUSTOMER_PROMPT })
   })
 
   ctx.inject(['connection'], (scoped: HarnessContext) => {
@@ -1265,7 +1272,7 @@ export function apply(ctx: HarnessContext): void {
       fetch: async (request: Request) => {
         let rpcId = 'r'
         try { rpcId = ((await request.json()) as { rpcId?: string }).rpcId ?? rpcId } catch { /* пустое тело */ }
-        return Response.json({ type: 'server-response', rpcId, result: { ok: true, value: { path: workspacePath } } })
+        return Response.json({ type: 'server-response', rpcId, result: { ok: true, value: { path: workspacePath, opsPath: opsWorkspacePath() } } })
       },
     }), 'customer-form: /api/customer-form.workspacePath')
     // Потоковая диктовка: кусок речи (WAV 16 кГц) → текст, по мере записи.
@@ -1551,6 +1558,11 @@ export function apply(ctx: HarnessContext): void {
         return { reviewed, ...bftCard(item, state, { portal: portalUrl, form: formUrl, ticket: item.url && !isLoopbackUrl(item.url) ? item.url : undefined, lifecycle: lifecycle.enabled ? portalUrl(`/api/customer-form.lifecyclePage?session=${encodeURIComponent(item.sessionId)}`) : undefined }), ...(docs ? { docs } : {}) }
       }))
     }
+
+    scoped.effect(() => {
+      opsRegistry.cards = bftCards
+      return () => { if (opsRegistry.cards === bftCards) delete opsRegistry.cards }
+    }, 'customer-form: реестр в рабочем пространстве БФТ')
 
     // Все заявки (ADR-0012, шаг 7; ADR-0029): стадия заявки, чат, документ и артефакты.
     // Страница отдаётся сразу со скелетом, список — фрагментом ?part=list (ждёт трекер).

@@ -61,7 +61,7 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: Ты — ассистент приёма инициатив «Система БФТ». Отвечай по-русски.
+              prefix: Ты — ассистент портала «Система БФТ». Отвечай по-русски.
               includeRuntimeContext: false
           # Уточняющие вопросы — штатной формой dsh (HowToDemo п.8).
           - id: tool-ask-user

@@ -145,7 +145,7 @@ const RU_COMMON: Record<string, string> = {
 }
 
 interface HostRpcLike {
-  rpc: { call: (channel: string, endpoint: string, payload?: unknown) => Promise<{ ok: boolean; value?: { path?: string } }> }
+  rpc: { call: (channel: string, endpoint: string, payload?: unknown) => Promise<{ ok: boolean; value?: { path?: string; opsPath?: string } }> }
 }
 
 interface SlotsLike {
@@ -174,6 +174,7 @@ interface LocaleLike {
 }
 
 export function apply(ctx: ClientContext): void {
+  const opsWorkspace = new URLSearchParams(location.search).get('workspace') === 'bft'
   // 1) Скрыть сайдбар: один <style>, никаких перемещений DOM (урок poh-mobile-skin).
   const style = document.createElement('style')
   style.setAttribute('data-plugin', 'customer-form')
@@ -266,7 +267,7 @@ export function apply(ctx: ClientContext): void {
   // Ядро 0.2 само несёт русский (`ru`), а словарь на пару «пространство имён + язык» один:
   // тексты портала — вариантом `ru-RU` с откатом на штатный `ru` (профиль: preference ru-RU).
   ctx.effect(() => locale.addLanguage({ id: PORTAL_LOCALE, label: 'Русский', fallback: 'ru' }), `customer-form: язык ${PORTAL_LOCALE}`)
-  const dictionaries = { conversation: RU_CONVERSATION, question: RU_QUESTION, plan: RU_PLAN, chat: RU_CHAT, common: RU_COMMON, sidebar: RU_SIDEBAR }
+  const dictionaries = { conversation: opsWorkspace ? {} : RU_CONVERSATION, question: RU_QUESTION, plan: RU_PLAN, chat: RU_CHAT, common: RU_COMMON, sidebar: opsWorkspace ? {} : RU_SIDEBAR }
   for (const [namespace, dictionary] of Object.entries(dictionaries)) {
     ctx.effect(() => locale.register(namespace, PORTAL_LOCALE, dictionary), `customer-form: словарь ${PORTAL_LOCALE}/${namespace}`)
   }
@@ -403,7 +404,7 @@ export function apply(ctx: ClientContext): void {
     return res.ok ? (res.value as unknown as MyRequests) : undefined
   }
   const openSession = (sessionId: string) => uiWorkspaceOf()?.openSession(sessionId)
-  slots.inject('conversation.hero.agentPreset', () => slots.register({
+  if (!opsWorkspace) slots.inject('conversation.hero.agentPreset', () => slots.register({
     name: 'conversation.hero.agentPreset',
     inject: () => ({ loadRequests, openSession }),
   }, RecentRequests as ComponentType<never>))
@@ -492,7 +493,7 @@ export function apply(ctx: ClientContext): void {
       // create({path}) идемпотентен по пути (поведение из poh-bft-plugin).
       // Абсолютный путь знает только узел (DSH_HOME) — спрашиваем эндпоинтом.
       const res = await host.rpc.call('/api', 'customer-form.workspacePath', {})
-      const path = res.ok ? res.value?.path : undefined
+      const path = res.ok ? (opsWorkspace ? res.value?.opsPath : res.value?.path) : undefined
       if (!path) throw new Error('узел не отдал путь workspace')
       const workspace = await workspaces.create({ path })
       // Ссылка на чат заявки (?session=<id>, Инбокс PO, ADR-0020) — открываем этот чат, нового не заводим.
@@ -550,7 +551,7 @@ export function apply(ctx: ClientContext): void {
       for (let attempt = 0; ; attempt++) {
         try {
           activeSessionId = await sessions.create({ workspaceId: workspace.workspaceId })
-          rememberSession(activeSessionId) // «мои обращения» — сессии этого браузера
+          if (!opsWorkspace) rememberSession(activeSessionId) // «мои обращения» — сессии этого браузера
           uiWorkspace.openSession(activeSessionId)
           break
         } catch (e) {

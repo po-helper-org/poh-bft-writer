@@ -4,7 +4,6 @@ import { isAdmin } from './admin.js'
 import { portalUrl } from './bft-fast.js'
 import { rankSimilar } from './duplicates.js'
 import { readArtifact, type AssistantBoard, type PortalCard } from './assistant-data.js'
-import { assistantPage } from './assistant-page.js'
 
 const PATH = '/api/customer-form.assistant'
 interface Deps {
@@ -235,15 +234,9 @@ export function assistantRoute(deps: Deps): Parameters<Register>[0] {
   return { path: PATH, methods: ['GET', 'POST'], requestBody: 'buffered', async fetch(request) {
     const headers = { 'cache-control': 'no-store' }
     const showPage = request.method === 'GET' && !new URL(request.url).searchParams.has('progress')
-    if (!isAdmin(request)) {
-      if (!showPage) return Response.json({ error: 'Войдите как администратор портала' }, { status: 403, headers })
-      return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Помощник по БФТ</title><p>Для доступа к реестру <a href="customer-form.admin">войдите как администратор портала</a>.</p></html>',
-        { status: 403, headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } })
-    }
-    if (request.method === 'GET') {
-      if (new URL(request.url).searchParams.has('progress')) return Response.json(classification(deps.funnel), { headers })
-      return new Response(assistantPage(deps.who(request) ?? 'portal-admin'), { headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } })
-    }
+    if (showPage) return new Response(null, { status: 302, headers: { ...headers, location: '../?workspace=bft' } })
+    if (!isAdmin(request)) return Response.json({ error: 'Войдите как администратор портала' }, { status: 403, headers })
+    if (request.method === 'GET') return Response.json(classification(deps.funnel), { headers })
     try {
       if (!request.headers.get('content-type')?.startsWith('application/json')) throw new Error('Нужен JSON')
       const body = await request.json() as Input

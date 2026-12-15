@@ -35,7 +35,10 @@ function setup(commands = []) {
 
 test('доступ ко странице, данным и изменениям только после входа администратора', async () => {
   const { route, post, calls, prompts } = setup()
-  for (const suffix of ['', '?progress=1']) assert.equal((await route.fetch(new Request(url + suffix))).status, 403)
+  const entry = await route.fetch(new Request(url))
+  assert.equal(entry.status, 302)
+  assert.equal(entry.headers.get('location'), '../?workspace=bft')
+  assert.equal((await route.fetch(new Request(url + '?progress=1'))).status, 403)
   assert.equal((await post({ action: { tool: 'classify' } }, '')).status, 403)
   assert.deepEqual([calls, prompts], [[], []])
 })

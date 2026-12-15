@@ -7,6 +7,7 @@
  * строкой пресета (customer.patch.yml), а Backlog берёт общий с узлом
  * customer-form (заявку тот создал по первому сообщению).
  */
+import { isOpsAgent, registryLookup } from './ops-workspace.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -40,7 +41,7 @@ export interface BlockLike {
 }
 
 export interface AgentLike {
-  session: { id: string; deriveMessages(): readonly { role: string; content: readonly BlockLike[] }[] }
+  session: { id: string; header?: { cwd?: string }; deriveMessages(): readonly { role: string; content: readonly BlockLike[] }[] }
   inject(message: { id: string; role: 'user'; source: { kind: string; [field: string]: unknown }; content: readonly BlockLike[] }): void
 }
 
@@ -50,16 +51,24 @@ interface ToolContext {
 }
 
 export function apply(ctx: ToolContext): void {
-  const tools = ctx.get('tools') as { register(definition: unknown): () => void }
+  const tools = ctx.get('tools') as { register(definition: unknown, options?: { when(context: { agent: AgentLike }): boolean }): () => void }
+  const intakeOnly = { when: ({ agent }: { agent: AgentLike }) => !isOpsAgent(agent) }
+  ctx.effect(() => tools.register(defineTool({
+    name: 'bft_registry',
+    description: 'Поиск по всем БФТ портала. По номеру вернёт статус и ссылки на документы. Пустой запрос возвращает список.',
+    parameters: { query: optional('Номер, часть названия или статус'), offset: { type: 'number', description: 'Начало следующей страницы' } },
+    output: { schema: { type: 'string' }, render: (_args: unknown, value: string) => [{ type: 'text', text: value }] },
+    execute: registryLookup,
+  }), { when: ({ agent }) => isOpsAgent(agent) }), 'customer-form: bft_registry')
   ctx.effect(() => tools.register(defineTool(materialsTool(sharedMaterials()))), 'customer-form: read_customer_materials')
   ctx.effect(() => tools.register(defineTool(searchConfluenceTool(sharedMaterials()))), 'customer-form: search_confluence')
-  ctx.effect(() => tools.register(defineTool(attachConfluenceTool(sharedMaterials(), sharedBacklog()))), 'customer-form: attach_confluence_page')
-  ctx.effect(() => tools.register(defineTool(similarTool(sharedBacklog()))), 'customer-form: find_similar_requests')
-  ctx.effect(() => tools.register(defineTool(mergeTool(sharedBacklog()))), 'customer-form: merge_into_existing')
-  ctx.effect(() => tools.register(defineTool(confirmDemoTool(ctx, sharedBacklog()))), 'customer-form: confirm_acceptance_demo')
-  ctx.effect(() => tools.register(defineTool(submitTool(sharedBacklog(), sharedMaterials()))), 'customer-form: submit_customer_request')
-  ctx.effect(() => tools.register(defineTool(fastTool(sharedBacklog()))), 'customer-form: create_bft_fast')
-  ctx.effect(() => tools.register(defineTool(confirmFastTool(ctx, sharedBacklog()))), 'customer-form: confirm_bft_fast')
+  ctx.effect(() => tools.register(defineTool(attachConfluenceTool(sharedMaterials(), sharedBacklog())), intakeOnly), 'customer-form: attach_confluence_page')
+  ctx.effect(() => tools.register(defineTool(similarTool(sharedBacklog())), intakeOnly), 'customer-form: find_similar_requests')
+  ctx.effect(() => tools.register(defineTool(mergeTool(sharedBacklog())), intakeOnly), 'customer-form: merge_into_existing')
+  ctx.effect(() => tools.register(defineTool(confirmDemoTool(ctx, sharedBacklog())), intakeOnly), 'customer-form: confirm_acceptance_demo')
+  ctx.effect(() => tools.register(defineTool(submitTool(sharedBacklog(), sharedMaterials())), intakeOnly), 'customer-form: submit_customer_request')
+  ctx.effect(() => tools.register(defineTool(fastTool(sharedBacklog())), intakeOnly), 'customer-form: create_bft_fast')
+  ctx.effect(() => tools.register(defineTool(confirmFastTool(ctx, sharedBacklog())), intakeOnly), 'customer-form: confirm_bft_fast')
 }
 
 /** Диалог как текст: файл полного контекста для PO. */
