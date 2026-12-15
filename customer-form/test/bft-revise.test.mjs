@@ -215,6 +215,22 @@ test('правки подряд: вторая знает изменённые р
   assert.deepEqual(res.sections, two.sections)
 })
 
+test('замечание к строке SMART: модель видит выбранную строку и меняет только её', async () => {
+  const fast = await request()
+  const path = join(fast.dir, 'golden.md')
+  const before = await readFile(path, 'utf8')
+  const quote = 'Обновления на сайте — в течение суток'
+  const text = 'Обновления на сайте — в течение часа'
+  const revision = newRevision([{ section: 'Документ', quote, text, ref: 'inline-smart' }])
+  const llm = fakeLlm([edit(quote, text) + '\n@@@ ОТЧЁТ\n[{"n":1,"status":"applied","note":"Срок уточнён"}]'])
+  const result = await reviseDeep({ model: dshModel(llm, { provider: 'zai-coding', model: 'glm-5.3-flash' }), skillsPath: SKILLS, fast, slug: 'golden', revision, onProgress: async () => {} })
+  assert.equal(result.edits, 1)
+  assert.match(llm.calls[0], /M \(Measurable\)/)
+  assert.doesNotMatch(llm.calls[0], /S \(Specific\)/)
+  const undated = md => md.replace(/^synced: .*$/m, '')
+  assert.equal(undated(await readFile(path, 'utf8')), undated(before.replace(quote, text)))
+})
+
 test('модель не ответила — правит запасная', { skip: !existsSync(GOLDEN) }, async () => {
   const fast = await request()
   const broken = { label: 'haiku', complete: async () => { throw new Error('нет ключа') } }
@@ -379,6 +395,9 @@ test('очередь: то же замечание не ставится вто�
   assert.deepEqual(first.ids, [a.id, a.id])
   const again = planQueue([{ ...a, stage: 'writing' }], queueRemarks([same]))
   assert.deepEqual([again.add.length, again.ids], [0, [a.id]], 'в работе — его id, новой задачи нет')
+  const [inline] = queueRemarks([{ ...remark, ref: 'point-1' }])
+  assert.deepEqual(planQueue([{ ...inline, stage: 'ready' }], [inline]).ids, [inline.id])
+  assert.equal(planQueue([inline], queueRemarks([{ ...remark, ref: 'point-2' }])).add.length, 1)
   const fail = (at) => ({ ...newRevision([remark]), stage: 'failed', error: 'правки не прошли проверку шаблона:\n142: ERROR TR001 x', finishedAt: at })
   const list = [fail('2026-12-04T10:00:00Z'), fail('2026-12-04T10:01:00Z')]
   const refused = planQueue(list, queueRemarks([remark]), '2026-12-04T09:00:00Z')
@@ -394,7 +413,7 @@ test('колонка: не вышедшее замечание само не у�
   const page = withAgent('<html><body></body></html>', { sessionId: 's', store: 'k', reviseUrl: 'r', statusUrl: 's', undoUrl: 'u', sectionUrl: 'x', reviewUrl: 'v', settingsUrl: '', deepAt: null })
   assert.match(page, /FAIL_KEY = CFG\.store \+ "-agent-failed"/)
   assert.match(page, /function pending\(\)\{[^\n]*failed\.indexOf\(c\.ts\) < 0/, 'автоотправка не берёт не вышедшие')
-  assert.match(page, /if\(again\.length\) markFailed\(again\)/)
+  assert.match(page, /if\(again\.length\)\{ markFailed\(again\)/)
   assert.ok(!/sentSet\(\)\.filter\(function\(ts\)\{ return !retry/.test(page), 'неудача больше не снимает отметку «отправлено»')
-  assert.match(page, /list = list \|\| pending\(\)\.concat\(retryable\(\)\)/, 'кнопка — с не вышедшими')
+  assert.match(page, /list \|\| pending\(\)\.concat\(retryable\(\)\)/, 'кнопка — с не вышедшими')
 })

@@ -701,6 +701,7 @@ NOT_TRACKER_PREFIX = frozenset({
     "IPV", "UTC", "GMT", "MSK", "ISBN", "ANSI", "IEEE", "PCI", "DSS", "GOST", "EN",
     "CP", "WIN", "KOI", "BASE", "SLA", "SLO", "API", "CSV", "JSON", "XML", "HTML",
     "CSS", "SQL", "PDF", "PNG", "JPEG", "GIF", "SVG",
+    "INI",  # номер инициативы портала (например INI-177)
 })
 
 WIKI_REF_RE = re.compile(r"\bconfluence\s*[:#]?\s*(\d{4,})\b", re.IGNORECASE)

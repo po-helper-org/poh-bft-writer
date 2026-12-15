@@ -4,7 +4,7 @@
  * - модель чата — модель dsh по умолчанию (`agentDefaultModel`);
  * - модель полного БФТ — отдельно; не выбрана — та же, что у чата;
  * - ИИ-агент правок (ADR-0024): локальные правки — быстрая модель (по умолчанию
- *   Haiku), полное ревью — агент полного ревью (`REVIEW_AGENT`, шлюз агентов из
+ *   GLM Flash при подключённой подписке Z.AI, иначе Haiku), полное ревью — агент полного ревью (`REVIEW_AGENT`, шлюз агентов из
  *   окружения) или любая модель dsh.
  *
  * `saveSelection` пишет в профиль, а профиль пересборка образа засевает
@@ -57,6 +57,12 @@ const pickAgent = (value: unknown): AgentConnection | undefined => {
 
 /** Быстрая модель локальных правок по умолчанию. */
 export const DEFAULT_LOCAL: ModelRoute = { provider: 'requesty', model: 'anthropic/claude-haiku-5-5' }
+/** Явная настройка важнее быстрого маршрута, доступного по подписке портала. */
+export function defaultLocalModel(env = process.env): ModelRoute {
+  if (env.PORTAL_LOCAL_PROVIDER && env.PORTAL_LOCAL_MODEL) return { provider: env.PORTAL_LOCAL_PROVIDER, model: env.PORTAL_LOCAL_MODEL }
+  return env.ZAI_CODING_API_KEY ? { provider: 'zai-coding', model: 'glm-5.3-flash' } : DEFAULT_LOCAL
+}
+
 /** Псевдо-провайдер: полное ревью делает внешний агент (review-agent.ts). */
 export const REVIEW_AGENT = 'review-agent'
 const KEYS = ['chat', 'deep', 'local', 'review'] as const

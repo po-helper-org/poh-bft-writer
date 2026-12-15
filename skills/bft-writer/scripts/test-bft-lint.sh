@@ -33,7 +33,7 @@ done
 # Ссылка на стандарт СТ-MB-02 не содержит отдельного ключа трекера MB-02.
 doc=$(mktemp)
 cp "${GOLDEN[1]}" "$doc"
-printf '\nСтандарт СТ-MB-02. Задача MB-02.\n' >> "$doc"
+printf '\nСтандарт СТ-MB-02. Инициатива INI-177. Задача MB-02.\n' >> "$doc"
 refs=$(python3 "$LINT" "$doc" | grep -c ' LN001 ')
 rm -f "$doc"
 if [ "$refs" -ne 1 ]; then

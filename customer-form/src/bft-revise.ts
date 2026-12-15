@@ -182,6 +182,22 @@ export function scopeFor(doc: string, remark: Remark): MdSection[] {
   return []
 }
 
+/** Однозначная цитата из таблицы привязывает правку к строке, в том числе к строке SMART без ID. */
+function quotedTableRow(doc: string, remark: Remark, sections: readonly MdSection[]): MdSection | undefined {
+  if (!remark.ref || !remark.quote) return undefined
+  const quote = squash(remark.quote.replace(/…$/, ''))
+  if (!quote) return undefined
+  const matches: MdSection[] = []
+  for (const section of sections) {
+    for (const match of doc.slice(section.start, section.end).matchAll(/^\|[^\n]*(?:\n|$)/gm)) {
+      if (!squash(match[0]).includes(quote)) continue
+      const start = section.start + match.index
+      matches.push({ title: section.title, start, end: start + match[0].length })
+    }
+  }
+  return matches.length === 1 ? matches[0] : undefined
+}
+
 const LOCAL_HINT = 'Тебе дан не весь документ, а только раздел(ы), к которым относится замечание. Правь только их: фрагмент «найти» бери из показанного текста, он должен встречаться в нём ровно один раз. Нужна правка в другом разделе — не делай её, а напиши об этом в note. Исключение — ссылки на удалённое требование: их в других разделах агент убирает сам, об этом в note не пиши.'
 
 /** Локальная правка: одно замечание, на входе — только его раздел(ы) и оглавление. */
@@ -489,14 +505,20 @@ export function planQueue(list: readonly Revision[], tasks: readonly Revision[],
   const changedAt = lastChange(list)?.finishedAt ?? ''
   const since = changedAt > bootAt ? changedAt : bootAt
   const waiting = new Map<string, string>()
-  for (const r of list) if (r.kind === 'revise' && isActive(r) && r.remarks[0]) waiting.set(remarkKey(r.remarks[0]), r.id)
+  const queueKey = (r: Remark) => JSON.stringify([r.ref ?? '', remarkKey(r)])
+  for (const r of list) {
+    const remark = r.remarks[0]
+    if (r.kind !== 'revise' || !remark) continue
+    const settled = remark.ref && r.stage === 'ready' && r.results?.[0]?.status !== 'skipped'
+    if (isActive(r) || settled) waiting.set(queueKey(remark), r.id)
+  }
   const add: Revision[] = []
   const ids: string[] = []
   const refused: string[] = []
   for (const task of tasks) {
     const remark = task.remarks[0]
     const key = remark ? remarkKey(remark) : ''
-    const queued = key ? waiting.get(key) : undefined
+    const queued = remark && waiting.get(queueKey(remark))
     if (queued) { ids.push(queued); continue }
     const failed = list.filter((r) => r.kind === 'revise' && r.stage === 'failed' && (r.finishedAt ?? '') > since && r.remarks[0] && remarkKey(r.remarks[0]) === key)
     if (remark && failed.length >= REPEAT_FAILS) {
@@ -504,7 +526,7 @@ export function planQueue(list: readonly Revision[], tasks: readonly Revision[],
       refused.push(`«${remark.text.slice(0, 80)}» уже ${failed.length} раза не прошло на этой версии документа${why ? `: ${why}` : ''} — переформулируйте замечание или поправьте вручную`)
       continue
     }
-    if (key) waiting.set(key, task.id)
+    if (remark) waiting.set(queueKey(remark), task.id)
     add.push(task)
     ids.push(task.id)
   }
@@ -685,8 +707,11 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
   let opened: string[] = []
   let retry: { failed: string[]; errors: string[] } | undefined
   const max = input.rounds ?? 2
+  const row = !review && remark ? quotedTableRow(original, remark, scopeFor(original, remark)) : undefined
+  let rowText = row && original.slice(row.start, row.end)
   for (let round = 1; round <= max; round++) {
-    const scope = review || !remark ? [] : scopeFor(doc, remark)
+    if (row && doc.slice(row.start, row.end) !== rowText) throw new Error('Строка с цитатой изменилась. Выделите её ещё раз.')
+    const scope = row ? [row] : review || !remark ? [] : scopeFor(doc, remark)
     if (round === 1) scopeLabel = scope.length ? scope.map((s) => s.title).join(', ') : 'весь документ'
     const prompt = review ? reviewPrompt(doc, input.since ?? [], retry) : remark ? localPrompt(doc, remark, scope, retry) : revisePrompt(doc, revision.remarks, retry)
     await input.onProgress({ stage: 'writing', model: model.label, scope: scopeLabel, progress: { chars: 0, round } })
@@ -727,6 +752,10 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
     const renum = renumbering(pre, applied.doc)
     if (renum.size) applied = applyScoped(pre, scope, parsed.edits.map((e) => ({ find: e.find, replace: remapIds(e.replace, renum) })))
     doc = applied.doc
+    if (row) {
+      row.end += doc.length - pre.length
+      rowText = doc.slice(row.start, row.end)
+    }
     edits += applied.applied
     changes.push(...applied.changes)
     lastFailed = applied.failed

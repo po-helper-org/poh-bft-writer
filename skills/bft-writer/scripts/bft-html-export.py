@@ -90,6 +90,7 @@ NOT_TRACKER_PREFIX = frozenset({
     "IPV", "UTC", "GMT", "MSK", "ISBN", "ANSI", "IEEE", "PCI", "DSS", "GOST", "EN",
     "CP", "WIN", "KOI", "BASE", "SLA", "SLO", "API", "CSV", "JSON", "XML", "HTML",
     "CSS", "SQL", "PDF", "PNG", "JPEG", "GIF", "SVG",
+    "INI",  # номер инициативы портала (например INI-177)
 })
 
 # «confluence:1000000002», «Confluence 1000000002», «pageId 1000000002» — одной

@@ -38,7 +38,7 @@ import { buildFastFromPrimary, type PrimaryDoc } from './primary.js'
 import { qualityMetrics } from './quality-metrics.js'
 import { parseSources } from './canon-check.js'
 import { customerWordsContext } from './intake.js'
-import { DEFAULT_LOCAL, mergePortalModels, MODELS_ROUTE, readPortalModels, REVIEW_AGENT, sameRoute, writePortalModels, type ModelRoute, type PortalModels } from './models.js'
+import { defaultLocalModel, mergePortalModels, MODELS_ROUTE, readPortalModels, REVIEW_AGENT, sameRoute, writePortalModels, type ModelRoute, type PortalModels } from './models.js'
 import { ADMIN_ONLY_ENDPOINTS, ADMIN_PAGE, ADMIN_STATUS, adminOnlyResponse, adminPage, isAdmin } from './admin.js'
 import { isOpsAgent, opsPrompt, opsRegistry, opsWorkspacePath, opsWorkspaceTitle } from './ops-workspace.js'
 import { siblingHref } from './links.js'
@@ -453,22 +453,22 @@ export function apply(ctx: HarnessContext): void {
   })
   /**
    * Модели ИИ-агента правок (ADR-0024): локальные правки — быстрая модель
-   * (выбор администратора → PORTAL_LOCAL_PROVIDER/MODEL → Haiku), полное ревью —
+   * (выбор администратора → PORTAL_LOCAL_PROVIDER/MODEL → GLM Flash по подписке Z.AI или Haiku), полное ревью —
    * агент полного ревью через шлюз агентов (настроен в окружении) или модель
    * dsh; запасная — модель полного БФТ.
    */
   const reviseModels = (): { local: TextModel; review: TextModel; fallback: TextModel } | undefined => {
     if (!deepRuntime) return undefined
     const fallback = dshModel(deepRuntime.llm, deepRuntime.route())
-    const env = process.env.PORTAL_LOCAL_PROVIDER && process.env.PORTAL_LOCAL_MODEL ? { provider: process.env.PORTAL_LOCAL_PROVIDER, model: process.env.PORTAL_LOCAL_MODEL } : undefined
-    const localRoute = portalModels.local ?? env ?? DEFAULT_LOCAL
+    const localDefault = defaultLocalModel()
+    const localRoute = portalModels.local ?? localDefault
     const agent = reviewAgentFrom(portalModels)
     const choice = portalModels.review
     const review = choice && choice.provider !== REVIEW_AGENT ? dshModel(deepRuntime.llm, choice, 32_000)
       : agent && (!choice || choice.provider === REVIEW_AGENT) ? reviewAgentModel(agent)
         : dshModel(deepRuntime.llm, deepRuntime.route(), 32_000)
     // Локальные правки тоже можно отдать агенту шлюза (выбор администратора).
-    const local = localRoute.provider === REVIEW_AGENT ? (agent ? reviewAgentModel(agent) : dshModel(deepRuntime.llm, env ?? DEFAULT_LOCAL)) : dshModel(deepRuntime.llm, localRoute)
+    const local = localRoute.provider === REVIEW_AGENT ? (agent ? reviewAgentModel(agent) : dshModel(deepRuntime.llm, localDefault)) : dshModel(deepRuntime.llm, localRoute)
     return { local, review, fallback }
   }
   // Источники данных (плагин data-sources): Jira/Confluence перед полным БФТ.
@@ -1177,8 +1177,7 @@ export function apply(ctx: HarnessContext): void {
           deep: portalModels.deep ?? null,
           deepEnv: deepEnv ?? null,
           local: portalModels.local ?? null,
-          localDefault: process.env.PORTAL_LOCAL_PROVIDER && process.env.PORTAL_LOCAL_MODEL
-            ? { provider: process.env.PORTAL_LOCAL_PROVIDER, model: process.env.PORTAL_LOCAL_MODEL } : DEFAULT_LOCAL,
+          localDefault: defaultLocalModel(),
           review: portalModels.review ?? null,
           reviewAgent: (() => {
             const agent = reviewAgentFrom(portalModels)

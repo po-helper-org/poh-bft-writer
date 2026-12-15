@@ -11,6 +11,8 @@
  * Чат портала не нужен: работает и на отдельной ссылке документа.
  */
 
+import { docRevOf } from './doc-sections.js'
+
 export interface AgentLayer {
   sessionId: string
   /** Ключ замечаний страницы ревью (bft-html-export.js): bft-comments-<slug>. */
@@ -159,7 +161,8 @@ function script(cfg: AgentLayer): string {
   function failSet(){ try{ return JSON.parse(get(FAIL_KEY, "[]")) || []; }catch(e){ return []; } }
   function markFailed(ts){ put(FAIL_KEY, JSON.stringify(failSet().filter(function(t){ return ts.indexOf(t) < 0; }).concat(ts).slice(-500))); }
   function unmarkFailed(ts){ put(FAIL_KEY, JSON.stringify(failSet().filter(function(t){ return ts.indexOf(t) < 0; }))); }
-  function pending(){ var sent = sentSet(), failed = failSet(); return comments().filter(function(c){ return !c.closedAt && sent.indexOf(c.ts) < 0 && failed.indexOf(c.ts) < 0; }); }
+  var sending = new Set();
+  function pending(){ var sent = sentSet(), failed = failSet(); return comments().filter(function(c){ return !c.closedAt && !sending.has(c.ts) && sent.indexOf(c.ts) < 0 && failed.indexOf(c.ts) < 0; }); }
   function retryable(){ var failed = failSet(); return comments().filter(function(c){ return !c.closedAt && failed.indexOf(c.ts) >= 0; }); }
   function when(iso){ try{ return new Date(iso).toLocaleString("ru-RU", { day:"numeric", month:"short", hour:"2-digit", minute:"2-digit" }); }catch(e){ return ""; } }
 
@@ -195,33 +198,30 @@ function script(cfg: AgentLayer): string {
 
   // Колонку не открываем: замечание уходит агенту, ход — точкой на кнопке «ИИ-агент»,
   // ошибка — красной точкой и строкой в колонке (владелец: «не нужно каждый раз открывать панель»).
+  var submitted = new Set();
   function send(remarks, onSent, onFail){
     message(""); btn.classList.remove("fail");
     fetch(CFG.reviseUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: CFG.sessionId, remarks: remarks, author: who() }) })
       .then(function(r){ return r.json().then(function(v){ if(!r.ok) throw new Error(v.error || ("HTTP " + r.status)); return v; }); })
-      .then(function(){ onSent && onSent(); btn.classList.add("busy"); poll(true); })
+      .then(function(v){ (v.ids || []).forEach(function(id){ submitted.add(id); }); onSent && onSent(); btn.classList.add("busy"); poll(true); })
       .catch(function(e){ onFail && onFail(); btn.classList.add("fail"); message("Не отправилось: " + e.message); });
   }
-  // Замечания со страницы — агенту. Отмечаем отправленными до ответа (опрос не
-  // отправит их второй раз); не ушли — в «не вышло»: дальше только кнопкой.
+  // Один ref — один POST. До подтверждения сервера замечание остаётся доступно после перезагрузки.
   function sendComments(list){
-    list = list || pending().concat(retryable());
-    if(!list.length) return;
-    var ts = list.map(function(c){ return c.ts; });
-    put(SENT_KEY, JSON.stringify(sentSet().filter(function(t){ return ts.indexOf(t) < 0; }).concat(ts).slice(-500)));
-    unmarkFailed(ts);
-    send(list.map(function(c){ return { section: c.section, quote: c.quote || "", text: c.text, ref: String(c.ts) }; }), null, function(){ markFailed(ts); });
+    (list || pending().concat(retryable())).forEach(function(c){
+      if(sending.has(c.ts)) return;
+      sending.add(c.ts);
+      unmarkFailed([c.ts]);
+      send([{ section: c.section, quote: c.quote || "", text: c.text, ref: String(c.ts) }], function(){
+        sending.delete(c.ts);
+        put(SENT_KEY, JSON.stringify(sentSet().filter(function(t){ return t !== c.ts; }).concat(c.ts).slice(-500)));
+        syncComments();
+      }, function(){ sending.delete(c.ts); markFailed([c.ts]); syncComments(); });
+    });
   }
-  // Новое замечание (выделение, точка у [УТОЧНИТЬ]) уходит агенту сразу.
-  // Те, что лежали до открытия страницы, — кнопкой «Отправить ИИ-агенту» в разделе «Комментарии» колонки.
-  var baseline = null;
-  function autoSend(){
-    if(baseline === null) return;
-    var fresh = pending().filter(function(c){ return baseline.indexOf(c.ts) < 0; });
-    if(fresh.length) sendComments(fresh);
-  }
-  window.addEventListener("storage", function(e){ if(e.key === CFG.store) autoSend(); });
-  setInterval(autoSend, 1000);
+  var baseline = new Set(comments().map(function(c){ return c.ts; }));
+  function autoSend(){ sendComments(pending().filter(function(c){ return !baseline.has(c.ts); })); }
+  var syncComments = function(){};
   function sendText(){
     var t = $("agText").value.trim();
     var submit = $("agSendText");
@@ -242,16 +242,16 @@ function script(cfg: AgentLayer): string {
     var list = $("itemsList"), count = $("cCount");
     if(!list) return;
     $("agCBox").appendChild(list);
-    function sync(){
+    syncComments = function(){
       var n = parseInt(count ? count.textContent : "0", 10) || 0;
       $("agComments").hidden = !n;
       $("agCTotal").textContent = n ? String(n) : "";
       $("agCount").textContent = n ? String(n) : "";
       $("agSendPanel").disabled = !pending().length && !retryable().length;
     }
-    if(count) new MutationObserver(sync).observe(count, { childList: true, characterData: true, subtree: true });
-    new MutationObserver(sync).observe(list, { childList: true });
-    sync();
+    if(count) new MutationObserver(syncComments).observe(count, { childList: true, characterData: true, subtree: true });
+    new MutationObserver(function(){ autoSend(); syncComments(); }).observe(list, { childList: true });
+    syncComments();
   }
   $("agSendPanel").addEventListener("click", function(){ if(pending().length || retryable().length) sendComments(); else message("Все замечания уже у ИИ-агента."); });
 
@@ -422,16 +422,19 @@ function script(cfg: AgentLayer): string {
     var list = comments().map(function(c){ if(refs[String(c.ts)] && !c.closedAt){ changed = true; var x = Object.assign({}, c); x.closedAt = now; x.iteration = 0; return x; } return c; });
     if(changed) put(CFG.store, JSON.stringify(list));
     var again = comments().filter(function(c){ return retry[String(c.ts)] && !c.closedAt; }).map(function(c){ return c.ts; });
-    if(again.length) markFailed(again);
+    if(again.length){ markFailed(again); syncComments(); }
     if(changed && window.bftReview) window.bftReview.render();
   }
 
   // seenAt — версия документа, которую показывает страница; resync — после своей правки
   // принять следующую версию сервера без плашки «Документ обновлён».
   var running = false, timer = null, seenAt = CFG.deepAt, known = null, resync = false;
+  var polling = false, pollAgain = false;
   function poll(now){
     clearTimeout(timer);
+    if(polling){ pollAgain = true; return; }
     var go = function(){
+      polling = true;
       fetch(CFG.statusUrl + "?session=" + encodeURIComponent(CFG.sessionId), { cache: "no-store" })
         .then(function(r){ return r.json(); })
         .then(function(data){
@@ -450,9 +453,10 @@ function script(cfg: AgentLayer): string {
           var first = known === null, prev = known || {};
           known = {};
           data.items.forEach(function(r){ known[r.id] = r.stage; });
-          if(first) return;
+          if(first && !submitted.size) return;
           // Закончилось с прошлого опроса: правка, ревью, откат (новые — тоже: могли пройти между опросами).
-          var done = data.items.filter(function(r){ return (!prev[r.id] || active({ stage: prev[r.id] })) && !active(r); });
+          var done = data.items.filter(function(r){ return (submitted.has(r.id) || (!first && (!prev[r.id] || active({ stage: prev[r.id] })))) && !active(r); });
+          done.forEach(function(r){ submitted.delete(r.id); });
           settleComments(done.filter(function(r){ return r.kind === "revise"; }));
           var changed = done.filter(function(r){ return r.stage === "ready" && (r.kind === "undo" || r.edits); }).reverse();
           if(!changed.length){
@@ -468,7 +472,11 @@ function script(cfg: AgentLayer): string {
           return patch(ids).then(function(ok){ if(!ok) reload(); });
         })
         .catch(function(){})
-        .then(function(){ timer = setTimeout(go, running ? 1500 : 20000); });
+        .then(function(){
+          polling = false;
+          if(pollAgain){ pollAgain = false; poll(true); }
+          else timer = setTimeout(go, running ? 1000 : 20000);
+        });
     };
     if(now) go(); else timer = setTimeout(go, 20000);
   }
@@ -529,8 +537,8 @@ function script(cfg: AgentLayer): string {
   }
   function start(){
     reopenUnsent();
-    baseline = pending().map(function(c){ return c.ts; });
     moveComments();
+    autoSend();
     placeDot();
     try{
       var y = sessionStorage.getItem("bft-agent-scroll");
@@ -541,7 +549,7 @@ function script(cfg: AgentLayer): string {
     poll(true);
   }
   // После скрипта страницы ревью: он закрывает замечания и рисует «Комментарии».
-  if(document.readyState === "complete") setTimeout(start, 0); else window.addEventListener("load", function(){ setTimeout(start, 0); });
+  if(document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();
 </script>`
 }
@@ -552,6 +560,29 @@ export function agentLayer(cfg: AgentLayer): string {
 }
 
 export function withAgent(page: string, cfg: AgentLayer): string {
+  // Перенос заявки копирует готовый экспорт побайтно. Привязываем и старый скрипт
+  // к получателю до его первого чтения localStorage. Исходный документ остаётся независимым.
+  const rev = docRevOf(page)
+  page = page.replace(/^(  var STORE_KEY = )("bft-comments-(?:[^"\\]|\\.)*");(?=\r?\n  var DOC_NAME = )/m, (line, declaration: string, literal: string) => {
+    const source = JSON.parse(literal) as string
+    if (source === cfg.store) return line
+    const safe = (s: string) => JSON.stringify(s).replace(/</g, '\\u003c')
+    return declaration + safe(cfg.store) + `;
+  (function(){
+    try {
+      var old = ${safe(source)};
+      if(localStorage.getItem(old + "-rev") !== ${safe(rev ?? '')}) return;
+      var migrated = STORE_KEY + "-imported-" + old;
+      if(localStorage.getItem(migrated)) return;
+      var read = function(k){ return JSON.parse(localStorage.getItem(k) || "[]"); };
+      var list = read(STORE_KEY);
+      var seen = new Set(list.map(function(c){ return c.ts; }).concat(read(old + "-agent-sent"), read(old + "-agent-failed")));
+      var pending = read(old).filter(function(c){ return !c.closedAt && !seen.has(c.ts); });
+      if(pending.length) localStorage.setItem(STORE_KEY, JSON.stringify(list.concat(pending)));
+      localStorage.setItem(migrated, "1");
+    } catch(e){}
+  })();`
+  })
   const at = page.lastIndexOf('</body>')
   return at < 0 ? page + agentLayer(cfg) : page.slice(0, at) + agentLayer(cfg) + page.slice(at)
 }

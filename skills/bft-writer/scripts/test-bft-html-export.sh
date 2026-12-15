@@ -182,7 +182,7 @@ render "$LEGACY" "legacy" && {
     fails=$((fails + 1))
   fi
   # Стандарты и кодировки той же формы ссылкой стать не должны.
-  if grep -qE 'href="https://jira[^"]*(UTF-8|RFC-4180)"' "$TMP/legacy.html"; then
+  if grep -qE 'href="https://jira[^"]*(UTF-8|RFC-4180|INI-177)"' "$TMP/legacy.html"; then
     echo "FAIL  UTF-8/RFC-4180 приняты за ключ трекера"
     fails=$((fails + 1))
   else
