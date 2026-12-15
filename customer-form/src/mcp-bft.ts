@@ -3,11 +3,10 @@
  * заявка → сценарий приёмки → бриф (первичные требования) → полный БФТ →
  * форма вопросов → выгрузка для Confluence.
  *
- * Текст пишет модель агента (его токены). Знания и качество — в портале:
+ * Текст пишет модель выбранного плательщика. Знания и качество — в портале:
  * методология и шаблоны навыков, память организации (Кортекс), поиск по
  * Jira/Confluence через шлюз только на чтение, проверки канона и линтер,
- * хранение, заявка в трекере, форма вопросов, выгрузка. Модель портала в
- * цикле MCP не вызывается. В Confluence публикует сам агент своим Atlassian MCP.
+ * хранение, заявка в трекере, форма вопросов, выгрузка. В режиме portal модель вызывает DSH. В Confluence публикует сам агент своим Atlassian MCP.
  */
 import { linkedConfluence, recordConfluenceReference } from './request-references.js'
 import { randomUUID } from 'node:crypto'
@@ -15,7 +14,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { approveFast, FAST_ROOT, fastFiles, fastPageUrl, fastSlug, fastState, portalUrl, SKILLS_PATH } from './bft-fast.js'
-import { deepFiles, deepJudge, failDeep, finishDeep, readDeepState, saveDeepState, type DeepJudgeInput, type DeepState, type DeepTrail, type PreviousAttempt } from './bft-deep.js'
+import { deepFiles, readDeepState, type DeepJudgeInput, type DeepState } from './bft-deep.js'
 import { contextMapMarkdown, cortexBrief, relevantBrief, type CortexBrief } from './cortex.js'
 import { buildFastFromPrimary, cortexQuery, primaryErrors, type PrimaryArgs, type PrimaryDoc } from './primary.js'
 import { demoIntake, glossaryOf, mergeIntake } from './intake.js'
@@ -27,8 +26,12 @@ import { attachAcceptancePage, DEMO_PARAMS, FAST_PARAMS, MCP_SESSION_PREFIX, pub
 import type { McpCaller, McpPrompt, McpResource, McpTool } from './mcp-server.js'
 import { boardSavedAt, confluenceComment, planFiles, readPlan } from './plan.js'
 
+import type { GenerationStatus, Lifecycle } from './lifecycle.js'
+import { prepareClientBft, submitClientBft } from './mcp-client-build.js'
+
 /** Что MCP берёт у узла портала (замыкания index.ts). */
 export interface BftMcpDeps {
+  generation: Pick<Lifecycle, 'startGeneration' | 'generationStatus' | 'submitGeneration'>
   backlog: Backlog
   /** Поиск и чтение Confluence шлюзом только на чтение; undefined — источники не подключены. */
   confluence(): ConfluenceSource | undefined
@@ -75,13 +78,13 @@ const withRequest = (params: Record<string, Param>): Record<string, unknown> => 
 // ── Путеводитель ────────────────────────────────────────────────────────────
 
 export const MCP_INSTRUCTIONS = `«Система БФТ» — подготовка бизнес-функциональных требований (БФТ) по корпоративной методологии.
-Пишешь тексты ты (своей моделью). Портал даёт знания организации (память Кортекса, ИТ-ландшафт, Jira/Confluence), шаблоны и проверки канона, хранит заявку и документы.
-Цикл: bft_start_request → (bft_get_context, bft_search_confluence, bft_attach_confluence_page) → bft_set_acceptance_demo → bft_submit_request → bft_create_brief → bft_approve_brief → bft_prepare_full_bft → bft_submit_full_bft (повторяй до «принят») → bft_create_form → bft_export_for_confluence → публикация своим Atlassian MCP → bft_record_publication.
+На «Сгенерируй БФТ» вызывай bft_generate. По умолчанию текст полного БФТ пишет модель портала, для оплаты клиентом явно задай mode=client. Портал даёт знания организации (память Кортекса, ИТ-ландшафт, Jira/Confluence), шаблоны и проверки канона, хранит заявку и документы.
+Цикл: bft_start_request → (bft_get_context, bft_search_confluence, bft_attach_confluence_page) → bft_set_acceptance_demo → bft_submit_request → bft_create_brief → bft_approve_brief → bft_generate → bft_generation_status (в client: bft_submit_generated) → bft_create_form → bft_export_for_confluence → публикация своим Atlassian MCP → bft_record_publication.
 Подробно — промт bft_full_cycle или ресурс bft://guide. Ты — стенограф заказчика: только его слова и материалы, каждое требование с цитатой; чего он не сказал — в открытые вопросы, не додумывай.`
 
 const GUIDE = `# Полный цикл БФТ через MCP «Система БФТ»
 
-Ты ведёшь заказчика от идеи до документа. Пишешь ты; портал проверяет и хранит. Говори с заказчиком по-русски, простыми словами, по одному-два вопроса за раз.
+Ты ведёшь заказчика от идеи до документа. Полный БФТ генерируется через bft_generate; портал проверяет и хранит. Говори с заказчиком по-русски, простыми словами, по одному-два вопроса за раз.
 
 ## 1. Заявка — bft_start_request
 Передай первое обращение заказчика дословно (customer_text). Портал заведёт заявку в трекере и вернёт request_id и что о теме знает организация (люди и зоны влияния, процессы, системы, термины, прошлые БФТ). Дальнейшие реплики заказчика передавай дословно в bft_add_customer_words — это стенограмма для PO и источник цитат.
@@ -101,7 +104,9 @@ const GUIDE = `# Полный цикл БФТ через MCP «Система Б
 ## 6. Согласование брифа — bft_approve_brief
 Только после явного «да, верно» заказчика (customer_confirmed=true).
 
-## 7. Полный БФТ — bft_prepare_full_bft → bft_submit_full_bft
+## 7. Полный БФТ — bft_generate и bft_generation_status. В режиме client дождись awaiting_client, выполни задание и сдай его через bft_submit_generated.
+
+Ручной клиентский цикл для совместимости — bft_prepare_full_bft → bft_submit_full_bft.
 prepare: дай 3–5 поисковых запросов по-русски (1–4 слова, предмет заявки или имя системы) — портал найдёт в Jira/Confluence связанное и вернёт ЗАДАНИЕ: системную инструкцию (правила канона и образец) и входные данные. Сгенерируй канон строго по заданию и передай целиком в bft_submit_full_bft. Портал прогонит линтер и проверки канона: ошибки — исправь канон целиком и отправь снова (до «принят»). Не выдумывай факты: чего нет во входе — [УТОЧНИТЬ у <кого>: вопрос?].
 
 ## 8. Форма вопросов — bft_create_form
@@ -132,8 +137,6 @@ function briefMarkdown(brief: CortexBrief | undefined): string {
 
 const deepStateLabel = (state?: DeepState) => !state ? 'не собирался' : state.stage === 'ready' ? 'готов' : state.stage === 'building' ? 'в работе у агента' : 'не принят'
 
-interface McpDeepRun { input: DeepJudgeInput; sourcesPath: string; startedAt: string; attempts: number; trail: DeepTrail; previous?: PreviousAttempt }
-const deepRunPath = (dir: string) => join(dir, 'mcp-deep.json')
 const conversationPath = (dir: string) => join(dir, 'mcp-conversation.md')
 
 /** Инструменты, промт и ресурсы MCP «Система БФТ». */
@@ -176,7 +179,64 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
     ].filter(Boolean).join('\n')
   }
 
+  const generationTarget = async (args: Record<string, unknown>, caller: McpCaller) => {
+    const id = str(args.request_id)
+    if (!/^#?[1-9]\d*$/.test(id)) return own(args, caller)
+    const taskId = Number(id.replace('#', ''))
+    const operator = (process.env.BFT_MCP_OPERATOR_USERS ?? '').split(',').some(user => user.trim() === caller.user && !!caller.user)
+    const ids = operator ? await backlog.sessionIds() : Object.entries(owners()).filter(([, r]) => r.user === caller.user).map(([id]) => id)
+    for (const sessionId of ids) {
+      const ticket = await backlog.find(sessionId)
+      if (ticket?.taskId === taskId) {
+        const slug = fastSlug(taskId)
+        return { ticket, slug, files: fastFiles(FAST_ROOT, slug), sessionId }
+      }
+    }
+    throw new Error('Заявка не найдена или недоступна.')
+  }
+  const generationSchema = (params: Record<string, Param>) => withRequest({
+    request_id: { ...REQUEST_ID, description: 'Номер заявки DSH или свой request_id (mcp-…).' }, ...params,
+  })
+  const generationKey = { type: 'string', required: true, description: 'Ключ запуска из ответа bft_generate.' }
+  const receipt = (sessionId: string, status?: GenerationStatus) => {
+    if (!status) throw new Error('Запуск с таким ключом не найден.')
+    return JSON.stringify({ ...status, document_url: fastPageUrl(sessionId) })
+  }
   const tools: McpTool[] = [
+    {
+      name: 'bft_generate', title: 'Сгенерируй БФТ',
+      description: 'Запустить полный БФТ по согласованному брифу через Temporal. portal (по умолчанию) — модель и токены DSH; client — токены модели клиента, дождитесь awaiting_client и сдайте канон. При обрыве повторите те же аргументы.',
+      inputSchema: generationSchema({ mode: { type: 'string', enum: ['portal', 'client'] }, request_key: { type: 'string', description: 'Для намеренно новой сборки задайте новый ключ (1–64 ASCII букв, цифр, точек, дефисов или подчёркиваний).' }, search_queries: { type: 'array', items: { type: 'string' }, description: 'Поисковые запросы для клиентского режима.' } }),
+      async call(args, caller) {
+        const { ticket, slug, files, sessionId } = await generationTarget(args, caller)
+        const mode = args.mode ?? 'portal'
+        if (mode !== 'portal' && mode !== 'client') throw new Error('Допустимые режимы: portal, client.')
+        const requestKey = args.request_key ?? 'default'
+        if (typeof requestKey !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(requestKey)) throw new Error('Недопустимый request_key.')
+        const fast = await fastState(files)
+        if (!fast?.approvedAt) throw new Error('Сначала требуется согласованный бриф в DSH.')
+        const key = `${fast.rev}:${mode}:${requestKey}`
+        return receipt(sessionId, await deps.generation.startGeneration({ taskId: ticket.taskId, slug, sessionId, revision: fast.rev, key, mode, queries: strs(args.search_queries).slice(0, 6).map(q => q.slice(0, 250)) }))
+      },
+    },
+    {
+      name: 'bft_generation_status', description: 'Проверить принятый запуск Temporal. В awaiting_client прочитайте задание, выполните его своей моделью и вызовите bft_submit_generated.',
+      inputSchema: generationSchema({ key: generationKey }),
+      async call(args, caller) {
+        const { ticket, sessionId } = await generationTarget(args, caller)
+        return receipt(sessionId, await deps.generation.generationStatus(ticket.taskId, str(args.key)))
+      },
+    },
+    {
+      name: 'bft_submit_generated', description: 'Сдать полный канон клиентской генерации в Temporal. После приёма проверьте bft_generation_status и исправьте замечания DSH.',
+      inputSchema: generationSchema({ key: generationKey, canon: { type: 'string', required: true } }),
+      async call(args, caller) {
+        const { ticket, sessionId } = await generationTarget(args, caller)
+        const canon = str(args.canon)
+        if (canon.trim().length < 500 || Buffer.byteLength(canon) > 1_000_000) throw new Error('Нужен канон от 500 знаков до 1 МБ.')
+        return receipt(sessionId, await deps.generation.submitGeneration(ticket.taskId, str(args.key), canon))
+      },
+    },
     {
       name: 'bft_start_request',
       title: 'Новая заявка на БФТ',
@@ -337,7 +397,7 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
     },
     {
       name: 'bft_approve_brief',
-      description: 'Шаг 6. Заказчик согласовал бриф: отметка в заявке. Только после его явного согласия. Полный БФТ модель портала не собирает — дальше bft_prepare_full_bft.',
+      description: 'Шаг 6. Заказчик согласовал бриф: отметка в заявке. Только после его явного согласия. Дальше bft_generate.',
       inputSchema: withRequest({ customer_confirmed: { type: 'boolean', required: true, description: 'Заказчик явно согласовал бриф' } }),
       async call(args, caller) {
         if (args.customer_confirmed !== true) throw new Error('Согласовать можно только после явного согласия заказчика (customer_confirmed=true).')
@@ -345,7 +405,7 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
         if (!(await fastState(files))) throw new Error('Бриф ещё не собран — сначала bft_create_brief.')
         const state = await approveFast(files)
         void backlog.comment(ticket, `<p><strong>✅ Бриф согласован заказчиком</strong> (через ИИ-агента, MCP) — ${moscowTime(state.approvedAt!)}</p><p>Документ: ${slug}-fast.html во вложениях.</p>`).catch(() => undefined)
-        return 'Бриф согласован. Дальше: bft_prepare_full_bft с 3–5 поисковыми запросами по теме заявки.'
+        return 'Бриф согласован. Дальше: bft_generate (portal или client).'
       },
     },
     {
@@ -354,24 +414,8 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
       description: 'Шаг 7а. Портал ищет связанное в Jira/Confluence по твоим запросам, собирает вход (бриф, слова заказчика, память организации, найденное, ответы формы) и возвращает ЗАДАНИЕ: системную инструкцию с правилами канона и образцом и пользовательскую часть. Сгенерируй канон своей моделью строго по заданию и передай в bft_submit_full_bft. Повторный вызов — новое задание (например, после ответов в форме).',
       inputSchema: withRequest({ search_queries: { type: 'array', required: true, items: { type: 'string' }, description: '3–5 поисковых запросов по-русски, 1–4 слова: предмет заявки или имя системы; один — о том, как это устроено сейчас' } }),
       async call(args, caller) {
-        const { sessionId, ticket, files } = await own(args, caller)
-        const fast = await fastState(files)
-        if (!fast?.approvedAt) throw new Error('Бриф не согласован — сначала bft_approve_brief.')
-        const prepared = await deps.deepInput(ticket, sessionId, strs(args.search_queries).slice(0, 6))
-        const judge = await deepJudge(prepared.input)
-        const startedAt = new Date().toISOString()
-        const run: McpDeepRun = { input: prepared.input, sourcesPath: prepared.sourcesPath, startedAt, attempts: 0, trail: { lintErrorsByAttempt: [], checkErrorsByAttempt: [], warnings: [], fixes: [] } }
-        await writeFile(deepRunPath(files.dir), JSON.stringify(run), 'utf8')
-        // Готовый документ остаётся у заказчика, пока новый канон не принят; первый — «собирается».
-        const current = await readDeepState(deepFiles(files, fastSlug(ticket.taskId)))
-        if (current?.stage !== 'ready') await saveDeepState(deepFiles(files, fastSlug(ticket.taskId)), { stage: 'building', startedAt })
-        const prompt = judge.prompt()
-        const found = prepared.input.sources
-        return [
-          `Задание на полный БФТ по заявке #${ticket.taskId}. Источники: ${found ? `${found.source || 'Jira/Confluence'}, находок ${found.count} (${found.mode})` : 'не подключены'}.`,
-          'Сгенерируй канон своей моделью: SYSTEM — как системную инструкцию, USER — как задание. Верни только канон (markdown) целиком в bft_submit_full_bft. Шапку и блок «Продолжить» портал добавит сам.',
-          '', '=== SYSTEM ===', prompt.system, '', '=== USER ===', prompt.user,
-        ].join('\n')
+        const { sessionId, ticket } = await own(args, caller)
+        return prepareClientBft(deps, sessionId, ticket, strs(args.search_queries).slice(0, 6))
       },
     },
     {
@@ -379,48 +423,10 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
       description: 'Шаг 7б. Сдать канон полного БФТ, сгенерированный по заданию bft_prepare_full_bft. Портал применяет автоправки, линтер шаблона и проверки канона. Ошибки — вернутся списком: исправь канон целиком и сдай снова. Принят — страница ревью, выгрузка, вложение в заявку.',
       inputSchema: withRequest({ canon: { type: 'string', required: true, description: 'Канон полного БФТ (markdown) целиком' } }),
       async call(args, caller) {
-        const { ticket, files, slug } = await own(args, caller)
-        const run = await readFile(deepRunPath(files.dir), 'utf8').then((t) => JSON.parse(t) as McpDeepRun & { acceptedAt?: string }, () => undefined)
-        if (!run) throw new Error('Сначала bft_prepare_full_bft — задание на полный БФТ.')
-        if (run.acceptedAt) throw new Error('Канон по этому заданию уже принят. Новая версия (правки, ответы формы) — сначала bft_prepare_full_bft.')
-        const canon = str(args.canon)
-        if (canon.trim().length < 500) throw new Error('canon — полный текст канона по заданию (markdown), не короче 500 знаков.')
-        const judge = await deepJudge(run.input)
-        run.attempts += 1
-        // С третьей сдачи пробел покрытия и строка plantuml уходят в замечания, а не держат документ (как у модели портала).
-        // Проверка пишет документ на место принятого: не прошла — принятый возвращается как был.
-        const accepted = (await readDeepState(judge.files))?.stage === 'ready' ? await readFile(judge.files.md, 'utf8').catch(() => undefined) : undefined
-        const verdict = await judge.judge(canon, run.attempts >= 3)
-        if (!verdict.ok && accepted !== undefined) await writeFile(judge.files.md, accepted, 'utf8')
-        run.trail.lintErrorsByAttempt.push(verdict.lintErrors)
-        run.trail.checkErrorsByAttempt.push(verdict.checkErrors)
-        run.trail.warnings = verdict.warnings
-        run.trail.fixes = verdict.fixes
-        if (!verdict.ok) {
-          run.previous = verdict.previous
-          await writeFile(deepRunPath(files.dir), JSON.stringify(run), 'utf8')
-          if (run.attempts >= 6 && accepted === undefined) {
-            await failDeep(run.input, judge.files, judge.fastMd, run.trail, run.attempts, run.startedAt, verdict.previous.errors)
-            throw new Error(`Канон не прошёл проверку за ${run.attempts} сдач — сборка отмечена неудачной. Начни заново с bft_prepare_full_bft.\n\nОшибки:\n${verdict.previous.errors}`)
-          }
-          throw new Error([
-            `Канон не принят (сдача ${run.attempts}): ошибок ${verdict.errors.length}. Исправь их и сдай канон ЦЕЛИКОМ снова.`,
-            '', 'Ошибки:', verdict.previous.errors,
-            verdict.previous.warnings ? `\nЗамечания (исправь, если не противоречит правилам):\n${verdict.previous.warnings}` : '',
-          ].join('\n'))
-        }
-        const state = await finishDeep(run.input, judge, verdict.canon, run.trail, run.attempts, run.startedAt)
-        await writeFile(deepRunPath(files.dir), JSON.stringify({ ...run, acceptedAt: state.finishedAt }), 'utf8')
-        void deps.reportDeep(ticket, state, run.sourcesPath)
-        const metrics = state.quality?.metrics as Record<string, unknown> | undefined
-        return [
-          `Полный БФТ принят (сдача ${run.attempts}) и приложен к заявке #${ticket.taskId}.`,
-          `Страница документа: ${fastPageUrl(str(args.request_id))}`,
-          `Выгрузка: ${['docx', 'pdf', 'md'].map((f) => portalUrl(`/api/customer-form.bftDownload?session=${encodeURIComponent(str(args.request_id))}&doc=deep&format=${f}`)).join(' · ')}`,
-          `Вопросов к согласованию: ${state.questions?.length ?? 0}. Замечаний: ${verdict.warnings.length}.`,
-          metrics ? `Метрики качества: ${JSON.stringify(metrics).slice(0, 600)}` : '',
-          `Дальше: bft_create_form (вопросы заказчику и командам), затем bft_export_for_confluence. Документ: ${slug}.md`,
-        ].filter(Boolean).join('\n')
+        const { sessionId, ticket } = await own(args, caller)
+        const result = await submitClientBft(deps, sessionId, ticket, str(args.canon))
+        if (result.stage !== 'ready') throw new Error(result.detail)
+        return result.detail
       },
     },
     {

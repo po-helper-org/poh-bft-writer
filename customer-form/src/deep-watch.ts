@@ -33,7 +33,7 @@ export function isStaleDeep(state: Pick<DeepState, 'stage' | 'startedAt'> | unde
 export async function failStaleDeep(files: DeepFiles, running: boolean, now = Date.now(), staleMs = DEEP_STALE_MS): Promise<DeepState | undefined> {
   const state = await readDeepState(files)
   if (!isStaleDeep(state, now, running, staleMs)) return state
-  const failed: DeepState = { stage: 'failed', startedAt: state!.startedAt, finishedAt: new Date(now).toISOString(), error: staleDeepError(Math.round(staleMs / 60_000)) }
+  const failed: DeepState = { stage: 'failed', startedAt: state!.startedAt, finishedAt: new Date(now).toISOString(), retryable: true, error: staleDeepError(Math.round(staleMs / 60_000)) }
   await saveDeepState(files, failed)
   return failed
 }

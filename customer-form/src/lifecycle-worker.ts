@@ -6,13 +6,14 @@
  * Temporal недоступен — повторяем подключение раз в 30 с; портал работает дальше. Модуль
  * воркера (нативный) грузится лениво: не загрузился — портал без активностей, с записью в журнал.
  */
+import type { GenerationJob, ClientVerdict } from './lifecycle.js'
 import { dataConverterFromEnv } from './temporal-codec.js'
 
 export const PORTAL_TASK_QUEUE = 'bft-portal'
 
 export interface RebuildRequest { taskId: number; slug: string; sessionId: string; lastSubmitAt: string }
 export interface RebuildResult { started: boolean; reason?: string }
-export interface DeepBuildRequest { taskId: number; slug: string; sessionId: string; startedAt: string; reason: string; lastSubmitAt?: string }
+export interface DeepBuildRequest { taskId: number; slug: string; sessionId: string; startedAt: string; reason: string; revision?: string; lastSubmitAt?: string }
 export interface DeepBuildResult { stage: 'ready' | 'failed' | 'skipped'; startedAt: string; finishedAt?: string; error?: string; reason?: string }
 export interface MoveTicketRequest {
   taskId: number; to: string; from: string; reason: string
@@ -27,6 +28,8 @@ export interface PortalActivities {
   /** Шаг 2: для историй, начатых до шага 3. */
   rebuildFromAnswers(request: RebuildRequest): Promise<RebuildResult>
   buildDeep(request: DeepBuildRequest): Promise<DeepBuildResult>
+  prepareMcpClient(job: GenerationJob): Promise<string>
+  validateMcpClient(job: GenerationJob, canon: string): Promise<ClientVerdict>
   moveTicket(request: MoveTicketRequest): Promise<MoveTicketResult>
 }
 

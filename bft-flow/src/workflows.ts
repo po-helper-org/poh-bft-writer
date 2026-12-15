@@ -272,3 +272,5 @@ export async function BftLifecycle(input: LifecycleInput): Promise<LifecycleStat
 // Отправка БФТ в Confluence (ADR-0028) — отдельный короткий workflow на каждую отправку.
 export { ConfluenceCheck, ConfluenceLookup, ConfluencePublish, progressQuery } from './publish.js'
 export { JiraCheck, JiraProjects, JiraShip, jiraProgressQuery } from './jira.js'
+
+export { McpBftGeneration } from "./mcp-generation.js"

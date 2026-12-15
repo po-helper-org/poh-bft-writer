@@ -7,7 +7,8 @@
  *
  * Схема событий — bft-flow/src/events.ts; здесь копия того, что шлёт портал.
  */
-import { Client, Connection } from '@temporalio/client'
+import { Client, Connection, type WorkflowClient, WorkflowUpdateFailedError, WithStartWorkflowOperation } from '@temporalio/client'
+import { createHash } from 'node:crypto'
 import { dataConverterFromEnv } from './temporal-codec.js'
 
 export const TASK_QUEUE = 'bft-flow'
@@ -56,6 +57,18 @@ const RETRY_AFTER_MS = 30_000
 /** Исход отправки события в цикл заявки (Lifecycle.deliver). */
 export type LifecycleDelivery = 'delivered' | 'closed' | 'failed'
 
+export interface GenerationInput {
+  taskId: number; slug: string; sessionId: string; revision: string
+  key: string; mode: 'portal' | 'client'; queries: string[]
+}
+export interface GenerationJob extends GenerationInput { startedAt: string }
+export interface GenerationStatus {
+  key: string; mode: GenerationInput['mode']
+  stage: 'queued' | 'building' | 'awaiting_client' | 'validating' | 'ready' | 'failed'
+  detail?: string
+}
+export interface ClientVerdict { stage: 'ready' | 'awaiting_client' | 'failed'; detail: string }
+
 export class Lifecycle {
   private client?: Promise<Client>
   private failedAt = 0
@@ -82,6 +95,36 @@ export class Lifecycle {
       })
     }
     return this.client.catch(() => undefined)
+  }
+
+  private async generationCall<T>(call: (workflow: WorkflowClient) => Promise<T>): Promise<T> {
+    const client = await this.connect()
+    if (!client) throw new Error('Нет соединения с Temporal. Повторите команду с тем же ключом.')
+    try {
+      return await client.withDeadline(Date.now() + 20_000, () => call(client.workflow))
+    } catch (err) {
+      if (err instanceof WorkflowUpdateFailedError && err.cause instanceof Error) throw new Error(err.cause.message)
+      throw err
+    }
+  }
+
+  async startGeneration(input: GenerationInput): Promise<GenerationStatus> {
+    return this.generationCall(workflow => workflow.executeUpdateWithStart('generate', {
+      args: [input],
+      startWorkflowOperation: new WithStartWorkflowOperation('McpBftGeneration', {
+        workflowId: `bft-generation-${input.taskId}`, taskQueue: TASK_QUEUE,
+        args: [input.taskId], workflowIdConflictPolicy: 'USE_EXISTING',
+      }),
+    }))
+  }
+
+  async generationStatus(taskId: number, key: string): Promise<GenerationStatus | undefined> {
+    return this.generationCall(workflow => workflow.getHandle(`bft-generation-${taskId}`).query('generationStatus', key))
+  }
+
+  async submitGeneration(taskId: number, key: string, canon: string): Promise<GenerationStatus> {
+    const digest = createHash('sha256').update(canon).digest('hex')
+    return this.generationCall(workflow => workflow.getHandle(`bft-generation-${taskId}`).executeUpdate('submitCanon', { args: [{ key, canon, digest }] }))
   }
 
   /** Событие заявки → её цикл (заводит цикл, если его ещё нет). false — не доставлено (дошлём позже). */

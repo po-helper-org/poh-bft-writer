@@ -45,7 +45,8 @@ import { isMcpSession } from './request-flow.js'
 import { authMode, McpTokens, SESSION_COOKIE, sessionCookie, Users, whoIs } from './access.js'
 import { accessPage, freshTokenBlock, loginPage, usersPage } from './access-page.js'
 import { mcpHandler } from './mcp-server.js'
-import { bftMcp, MCP_INSTRUCTIONS } from './mcp-bft.js'
+import { clientGenerationActivities } from './mcp-client-build.js'
+import { bftMcp, type BftMcpDeps, MCP_INSTRUCTIONS } from './mcp-bft.js'
 import { bftCard, type BftCard, type BftState } from './bft-list.js'
 import { assistantRoute } from './assistant.js'
 import { mergePortalRequests, type AssistantBoard } from './assistant-data.js'
@@ -599,7 +600,7 @@ export function apply(ctx: HarnessContext): void {
   /** ИИ-агент правок (ADR-0021): одна правка на заявку за раз. */
   const reviseRunning = new Set<string>()
   /** Собрать полный БФТ в этом процессе и дождаться конца (из активности цикла или без Temporal). */
-  const runDeepNow = async (ticket: Ticket, sessionId: string, runtime: DeepRuntime, startedAt: string): Promise<DeepState> => {
+  const runDeepNow = async (ticket: Ticket, sessionId: string, runtime: DeepRuntime, startedAt: string, durable = false): Promise<DeepState> => {
     const slug = fastSlug(ticket.taskId)
     const fast = fastFiles(FAST_ROOT, slug)
     const progress: DeepProgress = { steps: ['Сбор контекста заявки и поиск по источникам.'], model: '', output: '' }
@@ -614,7 +615,7 @@ export function apply(ctx: HarnessContext): void {
       await reportDeep(backlog, ticket, slug, deepFiles(fast, slug), state, sources ? sourcesPath : undefined)
       return state
     } catch (e) {
-      await settleSkippedDeep(deepFiles(fast, slug), startedAt, e instanceof Error ? e.message : String(e))
+      if (!durable) await settleSkippedDeep(deepFiles(fast, slug), startedAt, e instanceof Error ? e.message : String(e))
       throw e
     } finally {
       deepRunning.delete(slug)
@@ -718,13 +719,13 @@ export function apply(ctx: HarnessContext): void {
       await settleSkippedDeep(deepFiles(fastFiles(FAST_ROOT, slug), slug), req.startedAt, reason).catch(() => undefined)
       return { stage: 'skipped', startedAt: req.startedAt, reason }
     }
-    if (isMcpSession(req.sessionId)) return skipped('заявку MCP собирает внешний агент')
+    if (isMcpSession(req.sessionId) && req.reason !== 'mcp-portal') return skipped('заявку MCP собирает внешний агент')
     const { Context } = await import('@temporalio/activity')
     const activity = Context.current()
     const beat = setInterval(() => activity.heartbeat(), 20_000)
     try {
       const ticket = await backlog.find(req.sessionId)
-      if (!ticket) return skipped('заявка не найдена в трекере')
+      if (!ticket || ticket.taskId !== req.taskId) return skipped('заявка не найдена в трекере')
       const files = deepFiles(fastFiles(FAST_ROOT, slug), slug)
       let done = await readDeepState(files)
       while (deepRunning.has(slug) || reviseRunning.has(slug)) {
@@ -733,9 +734,16 @@ export function apply(ctx: HarnessContext): void {
         done = await readDeepState(files)
       }
       if (done && done.startedAt > req.startedAt) return skipped('начата более новая сборка')
-      if (done && done.startedAt === req.startedAt && (done.stage === 'ready' || done.stage === 'failed')) {
+      const durable = req.reason === 'mcp-portal'
+      const retryTemporary = durable && activity.info.attempt <= 3
+      if (done && done.startedAt === req.startedAt && (done.stage === 'ready' || (done.stage === 'failed' && !(retryTemporary && done.retryable)))) {
         forgetRequest(slug, req.startedAt)
         return { stage: done.stage, startedAt: req.startedAt, ...(done.finishedAt ? { finishedAt: done.finishedAt } : {}), ...(done.error ? { error: done.error } : {}) }
+      }
+      if (durable) {
+        const brief = await fastState(fastFiles(FAST_ROOT, slug))
+        if (!brief?.approvedAt || brief.rev !== req.revision) return skipped('Версия согласованного брифа изменилась.')
+        if (deepRunning.has(slug) || reviseRunning.has(slug)) throw new Error('Документ меняется. Повторим сборку позже.')
       }
       if (req.lastSubmitAt) {
         // Ответы уже учтены ГОТОВОЙ сборкой, начатой после них, — повторять не нужно. «building»
@@ -746,7 +754,8 @@ export function apply(ctx: HarnessContext): void {
       if (!deepRuntime) throw new Error('модель портала недоступна (ctx.llm)')
       console.error(`[customer-form] bft-deep ${slug}: сборка по циклу заявки (${req.reason}, попытка ${activity.info.attempt})`)
       forgetRequest(slug, req.startedAt)
-      const state = await runDeepNow(ticket, req.sessionId, deepRuntime, req.startedAt)
+      const state = await runDeepNow(ticket, req.sessionId, deepRuntime, req.startedAt, durable)
+      if (state.retryable && retryTemporary && activity.info.attempt < 3) throw new Error(state.error)
       return { stage: state.stage === 'ready' ? 'ready' : 'failed', startedAt: req.startedAt, ...(state.finishedAt ? { finishedAt: state.finishedAt } : {}), ...(state.error ? { error: state.error } : {}) }
     } finally {
       clearInterval(beat)
@@ -934,8 +943,29 @@ export function apply(ctx: HarnessContext): void {
     if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: at },
       { eventId: publishedEventId('jira', at), at, actor: { kind: 'system' }, kind: 'published', summary: `Отгружено в JIRA (${req.project.key}${result.links.length ? `: ${result.links.map((l) => `${l.label} ${l.key}`).join(', ')}` : ''})`, data: { target: 'jira', url: result.links[0]?.url ?? '', project: req.project.key, run: req.run, links: result.links } })
   }
+  const clientGenerationDeps: Pick<BftMcpDeps, 'deepInput' | 'reportDeep'> = {
+    deepInput: async (ticket, sessionId, queries) => {
+      const slug = fastSlug(ticket.taskId)
+      const prepared = await deepContextInput(fastFiles(FAST_ROOT, slug), slug, deepRequestRef(ticket.taskId, sessionId), { mode: 'live', plan: { queries } })
+      return { input: prepared.input, sourcesPath: prepared.sourcesPath, sources: prepared.sources }
+    },
+    reportDeep: async (ticket, state, sourcesPath) => {
+      const slug = fastSlug(ticket.taskId)
+      await reportDeep(backlog, ticket, slug, deepFiles(fastFiles(FAST_ROOT, slug), slug), state, sourcesPath)
+    },
+  }
   if (lifecycle.enabled) {
-    const stopWorker = startPortalWorker({ rebuildFromAnswers, buildDeep: buildDeepActivity, moveTicket, ...{ confluenceAnnounce, jiraAnnounce } })
+    const client = clientGenerationActivities(backlog, clientGenerationDeps)
+    const stopWorker = startPortalWorker({
+      rebuildFromAnswers, buildDeep: buildDeepActivity, moveTicket,
+      prepareMcpClient: client.prepareMcpClient,
+      async validateMcpClient(job, canon) {
+        if (deepRunning.has(job.slug) || reviseRunning.has(job.slug)) throw new Error('Документ меняется. Повторим проверку позже.')
+        reviseRunning.add(job.slug)
+        try { return await client.validateMcpClient(job, canon) } finally { reviseRunning.delete(job.slug) }
+      },
+      ...{ confluenceAnnounce, jiraAnnounce },
+    })
     ctx.effect(() => () => void stopWorker(), 'customer-form: активности жизненного цикла (bft-portal)')
   }
 
@@ -1810,11 +1840,8 @@ export function apply(ctx: HarnessContext): void {
     const mcp = bftMcp({
       backlog,
       confluence: () => materials.confluence,
-      deepInput: async (ticket, sessionId, queries) => {
-        const slug = fastSlug(ticket.taskId)
-        const prepared = await deepContextInput(fastFiles(FAST_ROOT, slug), slug, deepRequestRef(ticket.taskId, sessionId), { mode: 'live', plan: { queries } })
-        return { input: prepared.input, sourcesPath: prepared.sourcesPath, sources: prepared.sources }
-      },
+      generation: lifecycle,
+      ...clientGenerationDeps,
       createForm: async (sessionId) => {
         const ticket = await backlog.find(sessionId)
         if (!ticket) throw new Error('заявка не найдена')
@@ -1829,10 +1856,6 @@ export function apply(ctx: HarnessContext): void {
           await storeForm(form, doc)
           return { url: formUrl(form.id) }
         })
-      },
-      reportDeep: async (ticket, state, sourcesPath) => {
-        const slug = fastSlug(ticket.taskId)
-        await reportDeep(backlog, ticket, slug, deepFiles(fastFiles(FAST_ROOT, slug), slug), state, sourcesPath)
       },
     })
     const handleMcp = mcpHandler({

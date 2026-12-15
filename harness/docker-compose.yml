@@ -248,6 +248,7 @@ services:
       BFT_REVIEW_AGENT_MODEL: ${BFT_REVIEW_AGENT_MODEL:-}
       # Жизненный цикл БФТ (ADR-0022): портал шлёт события в workflow заявки. Пусто — без цикла;
       # Temporal недоступен — портал работает как раньше, событие только в журнал (теневой режим).
+      BFT_MCP_OPERATOR_USERS: ${BFT_MCP_OPERATOR_USERS:-}
       TEMPORAL_ADDRESS: ${BFT_TEMPORAL_ADDRESS-temporal:7233}
       TEMPORAL_NAMESPACE: bft
       # «Отправить в Confluence» (ADR-0028): порталу — только адрес (кнопка знает, что запись

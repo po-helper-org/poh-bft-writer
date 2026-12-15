@@ -55,7 +55,7 @@ export interface DeepQuality {
   metrics: Record<string, MetricValue>
 }
 export interface DeepState {
-  stage: DeepStage; startedAt: string; finishedAt?: string; attempts?: number; error?: string; quality?: DeepQuality
+  stage: DeepStage; startedAt: string; finishedAt?: string; attempts?: number; error?: string; quality?: DeepQuality; retryable?: boolean
   /** «Что нужно для согласования» (план C8): вопросы готового документа, вне канона. */
   questions?: OpenQuestion[]
 }
@@ -655,8 +655,7 @@ export interface DeepJudge {
   judge(raw: string, soft: boolean): Promise<DeepVerdict>
 }
 
-export async function deepJudge(input: DeepJudgeInput): Promise<DeepJudge> {
-  const files = deepFiles(input.fast, input.slug)
+export async function deepJudge(input: DeepJudgeInput, files = deepFiles(input.fast, input.slug)): Promise<DeepJudge> {
   const fastMd = await readFile(input.fast.md, 'utf8')
   const golden = await readFile(join(input.skillsPath, 'bft-deep-swarm/examples/golden_deep_document.md'), 'utf8')
   const date = isoToday()
@@ -720,10 +719,10 @@ export async function finishDeep(input: DeepJudgeInput, judge: DeepJudge, canon:
 }
 
 /** Сборка не удалась — состояние failed с отчётом по сделанным попыткам. */
-export async function failDeep(input: DeepJudgeInput, files: DeepFiles, fastMd: string, trail: DeepTrail, attempts: number, startedAt: string, error: string): Promise<DeepState> {
+export async function failDeep(input: DeepJudgeInput, files: DeepFiles, fastMd: string, trail: DeepTrail, attempts: number, startedAt: string, error: string, retryable = false): Promise<DeepState> {
   const tried = Math.min(attempts, trail.lintErrorsByAttempt.length)
   const state: DeepState = {
-    stage: 'failed', startedAt, finishedAt: new Date().toISOString(), error: error.slice(0, 2000),
+    stage: 'failed', startedAt, finishedAt: new Date().toISOString(), error: error.slice(0, 2000), ...(retryable ? { retryable } : {}),
     ...(tried ? { attempts: tried, quality: await deepQuality(input, files, fastMd, trail, tried, 'failed').catch(() => undefined) } : {}),
   }
   if (!state.quality) delete state.quality
@@ -771,7 +770,11 @@ export async function buildDeep(input: DeepInput): Promise<DeepState> {
       input.onBalance?.(input.route.provider)
       return failDeep(input, files, fastMd, trail, attempt, startedAt, balanceMessage(input.route.provider))
     }
-    return failDeep(input, files, fastMd, trail, attempt, startedAt, (e as Error).message)
+    const message = e instanceof Error ? e.message : String(e)
+    const status = (e as { status?: number; statusCode?: number } | null)?.status ?? (e as { statusCode?: number } | null)?.statusCode
+    const temporary = status === 429 || (status !== undefined && status >= 500 && status <= 599)
+      || /ECONNRESET|ECONNREFUSED|ETIMEDOUT|fetch failed|timed? ?out|HTTP (?:429|5\d\d)\b/i.test(message)
+    return failDeep(input, files, fastMd, trail, attempt, startedAt, message, temporary)
   }
 }
 

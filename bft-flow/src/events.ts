@@ -185,6 +185,7 @@ export interface DeepBuildRequest {
   sessionId: string
   /** Время начала — и в файле состояния, и в eventId хроники (`deep:*:<startedAt>`). */
   startedAt: string
+  revision?: string
   reason: 'approved' | 'retry' | 'answers' | 'chat' | string
   /** reason=answers: последний ответ формы — портал не собирает, если сборка после него уже была. */
   lastSubmitAt?: string
