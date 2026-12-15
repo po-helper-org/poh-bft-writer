@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { runProblem, type FunnelView, type InitiativeView } from '../model.js'
-import { requirementGroups, type RequirementCards, type Stage } from '../requirements.js'
+import { filterRequirementGroups, requirementGroups, type RequirementCards, type Stage } from '../requirements.js'
 import { IconRefresh, IconSearch } from './icons.js'
 import type { Call } from './BftPage.js'
 import { request } from './Classify.js'
@@ -65,11 +65,9 @@ export function RequirementsSidebar({ call, cache, onClose }: { call: Call; cach
     const id = next.items.find(i => i.key === item.key)?.queued?.taskId
     try { if (decision === 'queue' && id) await intake(id) } finally { await load(true) }
   })
-  const term = query.trim().toLocaleLowerCase('ru')
-  const entries = Array.from(groups ?? [])
-  const total = entries.reduce((n, [, rows]) => n + rows.length, 0)
-  const visible = term ? entries.map(([stage, rows]) => [stage, rows.filter(row =>
-    `${row.title} #${row.taskId ?? ''} ${stage}`.toLocaleLowerCase('ru').includes(term))] as const).filter(([, rows]) => rows.length) : entries
+  const searching = Boolean(query.trim())
+  const total = Array.from(groups?.values() ?? []).reduce((n, rows) => n + rows.length, 0)
+  const visible = groups ? filterRequirementGroups(groups, query) : []
   return <aside className="bm-requirements" aria-label="Управление требованиями">
     <header><strong>Требования</strong>{groups && <span className="bm-req-count" aria-label={`Всего заявок: ${total}`}>{total}</span>}
       <button type="button" aria-label="Обновить" title={running ? 'Загружаю…' : 'Обновить'} aria-busy={running} disabled={busy || running} onClick={() => void action(async () => {
@@ -78,10 +76,10 @@ export function RequirementsSidebar({ call, cache, onClose }: { call: Call; cach
       const f = await load(true)
       if (f && !f.running) setError(runProblem(f))
     })}><IconRefresh size={16} /></button><button aria-label="Закрыть" title="Закрыть" onClick={onClose}>×</button></header>
-    <label className="bm-req-search"><IconSearch size={14} /><input type="search" aria-label="Поиск по требованиям" placeholder="Поиск по требованиям" value={query} onChange={e => setQuery(e.target.value)} /></label>
+    <label className="bm-req-search"><IconSearch size={14} /><input type="search" autoFocus aria-label="Поиск по номеру или названию заявки" placeholder="Номер или название заявки" value={query} onChange={e => setQuery(e.target.value)} /></label>
     {error && <div role="alert">{error} <button onClick={() => void action(async () => { await load(true) })}>Повторить загрузку</button></div>}
-    <nav aria-label="Заявки по статусу">{!groups && !error && 'Загружаю заявки…'}{groups && term && !visible.length && <p>Ничего не найдено</p>}{visible.map(([stage, rows]) =>
-      <details key={stage} data-stage={stage} open><summary><i aria-hidden="true" /><span>{stage}</span><small className="bm-req-count">{rows.length}</small></summary>{rows.map(row =>
+    <nav aria-label="Заявки по статусу">{!groups && !error && 'Загружаю заявки…'}{groups && searching && !visible.length && <p role="status">Ничего не найдено</p>}{visible.map(([stage, rows]) =>
+      <details key={searching ? `search-${stage}` : stage} data-stage={stage} open><summary><i aria-hidden="true" /><span>{stage}</span><small className="bm-req-count">{rows.length}</small></summary>{rows.map(row =>
         <article key={row.key}>{row.href ? <a href={row.href}>{row.title}</a> : <span>{row.title}</span>}
           {row.taskId && <small>#{row.taskId}</small>}
           {stage === 'NEW' && row.initiative && <footer>

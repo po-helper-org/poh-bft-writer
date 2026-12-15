@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { requirementGroups } from '../lib/requirements.js'
+import { filterRequirementGroups, requirementGroups } from '../lib/requirements.js'
 
 test('одна строка на заявку, скрытые исключены, стадии основаны на артефактах', () => {
   const make = (taskId, status) => ({ key: String(taskId), title: 'Заявка ' + taskId, manual: { taskId }, status })
@@ -26,4 +26,19 @@ test('снимок списка один для параллельных отк�
   await assert.rejects(cache.read(), /tracker/)
   fail = false
   assert.equal(await cache.read(), 4)
+})
+
+test('поиск по номеру оставляет точное совпадение и его статус', () => {
+  const groups = new Map([
+    ['NEW', [{ taskId: 49, title: 'Дубль' }, { taskId: 490, title: 'Похожий номер' }, { title: 'Заявка #49' }]],
+    ['DEEP_DONE', [{ taskId: 29, title: 'Проверка статуса' }]],
+  ])
+  for (const query of ['49', '#49', ' № 49 ']) {
+    assert.deepEqual(filterRequirementGroups(groups, query), [['NEW', [groups.get('NEW')[0]]]])
+  }
+  for (const query of ['#29', 'проверка', 'deep_done']) {
+    assert.deepEqual(filterRequirementGroups(groups, query), [['DEEP_DONE', groups.get('DEEP_DONE')]])
+  }
+  assert.deepEqual(filterRequirementGroups(groups, '#4'), [])
+  assert.deepEqual(filterRequirementGroups(groups, ''), [...groups])
 })

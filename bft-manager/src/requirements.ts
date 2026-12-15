@@ -4,6 +4,20 @@ export const requirementStages = ['NEW', 'TO_WORK', 'REQUEST_DONE', 'FAST_DONE',
 export type Stage = typeof requirementStages[number]
 interface Row { key: string; title: string; href?: string; initiative?: InitiativeView; taskId?: number; needsIntake?: boolean }
 
+/** Число (также с # или №) обозначает точный номер заявки. */
+export function filterRequirementGroups(groups: Map<Stage, Row[]>, query: string) {
+  const term = query.trim().toLocaleLowerCase('ru')
+  if (!term) return [...groups]
+  const number = /^[#№]?\s*([0-9]+)$/.exec(term)
+  const taskId = number ? Number(number[1]) : undefined
+  return [...groups].map(([stage, rows]) => {
+    const matches = rows.filter(row => taskId !== undefined
+      ? row.taskId === taskId
+      : `${row.title} ${stage}`.toLocaleLowerCase('ru').includes(term))
+    return [stage, matches] as const
+  }).filter(([, rows]) => rows.length > 0)
+}
+
 type RequirementCard = Pick<Card, 'id' | 'title' | 'status' | 'links'>
 export interface RequirementCards { requests: RequirementCard[]; bft: RequirementCard[] }
 
