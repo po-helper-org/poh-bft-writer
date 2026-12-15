@@ -225,8 +225,7 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-detail { height: 100%; min-height: 0; display: flex; flex-direction: column; }
 .bm-detail .bm-dbody { flex: 1; min-height: 0; overflow: auto; }
 .bm-dbody--doc { position: relative; }
-.bm-docdl { position: absolute; left: 16px; bottom: 16px; display: flex; gap: 6px; }
-.bm-docdl .bm-chip { text-transform: uppercase; background: var(--dsw-alias-bg-layer-1); }
+.bm-info-downloads { display:flex; flex-wrap:wrap; gap:6px 14px; }
 /* «Заявка»: бриф слева, управление справа. */
 .bm-split { display: flex; gap: 12px; padding: 0 16px 16px; box-sizing: border-box; overflow: hidden !important; }
 .bm-split-main { flex: 1; min-width: 0; display: flex; border-radius: 16px; overflow: hidden; background: #fff; box-shadow: 0 0 0 1px var(--dsw-alias-border-l1); }

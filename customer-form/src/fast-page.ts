@@ -13,6 +13,7 @@
  *     - «Источники» и открытое поле /bft-deep (работа PO) скрыты.
  *  - waitingPage — пока документ собирается: ход сборки по этапам.
  */
+import { displayTitle, dshBriefDocument, withoutExportFooter } from './dsh-document.js'
 import type { CortexBrief } from './cortex.js'
 import type { AcceptanceDemo } from './demo.js'
 import { userFlowMermaid } from './demo-page.js'
@@ -37,11 +38,11 @@ export interface CustomerLayer {
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
 
 const customerStyle = (embedded: boolean) => `<style id="customer-layer-style">
-${embedded ? '#navToggle, #uncToggle{ display:none; }' : ''}
+
 #promptOut{ display:none !important; }
 .shipbtn.approved{ border-color:#2f6b2a; color:#2f6b2a; cursor:default; }
 /* Узкая правая панель портала: плавающие кнопки сверху и рейка слева не наезжают на текст. */
-@media (max-width:1100px){ .layout{ padding-top:5.5rem; padding-left:${embedded ? '1.25rem' : '3rem'}; padding-right:1.25rem; } }
+@media (max-width:1100px){ .layout{ padding-top:${embedded ? '1.5rem' : '5.5rem'}; padding-left:${embedded ? '1.25rem' : '3rem'}; padding-right:1.25rem; } }
 #panel h4 + #itemsList + h4{ display:none; }
 .panel{ width:min(360px, calc(100vw - 4rem)); box-sizing:border-box; }
 .shiphint{ max-width:min(340px, calc(100vw - 4rem)); }
@@ -235,11 +236,11 @@ const DEEP_STYLE = `<style id="customer-deep-style">
  * согласования» (план C8, `questions` из deep.json; старый документ без списка
  * — без блока); служебный блок «Продолжить / уточнить» скрыт.
  */
-export function customerDeepPage(html: string, sessionId: string, fastUrl: string, questions?: readonly OpenQuestion[], form?: DeepFormLayer): string {
-  const top = `<p class="cs-kicker">Полный БФТ · по согласованным первичным требованиям · <a href="${esc(fastUrl)}">первичные требования</a></p>`
+export function customerDeepPage(html: string, sessionId: string, fastUrl: string, questions?: readonly OpenQuestion[], form?: DeepFormLayer, embedded = false): string {
+  const top = embedded ? '' : `<p class="cs-kicker">Полный БФТ · по согласованным первичным требованиям · <a href="${esc(fastUrl)}">первичные требования</a></p>`
   // Форма вопросов (ADR-0018, ADR-0026): всё управление — в боковой панели, пометки [УТОЧНИТЬ] — к вопросам.
   const block = form ? '' : questions ? questionsHtml(questions) : ''
-  let page = deepPageBase(html, { top, afterH1: downloadLinks(sessionId, 'deep'), block, downloadId: 'customer-download-deep' })
+  let page = deepPageBase(displayTitle(embedded ? withoutExportFooter(html) : html), { top, afterH1: embedded ? '' : downloadLinks(sessionId, 'deep'), block, downloadId: 'customer-download-deep' })
   if (form) {
     if (form.link) page = linkMarks(page, form.questions, (qid) => `${form.link}#q-${qid}`)
     page = tagMarks(page, form.questions)
@@ -275,6 +276,7 @@ export function deepPageBase(html: string, opts: { top: string; afterH1?: string
     const afterDownload = download < 0 ? -1 : page.indexOf('</div>', download) + '</div>'.length
     if (canon) page = page.slice(0, canon.index) + opts.block + page.slice(canon.index)
     else if (afterDownload > 0) page = page.slice(0, afterDownload) + opts.block + page.slice(afterDownload)
+    else page = page.replace('</h1>', (heading) => heading + opts.block)
   }
   const hide = `<script id="customer-deep">(function(){document.querySelectorAll("details.fold > summary h2, h2").forEach(function(h){if(h.textContent.indexOf("Продолжить / уточнить БФТ")<0)return;if(h.id)document.querySelectorAll('a[href="#'+h.id+'"]').forEach(function(a){(a.closest("li")||a).remove();});var box=h.closest("details.fold")||h;var n=box.nextElementSibling;box.remove();if(box===h){while(n&&!/^H[12]$/.test(n.tagName)){var x=n.nextElementSibling;n.remove();n=x;}}});})();</script>`
   const at = page.lastIndexOf('</body>')
@@ -299,9 +301,9 @@ button{font:inherit;padding:.5rem 1rem;border:1.5px solid #111;background:#111;c
 
 /** Страница экспорта + слой заказчика: кнопки под заголовком, стиль и скрипт перед </body>. */
 export function customerFastPage(html: string, layer: CustomerLayer): string {
-  let page = html
+  let page = displayTitle(layer.embedded ? dshBriefDocument(html) : html)
   const h1 = /<h1[^>]*>[\s\S]*?<\/h1>/.exec(page)
-  if (h1) page = page.slice(0, h1.index + h1[0].length) + ACTIONS + downloadLinks(layer.sessionId, 'fast') + page.slice(h1.index + h1[0].length)
+  if (h1 && !layer.embedded) page = page.slice(0, h1.index + h1[0].length) + ACTIONS + downloadLinks(layer.sessionId, 'fast') + page.slice(h1.index + h1[0].length)
   // How to demo: список шагов (первый <ol> после заголовка) → схема и таблица.
   const howTo = /<h3[^>]*>How to demo<\/h3>\s*/.exec(page)
   if (howTo && layer.demo?.steps.length) {
@@ -323,7 +325,9 @@ export function customerFastPage(html: string, layer: CustomerLayer): string {
   if (sources) page = page.slice(0, sources.index) + page.slice(sources.index + sources[0].length)
   page = page.replace(/<a class="src-ref"[^>]*?title="([^"]*)"[^>]*>[^<]*<\/a>/g, '$1')
   const at = page.lastIndexOf('</body>')
-  const layerHtml = customerStyle(layer.embedded === true) + script(layer)
+  const layerHtml = customerStyle(layer.embedded === true) + (layer.embedded
+    ? '<script>document.querySelectorAll("details.fold > summary h2").forEach(h => { if(h.textContent.includes("Полный БФТ")) h.closest("details").remove() })</script>'
+    : script(layer))
   return at < 0 ? page + layerHtml : page.slice(0, at) + layerHtml + page.slice(at)
 }
 

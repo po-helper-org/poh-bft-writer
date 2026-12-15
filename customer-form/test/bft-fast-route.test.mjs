@@ -102,10 +102,23 @@ test('?view=fast — первичные требования с зонами и 
   assert.match(html, /Аналитик А\./)
 })
 
-test('в карточке DSH скрыты кнопки содержания и уточнений первичных требований', async () => {
-  const hidden = /#navToggle, #uncToggle\{ display:none; \}/
-  assert.match((await open({}, '&view=fast&embed=1')).html, hidden)
-  assert.doesNotMatch((await open({}, '&view=fast')).html, hidden)
+test('DSH отдаёт содержание fast и deep для старых экспортов, автономная страница сохраняет действия', async () => {
+  const heading = `[БФТ] ${SLUG}: Пример заявки`
+  const fixture = (html) => html.replace('<body>', '<body><button id="panelToggle">Комментарии</button>')
+    .replace('<h1>Пример заявки: выгрузка заказов', '<h1>' + heading)
+    .replace('</main>', '<footer>Документ: <code>file.md</code> · гейт 17 — OK</footer></main>')
+  const data = { files: { [`${SLUG}-fast.html`]: fixture(FAST_HTML), [`${SLUG}.html`]: fixture(DEEP_HTML) } }
+  for (const view of ['', '&view=fast']) {
+    const embedded = (await open(data, view + '&embed=1')).html
+    assert.match(embedded, /<h1>\[БФТ\] Пример заявки<\/h1>/)
+    assert.doesNotMatch(embedded, /id="customer-actions"|id="customer-download-|<p class="cs-kicker"|<footer>Документ:/)
+    if (view) assert.doesNotMatch(embedded, /id="panelToggle"/)
+    const standalone = (await open(data, view)).html
+    assert.match(standalone, /id="customer-download-/)
+    assert.match(standalone, /id="panelToggle"/)
+    assert.match(standalone, /<footer>Документ:/)
+    if (view) assert.match(standalone, /id="csYes"/)
+  }
 })
 
 test('?full=1 — канонический документ как есть', async () => {

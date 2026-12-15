@@ -117,6 +117,7 @@ if(document.readyState==="loading") document.addEventListener("DOMContentLoaded"
  */
 const EMBED_STYLE = `<style id="bft-page-embed">
 html.cs-embed nav.cs-rail, html.cs-embed #bftAgentBtn, html.cs-embed .cs-cf-btn{ display:none !important; }
+html.cs-embed .layout{ padding-top:1.5rem; }
 html.cs-embed .cs-sb{ left:auto; right:0; border-left:1px solid var(--line-soft); border-right:0; }
 @media (min-width:1180px){ html.cs-embed body.cs-sb-open{ padding-left:0; padding-right:var(--sb-w); } html.cs-embed body.cs-sb-open .promptbox{ right:calc(var(--sb-w) + 16px); } }
 </style>`

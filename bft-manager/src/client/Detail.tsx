@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import {
-  ACCESS_PATH, linkedBftNote, openTarget, plainText, portalPath, REQUEST_REFRESH_MS, ROLES, STATUS_NEEDS_ASSIGNEE,
+  ACCESS_PATH, linkedBftNote, openTarget, plainText, portalPath, shortWhen, REQUEST_REFRESH_MS, ROLES, STATUS_NEEDS_ASSIGNEE,
   type BoardKind, type Section, type Card, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite,
 } from '../model.js'
 import { DocumentAgent } from './DocumentAgent.js'
@@ -23,7 +23,7 @@ import { loadDeepStatus, loadRequestDocs, loadRequestInfo, portalHref, startDeep
  * Портал не ответил на опросе — оставляем прежнее, а не пустоту. Нет сессии — только трекер.
  */
 type PortalDetail = { info?: SessionInfoLite | undefined; docs?: RequestDocs | undefined; loading: boolean }
-function usePortalDetail(sessionId: string | undefined): PortalDetail {
+function usePortalDetail(sessionId: string | undefined, version: number): PortalDetail {
   const [state, setState] = useState<PortalDetail>({ loading: !!sessionId })
   useEffect(() => {
     if (!sessionId) { setState({ loading: false }); return }
@@ -35,7 +35,7 @@ function usePortalDetail(sessionId: string | undefined): PortalDetail {
     load()
     const timer = setInterval(load, REQUEST_REFRESH_MS)
     return () => { alive = false; clearInterval(timer) }
-  }, [sessionId])
+  }, [sessionId, version])
   return state
 }
 
@@ -105,6 +105,27 @@ function useGeneration(sessionId: string | undefined) {
   return { status, starting, error, disconnected, write }
 }
 
+function ApproveBrief({ sessionId, onApproved }: { sessionId: string; onApproved(): void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function approve() {
+    setBusy(true)
+    setError('')
+    try {
+      const response = await fetch(portalHref('api/customer-form.bftFastApprove'), {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }),
+      })
+      const result = await response.json()
+      if (!response.ok || !result.approvedAt) throw new Error(result.error || 'Портал не подтвердил согласование')
+      onApproved()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось согласовать требования')
+    } finally { setBusy(false) }
+  }
+  return <div><button className="bm-chip" type="button" disabled={busy} onClick={approve}>Согласовать первичные требования</button>
+    {error && <p role="alert">{error}</p>}</div>
+}
+
 const SECTION_TABS: readonly { value: Section; label: string }[] = [
   { value: 'request', label: 'Заявка' },
   { value: 'bft', label: 'БФТ' },
@@ -133,13 +154,16 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
   const hasChat = !!sessionId
   const requestId = portal?.taskId ?? (kind === 'bft' ? card.links[0]?.id : undefined) ?? card.id
   const requestCard = kind === 'requests' ? card : data.requests.columns.flatMap(c => c.cards).find(c => c.id === requestId) ?? card
-  const detail = usePortalDetail(sessionId)
+  const [briefVersion, setBriefVersion] = useState(0)
+  const detail = usePortalDetail(sessionId, briefVersion)
   // Связанные документы: свежий опрос страницы, до него — из списка доски (одна модель с «Информацией»).
   const docs = detail.docs ?? portal?.docs
   const fast = portal?.artifacts.find((a) => a.kind === 'fast')
   const deep = portal?.artifacts.find((a) => a.kind === 'deep' && a.downloads?.length)
   const deepStage = docs?.deep.stage ?? (deep ? 'ready' : 'none')
-  const downloads = docs ? docs.deep.downloads.map((d) => ({ format: d.format, url: portalPath(d.url) })) : deep?.downloads ?? []
+  const downloads = section === 'request' ? fast?.downloads ?? [] :
+    docs ? docs.deep.downloads.map(d => ({ ...d, url: portalPath(d.url) })) : deep?.downloads ?? []
+  const approvedAt = docs?.fast.at ?? detail.info?.bftFast?.approvedAt
   const statuses = moveChoices(funnelCard)
   const title = card.title.replace(/^Проработка БФТ:\s*/, '')
   const chatHref = target.kind === 'chat' ? portalHref(target.href) : undefined
@@ -156,7 +180,6 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
   const [side, setSide] = useState<'chat' | 'info' | null>(null)
   const [briefFrame, setBriefFrame] = useState<HTMLIFrameElement | null>(null)
   const openChat = useCallback(() => setSide('chat'), [])
-  const [briefVersion, setBriefVersion] = useState(0)
   const agent = () => {
     if (section === 'bft' && running) { setSide(null); setAgentHidden(!agentHidden) }
     else if (section === 'request' || section === 'bft') setSide(current => current === 'chat' ? null : 'chat')
@@ -219,10 +242,7 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
               ))}
             {section === 'bft' && (showDoc && docUrl
             ? (
-              <>
-                <iframe ref={bridge.ref} className="bm-docframe" src={withEmbed(docUrl) + '&agentDock=1'} title={`${deep?.label ?? 'Полный БФТ'} — заявка #${card.id}`} />
-                {downloads.length ? <div className="bm-docdl">{downloads.map((d) => <a key={d.format} href={d.url} className="bm-chip" download title={`Скачать .${d.format}`}>.{d.format}</a>)}</div> : null}
-              </>
+              <iframe ref={bridge.ref} className="bm-docframe" src={withEmbed(docUrl) + '&agentDock=1'} title={`${deep?.label ?? 'Полный БФТ'} — заявка #${card.id}`} />
             )
             : running && sessionId
               ? <BftRunning status={generation.starting ? undefined : generation.status} starting={generation.starting} hidden={agentHidden} disconnected={generation.disconnected} />
@@ -240,6 +260,16 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
             </div>
             {side === 'info' && <div className="bm-request-info">
               <RequestLinks taskId={requestId} card={requestCard} sessionId={sessionId} info={detail.info} />
+              {approvedAt && <div className="bm-ref-row"><span className="bm-ref-label">Первичные требования согласованы</span><time dateTime={approvedAt}>{shortWhen(approvedAt)}</time></div>}
+              {sessionId && docs?.fast.tone === 'wait' && <ApproveBrief key={sessionId} sessionId={sessionId} onApproved={() => setBriefVersion(v => v + 1)} />}
+              {fast && sessionId && <button type="button" className="bm-chip" onClick={() => {
+                onSection(deepStage === 'ready' ? 'bft' : 'request')
+                openChat()
+              }}>Добавить требования</button>}
+              {downloads.length > 0 && <div className="bm-ref-row">
+                <span className="bm-ref-label">{section === 'request' ? 'Скачать первичные требования' : 'Скачать полный БФТ'}</span>
+                <div className="bm-info-downloads">{downloads.map(d => <a key={d.format} href={d.url} download>{d.format === 'docx' ? 'Word (.docx)' : d.format === 'md' ? 'Markdown (.md)' : d.format.toUpperCase()}</a>)}</div>
+              </div>}
               <details><summary>Участники и связи</summary>
                 {ROLES.map(r => {
                   const person = r.key === 'analyst' ? card.assignee : card.roles[r.key]

@@ -816,7 +816,7 @@ def main():
     title = ""
     for kind, a, b in blocks:
         if kind == "heading" and a == 1:
-            title = b
+            title = re.sub(r"^(\[БФТ\] )zayavka-\d+:\s*", r"\1", b)
             break
 
     out_path = Path(args.output) if args.output else md_path.with_suffix(".html")

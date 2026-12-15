@@ -125,7 +125,8 @@ export async function bftFastPage(url: URL, deps: BftFastDeps): Promise<Response
   if (state?.approvedAt && params.get('view') !== 'fast') {
     const deepPaths = deepFiles(files, slug)
     const deep = await readDeepStateLenient(deepPaths.state)
-    const fastUrl = deps.href(`${fastPagePath(sessionId)}&view=fast`)
+    const embedded = params.get('embed') === '1'
+    const fastUrl = deps.href(`${fastPagePath(sessionId)}&view=fast${embedded ? '&embed=1' : ''}`)
     if (deep === 'broken') notes.push('Состояние полного БФТ (deep.json) не читается — показаны первичные требования.')
     else if (deep?.stage === 'building') {
       return new Response(waitingPage(sessionId, { stage: 'building', startedAt: deep.startedAt }, deps.href('/api/customer-form.bftDeepStatus'), 'deep'), { headers: HTML })
@@ -135,7 +136,7 @@ export async function bftFastPage(url: URL, deps: BftFastDeps): Promise<Response
       const deepHtml = await readFile(deepPaths.html, 'utf8').catch(() => undefined)
       if (!deepHtml) notes.push('Полный БФТ отмечен собранным, но его страницы нет на диске — показаны первичные требования.')
       else {
-        const page = await deepPage(deepHtml, deep, { sessionId, slug, fastUrl, deps, log, notes, layer })
+        const page = await deepPage(deepHtml, deep, { sessionId, slug, fastUrl, embedded, deps, log, notes, layer })
         if (page) return new Response(page, { headers: HTML })
       }
     }
@@ -158,13 +159,13 @@ export async function bftFastPage(url: URL, deps: BftFastDeps): Promise<Response
 }
 
 interface DeepCtx {
-  sessionId: string; slug: string; fastUrl: string; deps: BftFastDeps
+  sessionId: string; slug: string; fastUrl: string; embedded: boolean; deps: BftFastDeps
   log: (m: string, e: unknown) => void; notes: string[]
   layer: (page: string, name: string, apply: (page: string) => string | Promise<string>) => Promise<string>
 }
 
 /** Полный БФТ со слоями; сам документ не собирается — undefined (покажем первичные требования). */
-async function deepPage(deepHtml: string, deep: DeepState, { sessionId, slug, fastUrl, deps, log, notes, layer }: DeepCtx): Promise<string | undefined> {
+async function deepPage(deepHtml: string, deep: DeepState, { sessionId, slug, fastUrl, embedded, deps, log, notes, layer }: DeepCtx): Promise<string | undefined> {
   const form = await deps.formLayer(slug, sessionId).catch((e) => {
     log('слой формы вопросов', e)
     notes.push('Форма вопросов и входящие ответы: не удалось прочитать — вопросы показаны списком.')
@@ -178,7 +179,7 @@ async function deepPage(deepHtml: string, deep: DeepState, { sessionId, slug, fa
   ]
   let page: string | undefined
   for (const t of tries) {
-    try { page = customerDeepPage(deepHtml, sessionId, fastUrl, t.questions, t.form); if (t.note) notes.push(t.note); break } catch (e) { log('страница полного БФТ', e) }
+    try { page = customerDeepPage(deepHtml, sessionId, fastUrl, t.questions, t.form, embedded); if (t.note) notes.push(t.note); break } catch (e) { log('страница полного БФТ', e) }
   }
   if (page === undefined) { notes.push('Полный БФТ не удалось показать — показаны первичные требования.'); return undefined }
   // ИИ-агент правок (ADR-0021): колонка справа — замечания со страницы сразу в документ.
