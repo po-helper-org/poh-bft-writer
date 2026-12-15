@@ -226,6 +226,22 @@ export class Backlog {
     if (!res.ok) throw new Error(`трекер: комментарий ${res.status}`)
   }
 
+  /** Повтор операции после сбоя должен дозаписать только недостающие комментарии. */
+  async commentOnce(ticket: Ticket, html: string): Promise<void> {
+    const headers = await this.vkHeaders()
+    let firstId: number | undefined
+    for (let page = 1; ; page++) {
+      const res = await this.fetchImpl(`${this.cfg.trackerUrl}/tasks/${ticket.taskId}/comments?per_page=50&page=${page}`, { headers })
+      if (!res.ok) throw new Error(`трекер: чтение комментариев ${res.status}`)
+      const rows = (await res.json() ?? []) as { id: number; comment: string }[]
+      if (page > 1 && rows[0]?.id === firstId) break
+      firstId ??= rows[0]?.id
+      if (rows.some(row => row.comment === html)) return
+      if (rows.length < 50) break
+    }
+    await this.comment(ticket, html)
+  }
+
   /** Вложение заказчика → файл задачи (грабля Vikunja: multipart PUT, поле files). */
   async attach(ticket: Ticket, name: string, bytes: Uint8Array): Promise<void> {
     const headers = await this.vkHeaders()

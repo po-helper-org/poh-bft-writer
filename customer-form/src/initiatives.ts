@@ -397,13 +397,14 @@ export class InitiativeFunnel {
    * `load` («Загрузить») — только первая половина: все инициативы источника попадают в воронку
    * (новые — в «Inbox», изменившиеся — на повторный разбор, пропавшие — «gone»), модель не вызывается.
    */
-  async run(by?: string, mode: RunMode = 'all'): Promise<RunReport> {
+  async run(by?: string, mode: RunMode | { key: string } = 'all'): Promise<RunReport> {
     if (this.running) throw new Error('разбор уже идёт')
     this.running = true
     const report: RunReport = { at: this.now(), ...(by ? { by } : {}), fetched: 0, added: 0, changed: 0, classified: 0, errors: [] }
     try {
       const cfg = this.deps.sources.read()
-      for (const source of cfg.sources.filter((s) => s.enabled)) {
+      const sources = typeof mode === 'object' ? [] : cfg.sources.filter(s => s.enabled)
+      for (const source of sources) {
         this.phase = `читаю ${source.title || 'таблицу'}`
         try {
           const rows = parseCsv(await fetchSheetCsv(source.url, this.deps.fetch, AbortSignal.timeout(60_000)))
@@ -418,7 +419,7 @@ export class InitiativeFunnel {
           report.errors.push(`${source.title || source.url}: ${e instanceof Error ? e.message : String(e)}`)
         }
       }
-      if (mode === 'all') report.classified = await this.classifyPending(cfg, report)
+      if (mode !== 'load') report.classified = await this.classifyPending(cfg, report, typeof mode === 'object' ? mode.key : undefined)
     } finally {
       report.finishedAt = this.now()
       const data = this.deps.funnel.read()
@@ -430,9 +431,11 @@ export class InitiativeFunnel {
     return report
   }
 
-  private async classifyPending(cfg: SourcesFile, report: RunReport): Promise<number> {
+  private async classifyPending(cfg: SourcesFile, report: RunReport, key?: string): Promise<number> {
     const models = this.deps.model()
-    const pending = this.deps.funnel.read().items.filter((i) => (i.status === 'new' || i.status === 'failed') && !i.gone && !i.decided).slice(0, CLASSIFY_PER_RUN)
+    const eligible = this.deps.funnel.read().items.filter(i => !i.gone && !i.decided && !i.queued)
+    const pending = key ? eligible.filter(i => i.key === key) : eligible.filter(i => i.status === 'new' || i.status === 'failed').slice(0, CLASSIFY_PER_RUN)
+    if (key && !pending.length) report.errors.push('Инициатива отсутствует или по ней уже принято решение')
     if (!pending.length) return 0
     if (!models) { report.errors.push('модель портала не готова — классификация в следующий раз'); return 0 }
     let done = 0
@@ -448,6 +451,8 @@ export class InitiativeFunnel {
           break
         } catch (e) { error = e instanceof Error ? e.message : String(e) }
       }
+      const current = this.deps.funnel.read().items.find(i => i.key === item.key)
+      if (!current || current.gone || current.decided || current.queued || current.hash !== item.hash) continue
       this.update(item.key, (cur) => result
         ? { ...cur, status: 'classified', classification: result, changed: false, error: undefined }
         : { ...cur, status: 'failed', error: error.slice(0, 300) })

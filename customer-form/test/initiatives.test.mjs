@@ -270,3 +270,16 @@ test('текст заявки: название первой строкой, и�
   assert.match(text.split('\n')[0], /^INI-019 · /)
   assert.match(text, /Источник: Реестр, строка 2/)
 })
+
+test('точечная классификация из диалога обрабатывает только выбранную инициативу без загрузки или создания заявки', async () => {
+  const { funnel, tickets } = funnelWith({ replies: () => JSON.stringify({ verdict: 'mine', reason: 'В зоне команды' }) })
+  await funnel.run('PO', 'load')
+  const [selected, other] = funnel.deps.funnel.read().items
+  const report = await funnel.run('PO', { key: selected.key })
+  assert.equal(report.classified, 1)
+  assert.equal(report.fetched, 0)
+  const items = funnel.deps.funnel.read().items
+  assert.equal(items.find(i => i.key === selected.key).classification.verdict, 'mine')
+  assert.equal(items.find(i => i.key === other.key).status, 'new')
+  assert.deepEqual(tickets, [])
+})
