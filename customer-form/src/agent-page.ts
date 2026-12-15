@@ -289,6 +289,13 @@ function script(cfg: AgentLayer): string {
     if(r.stage === "queued") return '<span class="ag-state wait">в очереди</span>';
     if(r.stage === "writing" || r.stage === "checking") return '<span class="ag-state run">в работе</span>';
     if(r.stage === "failed") return '<span class="ag-state err">не вышло</span>';
+    if(dock){
+      var results = r.results || [];
+      var skipped = results.filter(function(x){return x.status === "skipped";}).length;
+      if(skipped) return '<span class="ag-state err">Пропущено ' + skipped + ' из ' + results.length + '</span>';
+      if(results.some(function(x){return x.status === "question";})) return '<span class="ag-state run">Есть открытые вопросы</span>';
+      return '<span class="ag-state ok">' + (r.edits ? "Готово · " + r.edits : "Без изменений") + '</span>';
+    }
     return '<span class="ag-state ok">' + (r.edits ? "правок: " + r.edits : "без правок") + "</span>";
   }
   function live(r){
@@ -303,15 +310,24 @@ function script(cfg: AgentLayer): string {
   }
   // Раскрытые записи — по id: опрос перерисовывает список, раскрытое не схлопывается.
   var openRevs = {};
+  var lastHistory = "";
+  var lastData;
   function renderList(data){
+    lastData = data;
+    var history = (dock ? "dock" : "page") + JSON.stringify(data.items);
+    if(history === lastHistory) return;
+    lastHistory = history;
+    var list = $("agList");
+    var expanded = new Set(Array.from(list.querySelectorAll("details[open]"), function(d){ return d.dataset.entry; }));
+    var focused = dock && dock.activeElement && dock.activeElement.closest("details[data-entry]");
     var feed = drawer.querySelector(".ag-body");
     var follow = dock && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
-    $("agList").innerHTML = data.items.length ? data.items.map(function(r){
+    list.innerHTML = data.items.length ? data.items.map(function(r){
       var top = '<div class="ag-top"><span>' + esc(when(r.at)) + (r.author ? " · " + esc(r.author) : "") + "</span>" + state(r) + "</div>";
       // Ответ формы вопросов (ADR-0027): ссылка на сам вопрос в форме.
       var origin = r.origin && r.originUrl ? '<a class="ag-link ag-origin" href="' + esc(r.originUrl) + '" target="_blank" rel="noopener">Вопрос формы: ' + esc(String(r.origin.question || "").slice(0, 120)) + "</a>" : "";
       var head = '<div class="ag-rev' + (openRevs[r.id] ? " open" : "") + '" data-rev="' + esc(r.id) + '" title="Подробнее">';
-      if(r.kind === "undo") return head + top + '<div class="ag-item"><span class="ag-ico">↺</span><span class="ag-txt">Правка отменена</span></div></div>';
+      if(!dock && r.kind === "undo") return head + top + '<div class="ag-item"><span class="ag-ico">↺</span><span class="ag-txt">Правка отменена</span></div></div>';
       var items;
       if(r.kind === "review"){
         items = '<div class="ag-item"><span class="ag-ico">◎</span><span class="ag-txt"><span class="ag-kind">Полное ревью согласованности</span></span></div>'
@@ -321,10 +337,24 @@ function script(cfg: AgentLayer): string {
       }
       // Запасная модель — жёлтой точкой слева от замечания, текст — подсказкой (не строкой под ним).
       var warn = r.notice && !r.error ? '<span class="ag-warn" title="' + esc(r.notice) + '" aria-label="' + esc(r.notice) + '"></span>' : "";
-      return head + warn + top + items + origin + live(r) + (r.error ? '<div class="ag-err">' + esc(r.error) + "</div>" : "")
+      var report = items + origin + live(r) + (r.error ? '<div class="ag-err">' + esc(r.error) + "</div>" : "")
         + (r.model && !active(r) ? '<div class="ag-model">' + esc(r.model) + (warn ? " · запасная" : "") + "</div>" : "")
-        + (r.undoable ? '<button type="button" class="ag-link" data-undo="' + esc(r.id) + '">Откатить</button>' : "") + "</div>";
+        + (r.undoable ? '<button type="button" class="ag-link" data-undo="' + esc(r.id) + '">Откатить</button>' : "");
+      if(!dock) return head + warn + top + report + "</div>";
+      var remarks = r.remarks || [];
+      var prompt = r.kind === "review" ? "Полное ревью" : r.kind === "undo" ? "Отменить правку" : remarks[0] && remarks[0].text;
+      var date = when(r.at);
+      var time = new Date(r.at).toLocaleTimeString("ru-RU", {hour:"2-digit", minute:"2-digit"});
+      return '<div class="ag-turn">' + (prompt ? '<div class="ag-prompt">' + esc(prompt) + '</div>' : "")
+        + '<details class="ag-receipt" data-entry="' + esc(r.id) + '"' + (expanded.has(String(r.id)) ? ' open' : '') + '>'
+        + '<summary>' + state(r) + '<time datetime="' + esc(r.at) + '" title="' + esc(date) + '">' + esc(time) + '</time></summary>'
+        + '<div class="ag-report"><div class="ag-model">' + esc(date) + (r.author ? " · " + esc(r.author) : "") + '</div>'
+        + (r.notice ? '<div class="ag-model">' + esc(r.notice) + '</div>' : '') + report + '</div></details></div>';
     }).join("") : "";
+    if(focused){
+      var entry = Array.from(list.querySelectorAll("details")).find(function(d){ return d.dataset.entry === focused.dataset.entry; });
+      if(entry) entry.querySelector("summary").focus({preventScroll:true});
+    }
     if(follow) feed.scrollTop = feed.scrollHeight;
   }
   $("agList").addEventListener("click", function(e){
@@ -416,6 +446,7 @@ function script(cfg: AgentLayer): string {
           $("agReviewText").textContent = data.reviewAfterForm
             ? "Ответы формы внесены — проведите полное ревью требований для согласованности"
             : "Проведите полное ревью требований для согласованности";
+          if(dock) $("agReviewSend").title = $("agReviewText").textContent;
           var first = known === null, prev = known || {};
           known = {};
           data.items.forEach(function(r){ known[r.id] = r.stage; });
@@ -476,11 +507,18 @@ function script(cfg: AgentLayer): string {
         copy();
       }
       var settings = $("agSettings");
-      if(!settings.hidden) settings.href = settings.href;
+      if(!settings.hidden){
+        settings.href = settings.href;
+        settings.textContent = "⚙";
+        settings.title = "Настройки агента";
+        settings.setAttribute("aria-label", settings.title);
+        drawer.querySelector(".ag-compose").prepend(settings);
+      }
       dock.replaceChildren(style, theme, drawer);
       drawer.classList.add("open");
       drawer.setAttribute("aria-hidden","false");
-      drawer.querySelector("header > span").textContent = "Правки БФТ";
+      $("agReviewSend").textContent = "Провести ревью";
+      if(lastData) renderList(lastData);
       $("agText").setAttribute("aria-label","Правка БФТ");
       host.setAttribute("data-agent-ready","");
       window.addEventListener("pagehide", function(){

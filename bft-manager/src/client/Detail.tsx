@@ -229,9 +229,9 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
               : <BftEmpty card={card} sessionId={sessionId} failed={stage === 'failed'} error={generation.error || generation.status?.error} onWrite={() => { setAgentHidden(false); void generation.write() }} />)}
           </div>
           <aside className="bm-split-side bm-detail-drawer" aria-label={side === 'info' ? 'Информация о заявке' : 'Чат заявки'} hidden={!side}>
-            <header className="bm-drawer-head"><strong>{side === 'info' ? 'Информация' : 'Чат'}</strong>
+            {side === 'info' && <header className="bm-drawer-head"><strong>Информация</strong>
               <button type="button" className="bm-chip" aria-label="Закрыть панель" onClick={() => setSide(null)}>×</button>
-            </header>
+            </header>}
             <div className="bm-side-chat" hidden={side !== 'chat'}>
               {showDoc ? <DocumentAgent frame={bridge.frame} /> : sessionId ? <>
                 {section === 'request' && deepStage === 'ready' && <button type="button" className="bm-resource" onClick={() => onSection('bft')}>Перейти к правкам полного БФТ →</button>}
