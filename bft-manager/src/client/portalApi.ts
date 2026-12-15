@@ -46,8 +46,8 @@ export async function releaseBriefQuestion(sessionId: string): Promise<void> {
 }
 
 export async function loadPortalItems(): Promise<Map<number, PortalItem> | undefined> {
-  const list = await getJson<unknown>('api/customer-form.bftList?view=board')
-  return list === undefined ? undefined : portalItemsOf(list)
+  const list = await getJson<{ items?: unknown }>('api/customer-form.bftList?view=board')
+  return Array.isArray(list?.items) ? portalItemsOf(list) : undefined
 }
 
 /** Сведения заявки — источник вкладки «Информация» (в т.ч. связанные документы, поле docs). */

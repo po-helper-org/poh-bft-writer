@@ -133,6 +133,7 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
 
   // Заявки портала (taskId → заявка): чат, стадия документа, артефакты (ADR-0020).
   const [portal, setPortal] = useState<Map<number, PortalItem>>(() => new Map())
+  const [portalLoaded, setPortalLoaded] = useState(false)
   const sessions = useMemo(() => new Map([...portal].map(([id, item]) => [id, item.sessionId] as const)), [portal])
   const openChat = useCallback((card: Pick<Card, 'id' | 'url' | 'links'>) => {
     const target = openTarget(card, sessions)
@@ -146,7 +147,7 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
     const id = ++refreshId.current
     const [res, items] = await Promise.all([call<Overview>('bft-manager.overview'), loadPortalItems()])
     if (id !== refreshId.current) return
-    if (items) setPortal(items)
+    if (items) { setPortal(items); setPortalLoaded(true) }
     if (res.ok) { setLoad({ phase: 'ready', data: res.value }); setBanner('') }
     else setLoad((prev) => prev.phase === 'ready' ? (setBanner(res.message), prev) : { phase: 'error', message: res.message })
   }, [call])
@@ -255,6 +256,7 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
             card={found.card}
             data={data}
             portal={portalItemOf(found.card, portal)}
+            portalLoaded={portalLoaded}
             sessions={sessions}
             section={route.section ?? defaultSection(found.kind)}
             onSection={(section) => go({ tab, taskId: found.card.id, section }, true)}

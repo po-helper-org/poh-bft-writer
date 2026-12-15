@@ -112,6 +112,9 @@ export function intakeHtml(intake: Intake, taskId: number, demoApprovedAt?: stri
   ].join('')
 }
 
+interface TrackerTask { id: number; title?: string; created?: string; done?: boolean }
+type RequestBucket = { title: string; tasks?: TrackerTask[] }
+
 type FetchLike = (url: string, init: RequestInit) => Promise<Response>
 
 const EMAIL = /[\w.+-]+@[\w-]+(\.[\w-]+)+/
@@ -331,23 +334,31 @@ export class Backlog {
     const own = sessionIds.flatMap((sessionId) => (all[sessionId] ? [{ sessionId, ticket: all[sessionId] }] : []))
     if (!own.length) return []
     const headers = await this.vkHeaders()
-    const statuses = await this.statuses().catch(() => new Map<number, string>())
-    const fallback = statuses.get(0)
-    const items = await Promise.all(own.map(async ({ sessionId, ticket }): Promise<RequestSummary | undefined> => {
-      const res = await this.fetchImpl(`${this.cfg.trackerUrl}/tasks/${ticket.taskId}`, { headers }).catch(() => undefined)
-      if (!res?.ok) return undefined // задачу удалили в трекере — обращения нет
-      const task = (await res.json()) as { title?: string; created?: string; done?: boolean }
-      return {
-        sessionId,
-        taskId: ticket.taskId,
-        url: ticket.url,
-        title: task.title || `Заявка #${ticket.taskId}`,
-        created: task.created ?? '',
-        status: statuses.get(ticket.taskId) ?? (task.done ? 'Закрыта' : fallback),
-        demoApproved: !!ticket.demoApprovedAt,
-      }
-    }))
-    return items.filter((item): item is RequestSummary => !!item).sort((a, b) => b.created.localeCompare(a.created) || b.taskId - a.taskId)
+    const buckets = await this.requestBuckets()
+    const listed = new Map(buckets.flatMap(bucket => (bucket.tasks ?? []).map(task => [task.id, { task, status: bucket.title }] as const)))
+    const items: RequestSummary[] = []
+    // В ответе доски уже есть данные задач. За пределами её страницы дочитываем
+    // карточки небольшими группами, чтобы опросы не перегружали БД трекера.
+    for (let i = 0; i < own.length; i += 4) {
+      const batch = await Promise.all(own.slice(i, i + 4).map(async ({ sessionId, ticket }) => {
+        const entry = listed.get(ticket.taskId)
+        let task = entry?.task
+        if (!task?.title || !task.created) {
+          const res = await this.fetchImpl(`${this.cfg.trackerUrl}/tasks/${ticket.taskId}`, { headers })
+          if (res.status === 404 || res.status === 410 || res.status === 403) return
+          if (!res.ok) throw new Error(`трекер: чтение заявки #${ticket.taskId} — HTTP ${res.status}`)
+          task = await res.json() as TrackerTask
+        }
+        return {
+          sessionId, taskId: ticket.taskId, url: ticket.url,
+          title: task.title || `Заявка #${ticket.taskId}`, created: task.created ?? '',
+          status: entry?.status ?? (task.done ? 'Закрыта' : buckets[0]?.title),
+          demoApproved: !!ticket.demoApprovedAt,
+        }
+      }))
+      for (const item of batch) if (item) items.push(item)
+    }
+    return items.sort((a, b) => b.created.localeCompare(a.created) || b.taskId - a.taskId)
   }
 
   /** Все сессии портала, по которым заведена заявка (страница «Все заявки», ADR-0012). */
@@ -366,6 +377,7 @@ export class Backlog {
   private async requestsView(): Promise<{ id: number } | undefined> {
     const pid = await this.projectId()
     const res = await this.fetchImpl(`${this.cfg.trackerUrl}/projects/${pid}`, { headers: await this.vkHeaders() })
+    if (!res.ok) throw new Error(`трекер: чтение проекта — HTTP ${res.status}`)
     const views = ((await res.json()) as { views?: { id: number; title: string; view_kind: string }[] }).views ?? []
     return views.find((v) => v.title === 'Запросы') ?? views.find((v) => v.view_kind === 'kanban')
   }
@@ -378,8 +390,8 @@ export class Backlog {
   async moveRequest(taskId: number, to: string, allowedFrom: readonly string[]): Promise<{ moved: boolean; column: string; from?: string }> {
     const view = await this.requestsView()
     if (!view) throw new Error('трекер: вида «Запросы» нет')
-    const statuses = await this.statuses()
-    const current = statuses.get(taskId) ?? statuses.get(0) ?? ''
+    const columns = await this.requestBuckets(view)
+    const current = columns.find(b => b.tasks?.some(t => t.id === taskId))?.title ?? columns[0]?.title ?? ''
     if (current === to) return { moved: false, column: to }
     if (!allowedFrom.includes(current)) return { moved: false, column: current }
     const pid = await this.projectId()
@@ -395,18 +407,15 @@ export class Backlog {
     return { moved: true, column: to, from: current }
   }
 
-  /** Задача → колонка доски «Запросы»; ключ 0 — первая колонка (новые). */
-  private async statuses(): Promise<Map<number, string>> {
-    const view = await this.requestsView()
-    const out = new Map<number, string>()
-    if (!view) return out
+  private async requestBuckets(knownView?: { id: number }): Promise<RequestBucket[]> {
+    const view = knownView ?? await this.requestsView()
+    if (!view) return []
     const pid = await this.projectId()
     const res = await this.fetchImpl(`${this.cfg.trackerUrl}/projects/${pid}/views/${view.id}/tasks?per_page=200`, { headers: await this.vkHeaders() })
-    const buckets = (await res.json()) as { title: string; tasks?: { id: number }[] }[]
-    if (!Array.isArray(buckets)) return out
-    if (buckets[0]) out.set(0, buckets[0].title)
-    for (const bucket of buckets) for (const task of bucket.tasks ?? []) out.set(task.id, bucket.title)
-    return out
+    if (!res.ok) throw new Error(`трекер: чтение доски — HTTP ${res.status}`)
+    const buckets = await res.json() as RequestBucket[]
+    if (!Array.isArray(buckets)) throw new Error('трекер: неверный ответ доски')
+    return buckets
   }
 
   private async vkHeaders(): Promise<Record<string, string>> {

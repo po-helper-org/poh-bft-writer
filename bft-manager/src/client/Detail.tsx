@@ -134,11 +134,12 @@ const SECTION_TABS: readonly { value: Section; label: string }[] = [
   { value: 'plan', label: 'Планирование' },
 ]
 
-export function Detail({ getSessions, kind, card, funnelCard, onStage, data, portal, sessions, section, onSection, onBack, onDeleted, onOpenTask, onMove, onRole }: {
+export function Detail({ getSessions, kind, card, funnelCard, onStage, data, portal, portalLoaded, sessions, section, onSection, onBack, onDeleted, onOpenTask, onMove, onRole }: {
   getSessions: GetChatSessions
   kind: BoardKind
   card: Card
   data: Overview
+  portalLoaded: boolean
   portal: PortalItem | undefined
   sessions: ReadonlyMap<number, string>
   section: Section
@@ -263,7 +264,9 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
                   {(generation.error || generation.status?.error) && <p className="bm-err" role="alert">{generation.error || generation.status?.error}</p>}
                   <iframe className="bm-docframe" src={portalPath(docs.target.url)} title={`Целевой БФТ · черновик — заявка #${requestId}`} />
                 </>
-                : <BftEmpty card={card} sessionId={sessionId} failed={stage === 'failed'} error={generation.error || generation.status?.error} onWrite={writeFull} />)}
+                : !portalLoaded || (sessionId && !docs && !deep && (detail.loading || !generation.status))
+                  ? <p className="bm-muted" role="status">Проверяем доступность БФТ…</p>
+                  : <BftEmpty card={card} sessionId={sessionId} failed={stage === 'failed'} error={generation.error || generation.status?.error} onWrite={writeFull} />)}
           </div>
           <aside className="bm-split-side bm-detail-drawer" aria-label={side === 'info' ? 'Информация о заявке' : 'Чат заявки'} hidden={!side}>
             {side === 'info' && <header className="bm-drawer-head"><strong>Информация</strong>

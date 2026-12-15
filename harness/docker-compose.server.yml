@@ -8,6 +8,10 @@
 # источников на хосте (ADR-0015): контейнер ходит к нему через публичный адрес
 # DATA_SOURCES_URL_ATLASSIAN (nginx /bft-sources/mcp), токен — в .env сервера.
 services:
+  postgres:
+    # Параллельные чтения доски Vikunja вызывали OOM и аварийное восстановление при 256 МиБ.
+    mem_limit: 512m
+    memswap_limit: 768m
   customer-web:
     networks: [default, shared-temporal]
     environment:
