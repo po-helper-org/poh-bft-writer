@@ -461,7 +461,9 @@ export function apply(ctx: HarnessContext): void {
     if (!deepRuntime) return undefined
     const deepRoute = deepRuntime.route()
     const fallback = dshModel(deepRuntime.llm, deepRoute)
-    const deep = dshModel(deepRuntime.llm, deepRoute, 32_000, deepRoute.provider === 'zai-coding' ? 'high' : undefined)
+    const thoughtfulRoute = process.env.ZAI_CODING_API_KEY
+      ? { provider: 'zai-coding', model: 'glm-5.3' } : deepRoute
+    const deep = dshModel(deepRuntime.llm, thoughtfulRoute, 32_000, thoughtfulRoute.provider === 'zai-coding' ? 'high' : undefined)
     const localDefault = defaultLocalModel()
     const localRoute = portalModels.local ?? localDefault
     const agent = reviewAgentFrom(portalModels)

@@ -14,7 +14,7 @@ for (const mode of ['fast', 'deep']) for (const inline of [false, true]) test(`$
     undoUrl: '/undo',
     sectionUrl: '/sections',
     reviewUrl: '/review',
-    modelLabels: { fast: 'zai-coding · glm-5.3-flash', deep: 'zai-coding · glm-5' },
+    modelLabels: { fast: 'zai-coding · glm-5.3-flash', deep: 'zai-coding · glm-5.3' },
   }
   let doc = '<html><body><main><h2 id="one">Первый</h2><p>До правки</p><h2 id="two">Второй</h2></main></body></html>'
   if (inline) {
@@ -90,7 +90,7 @@ for (const mode of ['fast', 'deep']) for (const inline of [false, true]) test(`$
   const picker = page.getByRole('combobox', { name: 'Модель правки' })
   await expect(picker).toHaveValue('fast')
   await expect(picker.locator('option:checked')).toHaveText('Быстрая · glm-5.3-flash')
-  if (mode === 'deep') await picker.selectOption({ label: 'Вдумчивая · glm-5' })
+  if (mode === 'deep') await picker.selectOption({ label: 'Вдумчивая · glm-5.3' })
   const input = page.getByRole('textbox', { name: 'Правка БФТ' })
   if (inline) {
     await expect(page.locator('#agCBox')).toContainText('Замечание до переноса')

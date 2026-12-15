@@ -33,6 +33,13 @@
                   'off':
                   high: high
                 input: [text]
+              - id: glm-5.3
+                name: GLM-5.3
+                contextWindow: 128000
+                reasoningEfforts:
+                  'off':
+                  high: high
+                input: [text]
               - id: glm-5
                 name: GLM-5
                 contextWindow: 200000

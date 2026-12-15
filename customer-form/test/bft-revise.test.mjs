@@ -434,7 +434,7 @@ test('для вдумчивой правки GLM получает high и уве
     options = config
     return { config, stream: async function* () { yield { type: 'text-delta', text: 'OK' } } }
   } }
-  const model = dshModel(llm, { provider: 'zai-coding', model: 'glm-5' }, 32_000, 'high')
+  const model = dshModel(llm, { provider: 'zai-coding', model: 'glm-5.3' }, 32_000, 'high')
   await model.complete({ system: 'Проверь разделы', user: 'Устрани повторы' }, new AbortController().signal, () => {})
-  assert.deepEqual(options, { provider: 'zai-coding', model: 'glm-5', reasoningEffort: 'high', maxTokens: 32_000 })
+  assert.deepEqual(options, { provider: 'zai-coding', model: 'glm-5.3', reasoningEffort: 'high', maxTokens: 32_000 })
 })
