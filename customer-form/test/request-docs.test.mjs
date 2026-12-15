@@ -100,3 +100,34 @@ test('ревью относится к текущей версии докуме�
   assert.equal(reviewedAt([review, { kind: 'revise', stage: 'ready', edits: 1 }]), undefined)
   assert.equal(reviewedAt([{ ...review, stage: 'failed' }]), undefined)
 })
+
+test('карточка читает последнюю готовую целевую редакцию и сохраняет состояние согласования', async t => {
+  const { latestTarget } = await import('../lib-test/target-draft.js')
+  const { mkdir, mkdtemp, writeFile, utimes, rm } = await import('node:fs/promises')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const root = await mkdtemp(join(tmpdir(), 'bft-board-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  assert.equal(await latestTarget(29, root), undefined)
+  const revision = n => 'target-' + String(n).padStart(32, '0')
+  for (const n of [1, 2, 3, 4]) {
+    const dir = join(root, 'zayavka-29', 'target-drafts', revision(n))
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'input.json'), '{}')
+    if (n !== 3) {
+      const path = join(dir, 'document.md')
+      await writeFile(path, n === 4 ? '' : '# БФТ')
+      await utimes(path, n, n)
+    }
+  }
+  const target = await latestTarget(29, root)
+  assert.equal(target.revision, revision(2))
+  assert.equal(target.url, '/api/customer-form.targetBft?task=29&revision=' + revision(2))
+  assert.equal(await latestTarget(30, root), undefined)
+  const docs = requestDocs({ taskId: 29, sessionId: 's29', deepFile: false, target })
+  assert.equal(docs.bft.state, 'target')
+  assert.deepEqual(docs.target, target)
+  assert.equal(docs.deep.stage, 'none')
+  assert.equal(docs.bft.hasDocument, true)
+  assert.equal(requestDocs({ ...base, target }).bft.state, 'published')
+})

@@ -45,7 +45,7 @@ import { isMcpSession } from './request-flow.js'
 import { authMode, McpTokens, SESSION_COOKIE, sessionCookie, Users, whoIs } from './access.js'
 import { accessPage, freshTokenBlock, loginPage, usersPage } from './access-page.js'
 import { mcpHandler } from './mcp-server.js'
-import { acceptTarget, targetPrompt, targetRevision, targetUrl, writeTarget } from './target-draft.js'
+import { acceptTarget, latestTarget, targetPrompt, targetRevision, targetUrl, writeTarget } from './target-draft.js'
 import { isBalanceError, balanceMessage } from './provider-health.js'
 import { clientGenerationActivities } from './mcp-client-build.js'
 import { bftMcp, type BftMcpDeps, MCP_INSTRUCTIONS } from './mcp-bft.js'
@@ -807,20 +807,21 @@ export function apply(ctx: HarnessContext): void {
     const slug = fastSlug(taskId)
     const files = fastFiles(FAST_ROOT, slug)
     const record = sharedDemos().get(sessionId)
-    const [fast, building, form, confluence, jira, ship] = await Promise.all([
+    const [fast, building, form, confluence, jira, ship, target] = await Promise.all([
       fastState(files),
       stillBuilding(fastProgress.get(sessionId), files),
       formOfRequest(files.dir).catch(() => undefined),
       linkedConfluence(files.dir).catch(() => null),
       infoJiraLink(files.dir, portalJiraBase()).catch(() => null),
       readShipState(files.dir).catch(() => null),
+      latestTarget(taskId),
     ])
     const deep = fast?.approvedAt ? await readDeepState(deepFiles(files, slug)) : undefined
     const deepFile = deep ? await stat(deepFiles(files, slug).md).then((st) => st.size > 0, () => false) : false
     const questions = form ? latestVersion(form)?.questions ?? [] : []
     const review = deepFile ? reviewedAt(await readRevisions(files).catch(() => []), deep?.finishedAt) : undefined
     return requestDocs({
-      taskId, sessionId, deepFile, confluence, jira, ship, formUrl, ...(review ? { reviewedAt: review } : {}),
+      taskId, sessionId, deepFile, confluence, jira, ship, target, formUrl, ...(review ? { reviewedAt: review } : {}),
       demo: record ? { title: record.demo.title, approved: !!record.approvedAt, approvedAt: record.approvedAt ?? null } : null,
       fast: building ? { building: true } : fast ? { approvedAt: fast.approvedAt ?? null, building: false } : null,
       deep: deep ? { stage: deep.stage, startedAt: deep.startedAt, finishedAt: deep.finishedAt ?? null } : null,

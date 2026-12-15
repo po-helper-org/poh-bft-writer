@@ -36,9 +36,10 @@ export interface DocDownload { format: 'docx' | 'pdf' | 'md'; url: string }
 export type DeepDocStage = 'none' | 'building' | 'rebuilding' | 'ready' | 'failed'
 
 /** Сводка «Статус БФТ» / «Связанный БФТ» — от самого продвинутого факта к меньшему. */
-export type BftDocState = 'shipped' | 'published' | 'ready' | 'building' | 'failed' | 'fast' | 'none'
+export type BftDocState = 'shipped' | 'published' | 'ready' | 'building' | 'failed' | 'target' | 'fast' | 'none'
 
 export interface RequestDocs {
+  target?: { revision: string; at: string; url: string }
   reviewedAt?: string
   taskId: number
   sessionId: string
@@ -59,6 +60,7 @@ export interface RequestDocs {
 }
 
 export interface RequestDocsInput {
+  target?: RequestDocs['target']
   reviewedAt?: string
   taskId: number
   sessionId: string
@@ -145,12 +147,14 @@ export function requestDocs(input: RequestDocsInput): RequestDocs {
       : hasDeep
         ? { state: 'ready', tone: stage === 'ready' ? 'ok' : stage === 'failed' ? 'error' : 'progress', label: stage === 'ready' ? 'Полный БФТ готов' : `Полный БФТ готов · ${deep.label.replace(/^Готов · /, '')}`, hasDocument: true }
         : stage === 'building'
-          ? { state: 'building', tone: 'progress', label: 'Полный БФТ собирается', hasDocument: !!f }
+          ? { state: 'building', tone: 'progress', label: 'Полный БФТ собирается', hasDocument: !!f || !!input.target }
           : stage === 'failed'
-            ? { state: 'failed', tone: 'error', label: 'Полный БФТ не собран', hasDocument: !!f }
+            ? { state: 'failed', tone: 'error', label: 'Полный БФТ не собран', hasDocument: !!f || !!input.target }
+            : input.target
+              ? { state: 'target', tone: 'wait', label: 'Целевой БФТ · черновик', hasDocument: true }
             : f
               ? { state: 'fast', tone: f.approvedAt ? 'ok' : 'wait', label: `Быстрая версия БФТ · ${f.building ? 'собирается' : f.approvedAt ? 'согласована' : 'на согласовании'}`, hasDocument: true }
               : { state: 'none', tone: 'idle', label: 'Документа БФТ ещё нет', hasDocument: false }
 
-  return { ...(input.reviewedAt ? { reviewedAt: input.reviewedAt } : {}), taskId: input.taskId, sessionId: input.sessionId, bft, scenario, fast, deep, confluence, jira, form }
+  return { ...(input.target ? { target: input.target } : {}), ...(input.reviewedAt ? { reviewedAt: input.reviewedAt } : {}), taskId: input.taskId, sessionId: input.sessionId, bft, scenario, fast, deep, confluence, jira, form }
 }

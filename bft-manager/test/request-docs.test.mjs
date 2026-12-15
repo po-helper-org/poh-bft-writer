@@ -50,3 +50,13 @@ test('свежесть: детальная страница опрашивает
   assert.match(detail, /loadRequestDocs\(sessionId\)/, 'связанные документы — client/portalApi.ts (REQUEST_DOCS_PATH)')
   assert.match(page, /boardRefreshMs\(detailOpen\)/)
 })
+
+test('во вкладке БФТ доступна редакция до согласования первичных требований', () => {
+  const revision = 'target-' + 'a'.repeat(32)
+  const target = { revision, url: '/api/customer-form.targetBft?task=29&revision=' + revision, at: '2026-12-15T08:00:00Z' }
+  const docs = requestDocsOf({ ...contract, taskId: 29, bft: { state: 'target', label: 'Целевой БФТ · черновик', tone: 'wait', hasDocument: true }, deep: { tone: 'idle', label: 'Не собран', stage: 'none', downloads: [] }, target })
+  assert.deepEqual(docs.target, target)
+  assert.equal(bftChipOf(undefined, docs).text, 'БФТ · черновик')
+  assert.equal(new URL(portalPath(docs.target.url), 'https://portal.example/bft/#bft/requests/29/bft').href, 'https://portal.example/bft' + target.url)
+  assert.match(detail, /<iframe[^>]+src=\{portalPath\(docs\.target\.url\)\}/)
+})

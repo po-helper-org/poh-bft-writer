@@ -1,6 +1,6 @@
 // Версии целевого БФТ до согласования. Снимок входа и результат принадлежат заявке DSH.
 import { createHash, randomUUID } from 'node:crypto'
-import { link, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { CANON_SECTIONS, generate, type DeepRoute, type LlmLike } from './bft-deep.js'
 import { fastFiles, FAST_ROOT, fastSlug, portalUrl } from './bft-fast.js'
@@ -16,8 +16,25 @@ function directory(taskId: number, revision: string) {
   return join(fastFiles(FAST_ROOT, fastSlug(taskId)).dir, 'target-drafts', revision)
 }
 
-export const targetUrl = (taskId: number, revision: string) =>
-  portalUrl(`/api/customer-form.targetBft?task=${taskId}&revision=${encodeURIComponent(revision)}`)
+const targetPath = (taskId: number, revision: string) =>
+  `/api/customer-form.targetBft?task=${taskId}&revision=${encodeURIComponent(revision)}`
+
+export const targetUrl = (taskId: number, revision: string) => portalUrl(targetPath(taskId, revision))
+
+export async function latestTarget(taskId: number, root = FAST_ROOT) {
+  const dir = join(fastFiles(root, fastSlug(taskId)).dir, 'target-drafts')
+  try {
+    const entries = await readdir(dir, { withFileTypes: true })
+    const versions = await Promise.all(entries.filter(entry => entry.isDirectory() && revisionPattern.test(entry.name)).map(async entry => {
+      try {
+        const file = await stat(join(dir, entry.name, 'document.md'))
+        if (file.isFile() && file.size > 0) return { revision: entry.name, time: file.mtimeMs }
+      } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err }
+    }))
+    const ready = versions.filter(v => v !== undefined).sort((a, b) => b.time - a.time || b.revision.localeCompare(a.revision))[0]
+    if (ready) return { revision: ready.revision, at: new Date(ready.time).toISOString(), url: targetPath(taskId, ready.revision) }
+  } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err }
+}
 
 async function publishOnce(path: string, content: string) {
   const tmp = path + '.' + randomUUID()

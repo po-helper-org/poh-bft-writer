@@ -816,8 +816,9 @@ export function plainText(html: string | undefined): string {
  * Пути `url` — от корня портала с ведущим «/» (portalPath делает их относительными для доски).
  */
 export interface DocRow { tone: DocTone; label: string; at?: string; url?: string }
-export type BftDocState = 'shipped' | 'published' | 'ready' | 'building' | 'failed' | 'fast' | 'none'
+export type BftDocState = 'shipped' | 'published' | 'ready' | 'building' | 'failed' | 'target' | 'fast' | 'none'
 export interface RequestDocs {
+  target?: { revision: string; at: string; url: string }
   reviewedAt?: string
   taskId: number
   sessionId: string
@@ -841,7 +842,7 @@ export const boardRefreshMs = (detailOpen: boolean): number => (detailOpen ? 15_
 export const portalPath = (url: string): string => url.replace(/^\/+/, '')
 
 const TONES: readonly DocTone[] = ['ok', 'progress', 'wait', 'error', 'idle']
-const BFT_DOC_STATES: readonly BftDocState[] = ['shipped', 'published', 'ready', 'building', 'failed', 'fast', 'none']
+const BFT_DOC_STATES: readonly BftDocState[] = ['shipped', 'published', 'ready', 'building', 'failed', 'target', 'fast', 'none']
 
 /** Ответ портала (docs) → RequestDocs; не та форма (старый портал) — undefined. */
 export function requestDocsOf(value: unknown): RequestDocs | undefined {
@@ -860,6 +861,8 @@ export function requestDocsOf(value: unknown): RequestDocs | undefined {
   return {
     taskId: v.taskId,
     sessionId: v.sessionId,
+    ...(typeof v.target?.revision === 'string' && typeof v.target.at === 'string' && typeof v.target.url === 'string'
+      && v.target.url.startsWith('/api/customer-form.targetBft?') ? { target: { revision: v.target.revision, at: v.target.at, url: v.target.url } } : {}),
     ...(typeof v.reviewedAt === 'string' ? { reviewedAt: v.reviewedAt } : {}),
     bft: { state: b.state, tone: TONES.includes(b.tone) ? b.tone : 'idle', label: b.label, hasDocument: b.hasDocument === true },
     scenario: { ...scenario, ...(typeof v.scenario.title === 'string' ? { title: v.scenario.title } : {}) },
@@ -886,7 +889,7 @@ export function requestDocsOf(value: unknown): RequestDocs | undefined {
 export function bftChipOf(link: LinkRef | undefined, docs: Pick<RequestDocs, 'bft'> | undefined): { kind: 'task' | 'doc' | 'none'; text: string; title: string } {
   if (link) return { kind: 'task', text: `БФТ${link.status ? ` · ${link.status}` : ''}`, title: `БФТ #${link.id}: ${link.title}${link.status ? ` — ${link.status}` : ''}` }
   if (docs?.bft.hasDocument) {
-    const short: Record<BftDocState, string> = { shipped: 'в JIRA', published: 'опубликован', ready: 'готов', building: 'собирается', failed: 'не собран', fast: 'быстрая версия', none: '' }
+    const short: Record<BftDocState, string> = { shipped: 'в JIRA', published: 'опубликован', ready: 'готов', building: 'собирается', failed: 'не собран', target: 'черновик', fast: 'быстрая версия', none: '' }
     return { kind: 'doc', text: `БФТ · ${short[docs.bft.state]}`, title: `${docs.bft.label}. Задачи проработки на доске БФТ нет.` }
   }
   return { kind: 'none', text: 'без БФТ', title: docs ? docs.bft.label : 'БФТ ещё не заведён' }

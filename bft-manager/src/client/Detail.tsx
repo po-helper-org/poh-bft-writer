@@ -169,11 +169,13 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
   const chatHref = target.kind === 'chat' ? portalHref(target.href) : undefined
   const bridge = useEmbedBridge()
   const generation = useGeneration(section === 'bft' ? sessionId : undefined)
-  const stage = generation.status?.stage ?? deepStage
+  const polledStage = generation.status?.stage
+  const stage = polledStage && polledStage !== 'none' ? polledStage : deepStage
   const running = generation.starting || stage === 'building' || stage === 'rebuilding'
   const docUrl = deep?.url ?? (stage === 'ready' && sessionId ? portalPath(docs?.deep.url ?? `api/customer-form.bftFast?session=${encodeURIComponent(sessionId)}`) : undefined)
   const showDoc = section === 'bft' && stage === 'ready' && !!docUrl && !running
   const [agentHidden, setAgentHidden] = useState(true)
+  const writeFull = () => { setAgentHidden(false); void generation.write() }
   const formTotals = bridge.state.questions ?? (docs?.form ? { answered: docs.form.answered, total: docs.form.total } : null)
   const openQuestions = formTotals ? formTotals.total - formTotals.answered : 0
 
@@ -199,6 +201,8 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
           </nav>
         )}
         <span className="bm-spacer" />
+        {section === 'bft' && docs?.target && sessionId && !running && !showDoc &&
+          <button type="button" className="bm-hbtn" onClick={writeFull}>{stage === 'failed' ? 'Повторить сборку полного БФТ' : 'Собрать полный БФТ'}</button>}
         {showDoc ? (
           <IconButton label={formTotals?.total ? `Вопросы по БФТ: отвечено ${formTotals.answered} из ${formTotals.total}` : 'Вопросы по БФТ'} active={bridge.state.panel === 'questions'} badge={openQuestions || undefined} onClick={() => bridge.toggle('questions')}>
             <span className="bm-qmark" aria-hidden>?</span>
@@ -246,7 +250,12 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
             )
             : running && sessionId
               ? <BftRunning status={generation.starting ? undefined : generation.status} starting={generation.starting} hidden={agentHidden} disconnected={generation.disconnected} />
-              : <BftEmpty card={card} sessionId={sessionId} failed={stage === 'failed'} error={generation.error || generation.status?.error} onWrite={() => { setAgentHidden(false); void generation.write() }} />)}
+              : docs?.target
+                ? <>
+                  {(generation.error || generation.status?.error) && <p className="bm-err" role="alert">{generation.error || generation.status?.error}</p>}
+                  <iframe className="bm-docframe" src={portalPath(docs.target.url)} title={`Целевой БФТ · черновик — заявка #${requestId}`} />
+                </>
+                : <BftEmpty card={card} sessionId={sessionId} failed={stage === 'failed'} error={generation.error || generation.status?.error} onWrite={writeFull} />)}
           </div>
           <aside className="bm-split-side bm-detail-drawer" aria-label={side === 'info' ? 'Информация о заявке' : 'Чат заявки'} hidden={!side}>
             {side === 'info' && <header className="bm-drawer-head"><strong>Информация</strong>
@@ -263,6 +272,7 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
                 <span className="bm-ref-label">Причина отмены</span><span className="bm-cancel-reason">{funnelCard.funnelMark.reason}</span>
               </div>}
               <RequestLinks taskId={requestId} card={requestCard} sessionId={sessionId} info={detail.info} />
+              {docs?.target && <a className="bm-resource" href={portalPath(docs.target.url)} target="_blank" rel="noreferrer">Открыть целевой БФТ · черновик</a>}
               {approvedAt && <div className="bm-ref-row"><span className="bm-ref-label">Первичные требования согласованы</span><time dateTime={approvedAt}>{shortWhen(approvedAt)}</time></div>}
               {sessionId && docs?.fast.tone === 'wait' && <ApproveBrief key={sessionId} sessionId={sessionId} onApproved={() => setBriefVersion(v => v + 1)} />}
               {fast && sessionId && <button type="button" className="bm-chip" onClick={() => {
