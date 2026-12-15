@@ -25,6 +25,7 @@ import { withPageTheme } from './page-theme.js'
 export interface BftFastDeps {
   /** Каталог быстрых версий (FAST_ROOT). */
   root: string
+  modelLabels?(): { fast: string; deep: string } | undefined
   /** Заявка сессии; нет — страницы нет. */
   ticket(sessionId: string): Promise<{ taskId: number } | undefined>
   /** Идёт сборка быстрой версии (rev16) — экран ожидания. */
@@ -185,6 +186,7 @@ async function deepPage(deepHtml: string, deep: DeepState, { sessionId, slug, fa
   // ИИ-агент правок (ADR-0021): колонка справа — замечания со страницы сразу в документ.
   page = await layer(page, 'ИИ-агент правок', (p) => withAgent(p, {
     sessionId, store: `bft-comments-${slug}`, deepAt: deep.finishedAt ?? null,
+    modelLabels: deps.modelLabels?.(),
     reviseUrl: deps.href('/api/customer-form.bftRevise'), statusUrl: deps.href('/api/customer-form.bftReviseStatus'), undoUrl: deps.href('/api/customer-form.bftReviseUndo'),
     sectionUrl: deps.href('/api/customer-form.bftReviseSection'), reviewUrl: deps.href('/api/customer-form.bftReview'), settingsUrl: deps.settingsHref,
   }))

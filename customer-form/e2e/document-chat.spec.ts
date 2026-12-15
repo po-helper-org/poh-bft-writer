@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { withAgent } from '../src/agent-page.js'
 
-for (const inline of [false, true]) test(inline ? 'замечание у точки перенесённого БФТ уходит агенту текущей заявки' : 'правка из бокового чата обновляет только выбранный раздел в предпросмотре', async ({ page }, info) => {
+for (const mode of ['fast', 'deep']) for (const inline of [false, true]) test(`${inline ? 'Замечание у точки перенесённого БФТ' : 'Правка из бокового чата'} — модель ${mode}`, async ({ page }, info) => {
   const origin = 'http://portal.test'
   const cfg = {
     sessionId: 'session-a',
@@ -14,6 +14,7 @@ for (const inline of [false, true]) test(inline ? 'замечание у точ�
     undoUrl: '/undo',
     sectionUrl: '/sections',
     reviewUrl: '/review',
+    modelLabels: { fast: 'zai-coding · glm-5.3-flash', deep: 'zai-coding · glm-5' },
   }
   let doc = '<html><body><main><h2 id="one">Первый</h2><p>До правки</p><h2 id="two">Второй</h2></main></body></html>'
   if (inline) {
@@ -39,7 +40,7 @@ for (const inline of [false, true]) test(inline ? 'замечание у точ�
   const text = 'Уточни первый раздел'
   await page.route(origin + '/preview?*', (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: html }))
   await page.route(origin + '/revise', (route) => {
-    expect(route.request().postDataJSON()).toMatchObject({ sessionId: 'session-a', remarks: [{ section, text }] })
+    expect(route.request().postDataJSON()).toMatchObject({ sessionId: 'session-a', mode, remarks: [{ section, text }] })
     if (inline) expect(route.request().postDataJSON().remarks[0]).toMatchObject({ quote: '[УТОЧНИТЬ: показатель эффекта]', ref: expect.any(String) })
     remarks = route.request().postDataJSON().remarks
     submitted++
@@ -86,6 +87,10 @@ for (const inline of [false, true]) test(inline ? 'замечание у точ�
   await initial
   const preview = page.frameLocator('iframe')
   await preview.locator('#' + second).evaluate((el) => el.setAttribute('data-before-edit', 'yes'))
+  const picker = page.getByRole('combobox', { name: 'Модель правки' })
+  await expect(picker).toHaveValue('fast')
+  await expect(picker.locator('option:checked')).toHaveText('Быстрая · glm-5.3-flash')
+  if (mode === 'deep') await picker.selectOption({ label: 'Вдумчивая · glm-5' })
   const input = page.getByRole('textbox', { name: 'Правка БФТ' })
   if (inline) {
     await expect(page.locator('#agCBox')).toContainText('Замечание до переноса')

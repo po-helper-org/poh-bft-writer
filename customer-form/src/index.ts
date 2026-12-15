@@ -457,9 +457,11 @@ export function apply(ctx: HarnessContext): void {
    * агент полного ревью через шлюз агентов (настроен в окружении) или модель
    * dsh; запасная — модель полного БФТ.
    */
-  const reviseModels = (): { local: TextModel; review: TextModel; fallback: TextModel } | undefined => {
+  const reviseModels = (): { local: TextModel; deep: TextModel; review: TextModel; fallback: TextModel } | undefined => {
     if (!deepRuntime) return undefined
-    const fallback = dshModel(deepRuntime.llm, deepRuntime.route())
+    const deepRoute = deepRuntime.route()
+    const fallback = dshModel(deepRuntime.llm, deepRoute)
+    const deep = dshModel(deepRuntime.llm, deepRoute, 32_000, deepRoute.provider === 'zai-coding' ? 'high' : undefined)
     const localDefault = defaultLocalModel()
     const localRoute = portalModels.local ?? localDefault
     const agent = reviewAgentFrom(portalModels)
@@ -469,7 +471,7 @@ export function apply(ctx: HarnessContext): void {
         : dshModel(deepRuntime.llm, deepRuntime.route(), 32_000)
     // Локальные правки тоже можно отдать агенту шлюза (выбор администратора).
     const local = localRoute.provider === REVIEW_AGENT ? (agent ? reviewAgentModel(agent) : dshModel(deepRuntime.llm, localDefault)) : dshModel(deepRuntime.llm, localRoute)
-    return { local, review, fallback }
+    return { local, deep, review, fallback }
   }
   // Источники данных (плагин data-sources): Jira/Confluence перед полным БФТ.
   // Плагина нет или источник не подключён — полный БФТ собирается как раньше.
@@ -1320,6 +1322,10 @@ export function apply(ctx: HarnessContext): void {
       requestBody: 'buffered',
       // Сборка страницы из частей состояния заявки — bft-fast-route.ts: неполное состояние не роняет её в 500.
       fetch: async (request: Request) => bftFastPage(new URL(request.url), {
+        modelLabels: () => {
+          const models = reviseModels()
+          return models && { fast: models.local.label, deep: models.deep.label }
+        },
         root: FAST_ROOT,
         ticket: (sessionId) => backlog.find(sessionId),
         progress: (sessionId) => fastProgress.get(sessionId),
@@ -2133,7 +2139,8 @@ export function apply(ctx: HarnessContext): void {
           let done: Revision
           try {
             done = await reviseDeep({
-              model: review ? models.review : models.local, fallback: models.fallback, health: providerHealth,
+              model: review ? models.review : next.mode === 'deep' ? models.deep : models.local,
+              ...(next.mode !== 'deep' ? { fallback: models.fallback } : {}), health: providerHealth,
               skillsPath: SKILLS_PATH, fast, slug, revision: next, ...(review ? { since: sinceReview(list) } : {}),
               onProgress: (update) => patchRevision(slug, next.id, update),
             })
@@ -2186,7 +2193,7 @@ export function apply(ctx: HarnessContext): void {
       methods: ['POST'],
       requestBody: 'buffered',
       fetch: async (request: Request) => {
-        const body = (await request.json().catch(() => ({}))) as { sessionId?: unknown; remarks?: unknown; author?: unknown }
+        const body = (await request.json().catch(() => ({}))) as { sessionId?: unknown; remarks?: unknown; author?: unknown; mode?: unknown }
         const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
         const got = await revisable(sessionId)
         if ('error' in got) return Response.json({ error: got.error }, { status: got.status })
@@ -2195,7 +2202,8 @@ export function apply(ctx: HarnessContext): void {
         const remarks = normalizeRemarks(body.remarks)
         if (typeof remarks === 'string') return Response.json({ error: remarks }, { status: 400 })
         const author = typeof body.author === 'string' ? body.author.trim() : ''
-        const tasks = queueRemarks(remarks, author || undefined)
+        if (body.mode !== undefined && body.mode !== 'fast' && body.mode !== 'deep') return Response.json({ error: 'Неизвестный режим правки' }, { status: 400 })
+        const tasks = queueRemarks(remarks, author || undefined, body.mode)
         // Повтор того же замечания — не вторая задача; не вышедшее дважды на этой версии — не ставим.
         const plan = await withRevisions(got.slug, async (list) => {
           const p = planQueue(list, tasks, BOOT_AT)

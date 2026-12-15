@@ -31,7 +31,10 @@ export type RevisionStage = 'queued' | 'writing' | 'checking' | 'ready' | 'faile
 /** revise — локальная правка по одному замечанию; review — полное ревью согласованности; undo — откат. */
 export type RevisionKind = 'revise' | 'undo' | 'review'
 
+export type RevisionMode = 'fast' | 'deep'
+
 export interface Revision {
+  mode?: RevisionMode
   id: string
   kind: RevisionKind
   at: string
@@ -483,8 +486,8 @@ export function newRevision(remarks: Remark[], author?: string, kind: RevisionKi
 }
 
 /** Задачи очереди: одно замечание — одна локальная правка, по порядку. */
-export function queueRemarks(remarks: readonly Remark[], author?: string): Revision[] {
-  return remarks.map((r) => newRevision([r], author))
+export function queueRemarks(remarks: readonly Remark[], author?: string, mode: RevisionMode = 'fast'): Revision[] {
+  return remarks.map((r) => ({ ...newRevision([r], author), mode }))
 }
 
 /** Одно и то же замечание: раздел, текст и цитата без регистра, пробелов и разметки. */
@@ -505,12 +508,12 @@ export function planQueue(list: readonly Revision[], tasks: readonly Revision[],
   const changedAt = lastChange(list)?.finishedAt ?? ''
   const since = changedAt > bootAt ? changedAt : bootAt
   const waiting = new Map<string, string>()
-  const queueKey = (r: Remark) => JSON.stringify([r.ref ?? '', remarkKey(r)])
+  const queueKey = (r: Remark, mode: RevisionMode = 'fast') => JSON.stringify([r.ref ?? '', r.ref ? '' : mode, remarkKey(r)])
   for (const r of list) {
     const remark = r.remarks[0]
     if (r.kind !== 'revise' || !remark) continue
     const settled = remark.ref && r.stage === 'ready' && r.results?.[0]?.status !== 'skipped'
-    if (isActive(r) || settled) waiting.set(queueKey(remark), r.id)
+    if (isActive(r) || settled) waiting.set(queueKey(remark, r.mode), r.id)
   }
   const add: Revision[] = []
   const ids: string[] = []
@@ -518,15 +521,15 @@ export function planQueue(list: readonly Revision[], tasks: readonly Revision[],
   for (const task of tasks) {
     const remark = task.remarks[0]
     const key = remark ? remarkKey(remark) : ''
-    const queued = remark && waiting.get(queueKey(remark))
+    const queued = remark && waiting.get(queueKey(remark, task.mode))
     if (queued) { ids.push(queued); continue }
-    const failed = list.filter((r) => r.kind === 'revise' && r.stage === 'failed' && (r.finishedAt ?? '') > since && r.remarks[0] && remarkKey(r.remarks[0]) === key)
+    const failed = list.filter((r) => r.kind === 'revise' && r.stage === 'failed' && (r.mode ?? 'fast') === (task.mode ?? 'fast') && (r.finishedAt ?? '') > since && r.remarks[0] && remarkKey(r.remarks[0]) === key)
     if (remark && failed.length >= REPEAT_FAILS) {
       const why = (failed[failed.length - 1]!.error ?? '').split('\n').slice(0, 3).join('; ')
       refused.push(`«${remark.text.slice(0, 80)}» уже ${failed.length} раза не прошло на этой версии документа${why ? `: ${why}` : ''} — переформулируйте замечание или поправьте вручную`)
       continue
     }
-    if (remark) waiting.set(queueKey(remark), task.id)
+    if (remark) waiting.set(queueKey(remark, task.mode), task.id)
     add.push(task)
     ids.push(task.id)
   }
@@ -601,14 +604,14 @@ export interface TextModel {
 }
 
 /** Модель dsh со счётчиком знаков — лента «пишет правки…». */
-export function dshModel(llm: LlmLike, route: DeepRoute, maxTokens = 16_000): TextModel {
+export function dshModel(llm: LlmLike, route: DeepRoute, maxTokens = 16_000, reasoningEffort?: string): TextModel {
   return {
     label: `${route.provider} · ${route.model}`,
     provider: route.provider,
     complete: (prompt, signal, onChars) => {
       const counting: LlmLike = {
         prepareCall: async (config, s) => {
-          const call = await llm.prepareCall(config, s)
+          const call = await llm.prepareCall(reasoningEffort ? { ...config, reasoningEffort } : config, s)
           return {
             config: call.config,
             stream: (options: Record<string, unknown>) => (async function* () {
@@ -663,7 +666,7 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
   const { fast, slug, revision } = input
   const review = revision.kind === 'review'
   const files = deepFiles(fast, slug)
-  const signal = AbortSignal.timeout(input.timeoutMs ?? (review ? 10 : 4) * 60_000)
+  const signal = AbortSignal.timeout(input.timeoutMs ?? (review || revision.mode === 'deep' ? 10 : 4) * 60_000)
   const lintScript = join(input.skillsPath, 'bft-writer/scripts/bft-lint.py')
   const work = join(backupDir(fast), 'work')
   await mkdir(work, { recursive: true })
@@ -711,7 +714,8 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
   let rowText = row && original.slice(row.start, row.end)
   for (let round = 1; round <= max; round++) {
     if (row && doc.slice(row.start, row.end) !== rowText) throw new Error('Строка с цитатой изменилась. Выделите её ещё раз.')
-    const scope = row ? [row] : review || !remark ? [] : scopeFor(doc, remark)
+    const wholeDocument = review || !remark || (revision.mode === 'deep' && !remark.ref && remark.section === 'Документ')
+    const scope = row ? [row] : wholeDocument ? [] : scopeFor(doc, remark)
     if (round === 1) scopeLabel = scope.length ? scope.map((s) => s.title).join(', ') : 'весь документ'
     const prompt = review ? reviewPrompt(doc, input.since ?? [], retry) : remark ? localPrompt(doc, remark, scope, retry) : revisePrompt(doc, revision.remarks, retry)
     await input.onProgress({ stage: 'writing', model: model.label, scope: scopeLabel, progress: { chars: 0, round } })

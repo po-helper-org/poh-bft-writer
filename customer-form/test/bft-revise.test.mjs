@@ -5,7 +5,7 @@ import { copyFile, mkdtemp, mkdir, readFile, readdir, writeFile } from 'node:fs/
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { applyEdits, applyScoped, canUndo, dshModel, mdSections, mergeResults, newErrors, newRevision, normalizeRemarks, parseEdits, queueRemarks, reviewDue, reviewPrompt, revisePrompt, reviseDeep, revisionsContext, scopeFor, sinceReview, undoRevision } from '../lib-test/bft-revise.js'
+import { applyEdits, applyScoped, canUndo, dshModel, mdSections, mergeResults, newErrors, newRevision, normalizeRemarks, parseEdits, planQueue, queueRemarks, reviewDue, reviewPrompt, revisePrompt, reviseDeep, revisionsContext, scopeFor, sinceReview, undoRevision } from '../lib-test/bft-revise.js'
 import { withAgent } from '../lib-test/agent-page.js'
 import { ProviderHealth } from '../lib-test/provider-health.js'
 import { check, checkContext } from '../lib-test/canon-check.js'
@@ -386,7 +386,6 @@ test('ложного «без правок ✓» нет: агент отчита
 })
 
 test('очередь: то же замечание не ставится второй раз; дважды не вышедшее на этой версии — отказ с причиной', async () => {
-  const { planQueue } = await import('../lib-test/bft-revise.js')
   const remark = { section: 'Функциональные требования* · ФТ-5', text: 'убери ФТ-5' }
   const same = { ...remark, text: '  Убери  ФТ-5 ' }
   const [a] = queueRemarks([remark])
@@ -416,4 +415,26 @@ test('колонка: не вышедшее замечание само не у�
   assert.match(page, /if\(again\.length\)\{ markFailed\(again\)/)
   assert.ok(!/sentSet\(\)\.filter\(function\(ts\)\{ return !retry/.test(page), 'неудача больше не снимает отметку «отправлено»')
   assert.match(page, /list \|\| pending\(\)\.concat\(retryable\(\)\)/, 'кнопка — с не вышедшими')
+})
+
+test('замечание можно передать большой модели после двух неудач быстрой', () => {
+  const remarks = [{ section: 'Документ', text: 'Согласуй противоречия' }]
+  const [fast] = queueRemarks(remarks)
+  const [deep] = queueRemarks(remarks, 'PO', 'deep')
+  const failed = { ...fast, stage: 'failed', finishedAt: new Date().toISOString() }
+  assert.equal(planQueue([failed, failed], [fast]).add.length, 0)
+  assert.deepEqual(planQueue([failed, failed], [deep]).add, [deep])
+  assert.deepEqual(planQueue([fast], [deep]).add, [deep])
+  assert.equal(planQueue([deep], [deep]).add.length, 0)
+})
+
+test('для вдумчивой правки GLM получает high и увеличенный бюджет ответа', async () => {
+  let options
+  const llm = { prepareCall: async config => {
+    options = config
+    return { config, stream: async function* () { yield { type: 'text-delta', text: 'OK' } } }
+  } }
+  const model = dshModel(llm, { provider: 'zai-coding', model: 'glm-5' }, 32_000, 'high')
+  await model.complete({ system: 'Проверь разделы', user: 'Устрани повторы' }, new AbortController().signal, () => {})
+  assert.deepEqual(options, { provider: 'zai-coding', model: 'glm-5', reasoningEffort: 'high', maxTokens: 32_000 })
 })

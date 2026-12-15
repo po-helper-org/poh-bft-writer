@@ -17,6 +17,7 @@ export interface AgentLayer {
   sessionId: string
   /** Ключ замечаний страницы ревью (bft-html-export.js): bft-comments-<slug>. */
   store: string
+  modelLabels?: { fast: string; deep: string } | undefined
   reviseUrl: string
   statusUrl: string
   undoUrl: string
@@ -100,6 +101,8 @@ const STYLE = `<style id="bft-agent-style">
 #bftAgent .ag-btn{flex:none;height:26px;padding:0 10px;border:0;border-radius:6px;background:var(--ag-fg);color:var(--ag-bg);font:inherit;font-weight:500;cursor:pointer}
 #bftAgent .ag-btn:disabled{opacity:.35;cursor:default}
 #bftAgent input{width:100%;box-sizing:border-box;height:30px;margin-bottom:8px;padding:0 10px;border:1px solid var(--ag-line);border-radius:8px;background:var(--ag-bg);color:inherit;font:inherit}
+#bftAgent .ag-mode{display:flex;align-items:center;gap:6px;margin:0 0 6px;color:var(--ag-mute);font-size:12px}
+#bftAgent .ag-mode select{max-width:100%;min-width:0;padding:3px 6px;font:inherit;color:var(--ag-fg);background:var(--ag-bg);border:1px solid var(--ag-line);border-radius:6px;cursor:pointer}
 #bftAgent .ag-compose{display:flex;align-items:flex-end;gap:6px;padding:6px 6px 6px 10px;border:1px solid var(--ag-line);border-radius:10px}
 #bftAgent .ag-compose:focus-within{border-color:var(--ag-mute)}
 #bftAgent textarea{flex:1;min-height:20px;max-height:140px;border:0;outline:0;resize:none;padding:3px 0;background:none;color:inherit;font:inherit}
@@ -137,6 +140,7 @@ const MARKUP = `<button type="button" id="bftAgentBtn" aria-controls="bftAgent" 
   <div class="ag-body"><section class="ag-comments" id="agComments" hidden><div class="ag-ch"><span>Комментарии <small id="agCTotal"></small></span><button type="button" class="ag-btn" id="agSendPanel">Отправить ИИ-агенту</button></div><div id="agCBox"></div></section><div id="agList"></div></div>
   <footer>
     <div class="ag-review" id="agReviewRow" hidden><span class="ag-rdot"></span><span id="agReviewText">Проведите полное ревью требований для согласованности</span><button type="button" class="ag-btn" id="agReviewSend">Отправить</button></div>
+    <label class="ag-mode">Модель правки <select id="agMode"><option value="fast">Быстрая</option><option value="deep">Вдумчивая</option></select></label>
     <div class="ag-compose"><textarea id="agText" rows="1" placeholder="Что поправить в документе…"></textarea><button type="button" class="ag-send" id="agSendText" aria-label="Отправить"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></button></div>
     <div class="ag-msg" id="agMsg" hidden></div>
   </footer>
@@ -192,6 +196,11 @@ function script(cfg: AgentLayer): string {
 
   // Имя в журнал правок — если когда-то указали; не спрашиваем.
   function who(){ return get(WHO_KEY, "").trim(); }
+  var mode = $("agMode");
+  if(CFG.modelLabels){
+    mode.options[0].textContent += " · " + CFG.modelLabels.fast.split(" · ").pop();
+    mode.options[1].textContent += " · " + CFG.modelLabels.deep.split(" · ").pop();
+  }
   if(CFG.settingsUrl){ $("agSettings").href = CFG.settingsUrl; $("agSettings").hidden = false; }
 
   function message(text){ var m = $("agMsg"); m.textContent = text || ""; m.hidden = !text; }
@@ -201,7 +210,7 @@ function script(cfg: AgentLayer): string {
   var submitted = new Set();
   function send(remarks, onSent, onFail){
     message(""); btn.classList.remove("fail");
-    fetch(CFG.reviseUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: CFG.sessionId, remarks: remarks, author: who() }) })
+    fetch(CFG.reviseUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: CFG.sessionId, remarks: remarks, mode: mode.value, author: who() }) })
       .then(function(r){ return r.json().then(function(v){ if(!r.ok) throw new Error(v.error || ("HTTP " + r.status)); return v; }); })
       .then(function(v){ (v.ids || []).forEach(function(id){ submitted.add(id); }); onSent && onSent(); btn.classList.add("busy"); poll(true); })
       .catch(function(e){ onFail && onFail(); btn.classList.add("fail"); message("Не отправилось: " + e.message); });
