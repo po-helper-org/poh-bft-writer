@@ -9,7 +9,7 @@
  * колонка сразу возвращается к беседе; «Доступ» — страница портала.
  */
 import { useEffect, type ReactElement } from 'react'
-import { ACCESS_PATH } from '../model.js'
+import { ACCESS_PATH, ASSISTANT_PATH } from '../model.js'
 import { IconBoard, IconLink } from './icons.js'
 
 export const NAV_BOARD = 'bft-board'
@@ -40,6 +40,14 @@ export function AccessLauncher(): null {
   useEffect(() => {
     navHost.layout?.selectPanel(null)
     location.assign(new URL(ACCESS_PATH, document.baseURI).toString())
+  }, [])
+  return null
+}
+
+export function AssistantLauncher(): null {
+  useEffect(() => {
+    navHost.layout?.selectPanel(null)
+    location.assign(new URL(ASSISTANT_PATH, document.baseURI).toString())
   }, [])
   return null
 }

@@ -47,6 +47,8 @@ import { accessPage, freshTokenBlock, loginPage, usersPage } from './access-page
 import { mcpHandler } from './mcp-server.js'
 import { bftMcp, MCP_INSTRUCTIONS } from './mcp-bft.js'
 import { bftCard, type BftCard, type BftState } from './bft-list.js'
+import { assistantRoute } from './assistant.js'
+import { mergePortalRequests, type AssistantBoard } from './assistant-data.js'
 import { registerPlanRoutes, withPlan } from './plan-routes.js'
 import type { PublishRequest } from './confluence-publish.js'
 import { PublishFlow, registerConfluencePublish } from './confluence-publish-routes.js'
@@ -461,6 +463,13 @@ export function apply(ctx: HarnessContext): void {
   }
   // Источники данных (плагин data-sources): Jira/Confluence перед полным БФТ.
   // Плагина нет или источник не подключён — полный БФТ собирается как раньше.
+  let assistantBoard: AssistantBoard | undefined
+  ctx.inject(['bftAssistantBoard'], scoped => {
+    scoped.effect(() => {
+      assistantBoard = scoped.get('bftAssistantBoard') as AssistantBoard
+      return () => { assistantBoard = undefined }
+    }, 'customer-form: доска помощника')
+  })
   let dataSources: DataSourcesLike | undefined
   ctx.inject(['dataSources'], (scoped: HarnessContext) => {
     const service = scoped.get('dataSources') as DataSourcesLike
@@ -1722,6 +1731,22 @@ export function apply(ctx: HarnessContext): void {
         log: (line) => console.error(`[customer-form] ${line}`),
       })
       const offs = registerInitiatives(register, { funnel, isAdmin, who: (request) => whoIs(request, users, mode) })
+      offs.push(register(assistantRoute({
+        funnel, portal: bftCards, board: () => assistantBoard,
+        model: () => deepRuntime && defaults ? dshModel(deepRuntime.llm, defaults.currentSelection(), 4000) : undefined,
+        merge: (dup, original) => mergePortalRequests(backlog, dup, original),
+        who: request => whoIs(request, users, mode),
+        timeline: async id => {
+          const result = lifecycle.enabled && await lifecycle.status(id)
+          if (!result) throw new Error('Хроника этой заявки недоступна')
+          return result
+        },
+        external: async query => {
+          const result = await dataSources?.recon([query], { top: 8, read: 3, deadlineMs: 30_000 })
+          if (!result) throw new Error('Подключите Jira и Confluence в настройках интеграций портала')
+          return { markdown: result.markdown, errors: result.errors }
+        },
+      })))
       // Раз в час — сама; первый прогон через 2 минуты после старта (модели успевают подняться).
       // Заявки, заведённые вручную до воронки (и пока портал не работал), — в «Inbox»: ждут первого шага PO в «Создан».
       const backfill = async () => {

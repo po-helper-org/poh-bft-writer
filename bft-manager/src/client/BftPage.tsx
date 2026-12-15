@@ -16,7 +16,7 @@ import { createRequirementCache, RequirementsSidebar } from './RequirementsSideb
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { Button, Menu, Modal, SegmentedControl, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ACCESS_PATH, boardRefreshMs, defaultSection, findCard, funnelLabel, menuAlign, openTarget, parseRoute, portalItemOf, routeHash, STATUS_NEEDS_ASSIGNEE,
+  ACCESS_PATH, ASSISTANT_PATH, boardRefreshMs, defaultSection, findCard, funnelLabel, menuAlign, openTarget, parseRoute, portalItemOf, routeHash, STATUS_NEEDS_ASSIGNEE,
   type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person, type PortalItem, type RoleRequest, type Route, type Tab,
 } from '../model.js'
 import { Classify } from './Classify.js'
@@ -217,7 +217,7 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
           <h1 className="bm-title">{funnelLabel(tab)}</h1>
           <span className="bm-spacer" />
           <span className="bm-header-actions" ref={setHeaderSlot} />
-          <AgentButton onClick={() => go(null)} title="ИИ-агент портала — в чате" />
+          <AgentButton onClick={() => goPortal(ASSISTANT_PATH)} title="Открыть помощника по БФТ" />
         </header>
       ) : null}
       {menuOpen ? (

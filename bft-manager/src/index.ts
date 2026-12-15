@@ -9,13 +9,15 @@
  *  - bft-manager.attachment (GET) — файл задачи трекера для скачивания со страницы.
  * Источник и приёмник данных — только REST Vikunja.
  */
+import { buildFunnel, moveChoices } from './funnel.js'
 import { BadRequest, BftBoards } from './boards.js'
-import { ROLES, type IntakeRequest, type MoveRequest, type RoleRequest } from './model.js'
+import { portalItemsOf, plainText, ROLES, type IntakeRequest, type MoveRequest, type RoleRequest } from './model.js'
 import { Tracker, trackerCfgFromEnv } from './tracker.js'
 
 export const name = 'bft-manager'
 
 interface HarnessContext {
+  provide(name: string, value: unknown): () => void
   get(name: string): unknown
   effect(fn: () => (() => void) | void, label?: string): void
   inject(names: string[], apply: (scoped: HarnessContext) => void): void
@@ -118,6 +120,19 @@ function attachmentRoute(boards: BftBoards) {
 
 export function apply(ctx: HarnessContext): void {
   const boards = new BftBoards(new Tracker(trackerCfgFromEnv(process.env)))
+  ctx.effect(() => ctx.provide('bftAssistantBoard', {
+    async cards(portalCards: unknown[]) {
+      const overview = await boards.overview()
+      const funnel = buildFunnel(overview, portalItemsOf({ items: portalCards }))
+      return [overview.requests, overview.bft].flatMap(board => board.columns.flatMap(column => column.cards.map(card => {
+        const row = funnel.byId.get(card.id)
+        return { ...card, description: plainText(card.description), kind: board.kind, statuses: board.columns.map(c => c.title),
+          stage: row?.status, stageTaskId: row?.id, choices: row ? moveChoices(row).filter(s => s !== 'PUBLISHED') : [] }
+      })))
+    },
+    moveStatus: (kind: 'requests' | 'bft', taskId: number, status: string) => boards.move({ kind, taskId, status }),
+    setStage: (id: number, stage: string) => boards.setFunnelStage(id, stage),
+  }), 'bft-manager: доска для помощника')
   ctx.inject(['connection'], (scoped) => {
     const register = (scoped.get('connection') as ConnectionLike).fetch?.register
     if (typeof register !== 'function') return

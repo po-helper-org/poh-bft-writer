@@ -9,7 +9,7 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { ComponentType } from 'react'
 import { BftManager, type Call } from './BftPage.js'
-import { AccessIcon, AccessLauncher, BoardIcon, BoardLauncher, type LayoutLike, NAV_ACCESS, NAV_BOARD, navHost } from './nav.js'
+import { AssistantLauncher, AccessIcon, AccessLauncher, BoardIcon, BoardLauncher, type LayoutLike, NAV_ACCESS, NAV_BOARD, navHost } from './nav.js'
 import type { ChatSessions } from './SessionChat.js'
 import { CSS } from './styles.js'
 
@@ -53,6 +53,7 @@ export function apply(ctx: ClientContext): void {
   navHost.layout = ctx.get('layout') as unknown as LayoutLike
   const NAV = [
     { id: NAV_BOARD, order: 10, label: 'Управление требованиями', icon: BoardIcon, launcher: BoardLauncher },
+    { id: 'bft-assistant', order: 15, label: 'Помощник по БФТ', icon: BoardIcon, launcher: AssistantLauncher },
     { id: NAV_ACCESS, order: 20, label: 'Доступ для ИИ-агентов', icon: AccessIcon, launcher: AccessLauncher },
   ]
   for (const item of NAV) {
