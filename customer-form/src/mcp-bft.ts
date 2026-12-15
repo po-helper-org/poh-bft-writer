@@ -27,10 +27,12 @@ import type { McpCaller, McpPrompt, McpResource, McpTool } from './mcp-server.js
 import { boardSavedAt, confluenceComment, planFiles, readPlan } from './plan.js'
 
 import type { GenerationStatus, Lifecycle } from './lifecycle.js'
+import { readTarget, snapshotTarget, targetRevision, targetUrl } from './target-draft.js'
 import { prepareClientBft, submitClientBft } from './mcp-client-build.js'
 
 /** Что MCP берёт у узла портала (замыкания index.ts). */
 export interface BftMcpDeps {
+  targetSource(ticket: Ticket, sessionId: string): Promise<string>
   generation: Pick<Lifecycle, 'startGeneration' | 'generationStatus' | 'submitGeneration'>
   backlog: Backlog
   /** Поиск и чтение Confluence шлюзом только на чтение; undefined — источники не подключены. */
@@ -78,7 +80,7 @@ const withRequest = (params: Record<string, Param>): Record<string, unknown> => 
 // ── Путеводитель ────────────────────────────────────────────────────────────
 
 export const MCP_INSTRUCTIONS = `«Система БФТ» — подготовка бизнес-функциональных требований (БФТ) по корпоративной методологии.
-На «Сгенерируй БФТ» вызывай bft_generate. По умолчанию текст полного БФТ пишет модель портала, для оплаты клиентом явно задай mode=client. Портал даёт знания организации (память Кортекса, ИТ-ландшафт, Jira/Confluence), шаблоны и проверки канона, хранит заявку и документы.
+На «Сгенерируй БФТ» сразу вызывай bft_generate по номеру заявки. Для целевой редакции задай target=true, слова владельца передай в feedback. Следи за bft_generation_status до ready, прочитай bft_read_target, задай в чате один наиболее существенный вопрос. Следующую редакцию запусти с previous_key и ответом в feedback. По умолчанию текст полного БФТ пишет модель портала, для оплаты клиентом явно задай mode=client. Портал даёт знания организации (память Кортекса, ИТ-ландшафт, Jira/Confluence), шаблоны и проверки канона, хранит заявку и документы.
 Цикл: bft_start_request → (bft_get_context, bft_search_confluence, bft_attach_confluence_page) → bft_set_acceptance_demo → bft_submit_request → bft_create_brief → bft_approve_brief → bft_generate → bft_generation_status (в client: bft_submit_generated) → bft_create_form → bft_export_for_confluence → публикация своим Atlassian MCP → bft_record_publication.
 Подробно — промт bft_full_cycle или ресурс bft://guide. Ты — стенограф заказчика: только его слова и материалы, каждое требование с цитатой; чего он не сказал — в открытые вопросы, не додумывай.`
 
@@ -198,15 +200,16 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
     request_id: { ...REQUEST_ID, description: 'Номер заявки DSH или свой request_id (mcp-…).' }, ...params,
   })
   const generationKey = { type: 'string', required: true, description: 'Ключ запуска из ответа bft_generate.' }
-  const receipt = (sessionId: string, status?: GenerationStatus) => {
+  const receipt = (sessionId: string, taskId: number, status?: GenerationStatus) => {
     if (!status) throw new Error('Запуск с таким ключом не найден.')
-    return JSON.stringify({ ...status, document_url: fastPageUrl(sessionId) })
+    const target = targetRevision(status.key)
+    return JSON.stringify({ ...status, document_url: target ? targetUrl(taskId, target) : fastPageUrl(sessionId) })
   }
   const tools: McpTool[] = [
     {
       name: 'bft_generate', title: 'Сгенерируй БФТ',
-      description: 'Запустить полный БФТ по согласованному брифу через Temporal. portal (по умолчанию) — модель и токены DSH; client — токены модели клиента, дождитесь awaiting_client и сдайте канон. При обрыве повторите те же аргументы.',
-      inputSchema: generationSchema({ mode: { type: 'string', enum: ['portal', 'client'] }, request_key: { type: 'string', description: 'Для намеренно новой сборки задайте новый ключ (1–64 ASCII букв, цифр, точек, дефисов или подчёркиваний).' }, search_queries: { type: 'array', items: { type: 'string' }, description: 'Поисковые запросы для клиентского режима.' } }),
+      description: 'Запустить через Temporal автономную генерацию целевого БФТ по материалам заявки. При наличии согласованного брифа используется полный цикл. target=true — сразу целевой черновик для диалога. portal (по умолчанию) — модель и токены DSH; client — токены модели клиента, дождитесь awaiting_client и сдайте канон. При обрыве повторите те же аргументы.',
+      inputSchema: generationSchema({ target: { type: 'boolean', description: 'Целевой БФТ для обсуждения, без предварительного согласования.' }, feedback: { type: 'string', description: 'Слова пользователя и уточнения к требованиям.' }, previous_key: { type: 'string', description: 'Ключ готового черновика для следующей редакции.' }, mode: { type: 'string', enum: ['portal', 'client'] }, request_key: { type: 'string', description: 'Для намеренно новой сборки задайте новый ключ (1–64 ASCII букв, цифр, точек, дефисов или подчёркиваний).' }, search_queries: { type: 'array', items: { type: 'string' }, description: 'Поисковые запросы для клиентского режима.' } }),
       async call(args, caller) {
         const { ticket, slug, files, sessionId } = await generationTarget(args, caller)
         const mode = args.mode ?? 'portal'
@@ -214,9 +217,27 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
         const requestKey = args.request_key ?? 'default'
         if (typeof requestKey !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(requestKey)) throw new Error('Недопустимый request_key.')
         const fast = await fastState(files)
-        if (!fast?.approvedAt) throw new Error('Сначала требуется согласованный бриф в DSH.')
-        const key = `${fast.rev}:${mode}:${requestKey}`
-        return receipt(sessionId, await deps.generation.startGeneration({ taskId: ticket.taskId, slug, sessionId, revision: fast.rev, key, mode, queries: strs(args.search_queries).slice(0, 6).map(q => q.slice(0, 250)) }))
+        const feedback = str(args.feedback).trim()
+        if (feedback.length > 16000) throw new Error('Уточнение длиннее 16000 знаков.')
+        const previousKey = str(args.previous_key)
+        const autonomous = args.target === true || !!feedback || !!previousKey || !fast?.approvedAt
+        const revision = autonomous
+          ? await snapshotTarget(ticket.taskId, await deps.targetSource(ticket, sessionId), feedback, previousKey, mode, requestKey)
+          : fast.rev
+        const key = `${revision}:${mode}:${requestKey}`
+        return receipt(sessionId, ticket.taskId, await deps.generation.startGeneration({ taskId: ticket.taskId, slug, sessionId, revision, key, mode, queries: strs(args.search_queries).slice(0, 6).map(q => q.slice(0, 250)) }))
+      },
+    },
+    {
+      name: 'bft_read_target', description: 'Прочитать в чате готовую версию целевого БФТ и открытые вопросы DSH.',
+      inputSchema: generationSchema({ key: generationKey }),
+      async call(args, caller) {
+        const { ticket } = await generationTarget(args, caller)
+        const revision = targetRevision(str(args.key))
+        if (!revision) throw new Error('Нужен ключ целевого БФТ.')
+        const md = await readTarget(ticket.taskId, revision)
+        if (!md) throw new Error('Эта редакция ещё не готова или отсутствует.')
+        return md
       },
     },
     {
@@ -224,7 +245,7 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
       inputSchema: generationSchema({ key: generationKey }),
       async call(args, caller) {
         const { ticket, sessionId } = await generationTarget(args, caller)
-        return receipt(sessionId, await deps.generation.generationStatus(ticket.taskId, str(args.key)))
+        return receipt(sessionId, ticket.taskId, await deps.generation.generationStatus(ticket.taskId, str(args.key)))
       },
     },
     {
@@ -234,7 +255,7 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
         const { ticket, sessionId } = await generationTarget(args, caller)
         const canon = str(args.canon)
         if (canon.trim().length < 500 || Buffer.byteLength(canon) > 1_000_000) throw new Error('Нужен канон от 500 знаков до 1 МБ.')
-        return receipt(sessionId, await deps.generation.submitGeneration(ticket.taskId, str(args.key), canon))
+        return receipt(sessionId, ticket.taskId, await deps.generation.submitGeneration(ticket.taskId, str(args.key), canon))
       },
     },
     {

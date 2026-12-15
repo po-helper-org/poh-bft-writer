@@ -289,6 +289,13 @@ export class Backlog {
    * Обращения заказчика для стартового экрана: заявки его сессий (браузер
    * помнит их сам) — свежие первыми, статус — колонка доски «Запросы».
    */
+  async requestText(ticket: Ticket): Promise<string> {
+    const res = await this.fetchImpl(`${this.cfg.trackerUrl}/tasks/${ticket.taskId}`, { headers: await this.vkHeaders() })
+    if (!res.ok) throw new Error('Трекер не вернул материалы заявки: ' + res.status)
+    const task = await res.json() as { title: string; description?: string }
+    return [task.title, (task.description ?? '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')].filter(Boolean).join('\n')
+  }
+
   async overview(sessionIds: readonly string[]): Promise<RequestSummary[]> {
     const all = await this.tickets
     const own = sessionIds.flatMap((sessionId) => (all[sessionId] ? [{ sessionId, ticket: all[sessionId] }] : []))

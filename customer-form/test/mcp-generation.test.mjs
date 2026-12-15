@@ -24,10 +24,26 @@ test('MCP принимает только доступную заявку с с�
     async startGeneration(input) { accepted = input; return { mode: input.mode, key: input.key, stage: 'queued' } },
     async generationStatus() { return { key: accepted.key, mode: 'client', stage: 'awaiting_client' } },
   }
-  const tools = bftMcp({ backlog, generation }).tools
+  const tools = bftMcp({ backlog, generation, targetSource: async ticket => 'Исходная заявка ' + ticket.taskId }).tools
   const invoke = (name, args, user = 'owner') => tools.find(t => t.name === name).call(args, { user })
   const args = { request_id: '18' }
-  await assert.rejects(invoke('bft_generate', args), /согласованный/)
+  const autonomous = JSON.parse(await invoke('bft_generate', args))
+  assert.match(autonomous.key, /^target-/)
+  assert.match(autonomous.document_url, /targetBft/)
+  assert.equal(JSON.parse(await invoke('bft_generate', args)).key, autonomous.key)
+  const { acceptTarget, readTarget, targetRevision } = await import('../lib-test/target-draft.js')
+  const revision = targetRevision(autonomous.key)
+  assert.equal((await acceptTarget(18, revision, 'короткий текст')).stage, 'awaiting_client')
+  assert.equal(await readTarget(18, revision), undefined)
+  const { CANON_SECTIONS } = await import('../lib-test/bft-deep.js')
+  const sampleDraft = '# БФТ по заявке 18\n' + [...CANON_SECTIONS, 'Критерии приёмки', 'Открытые вопросы'].map(h => '## ' + h.replace(/\*$/, '') + '\nФТ-1. Покупатель находит свой билет в личном кабинете Ticketland.').join('\n')
+  assert.equal((await acceptTarget(18,revision,sampleDraft)).stage,'ready')
+  assert.equal(await invoke('bft_read_target', { ...args, key: autonomous.key }), sampleDraft+'\n')
+  await assert.rejects(invoke('bft_read_target', { ...args, key: autonomous.key }, 'stranger'), /недоступна/)
+  const next = JSON.parse(await invoke('bft_generate', { ...args, previous_key:autonomous.key, feedback:'Покупатель открывает билет' }))
+  assert.notEqual(next.key, autonomous.key)
+  assert.equal(await readTarget(18, revision), sampleDraft+'\n')
+  accepted = undefined
   const skillsPath = fileURLToPath(new URL('../../skills', import.meta.url))
   const { goldenCanon } = await import('../lib-test/bft-deep.js')
   const sample = await readFile(join(skillsPath, 'bft-deep-swarm/examples/golden_deep_document.md'), 'utf8')

@@ -45,6 +45,8 @@ import { isMcpSession } from './request-flow.js'
 import { authMode, McpTokens, SESSION_COOKIE, sessionCookie, Users, whoIs } from './access.js'
 import { accessPage, freshTokenBlock, loginPage, usersPage } from './access-page.js'
 import { mcpHandler } from './mcp-server.js'
+import { acceptTarget, targetPrompt, targetRevision, targetUrl, writeTarget } from './target-draft.js'
+import { isBalanceError, balanceMessage } from './provider-health.js'
 import { clientGenerationActivities } from './mcp-client-build.js'
 import { bftMcp, type BftMcpDeps, MCP_INSTRUCTIONS } from './mcp-bft.js'
 import { bftCard, type BftCard, type BftState } from './bft-list.js'
@@ -711,6 +713,8 @@ export function apply(ctx: HarnessContext): void {
    * портал пропал (выкладка) → Temporal повторит на новом процессе с тем же startedAt.
    * Сборка не удалась (модель, проверки) — итог «failed», без автоповтора: решает PO.
    */
+  const linkTarget = (ticket: Ticket, revision: string) =>
+    backlog.commentOnce(ticket, `<p>Целевой БФТ для обсуждения: <a href="${escapeHtml(targetUrl(ticket.taskId, revision))}">открыть редакцию в DSH</a>.</p>`)
   const buildDeepActivity = async (req: DeepBuildRequest): Promise<DeepBuildResult> => {
     const slug = fastSlug(req.taskId)
     const skipped = async (reason: string): Promise<DeepBuildResult> => {
@@ -726,6 +730,17 @@ export function apply(ctx: HarnessContext): void {
     try {
       const ticket = await backlog.find(req.sessionId)
       if (!ticket || ticket.taskId !== req.taskId) return skipped('заявка не найдена в трекере')
+      if (req.reason === 'mcp-portal' && req.revision && targetRevision(req.revision) === req.revision) {
+        if (!deepRuntime) throw new Error('Модель DSH ещё не подключена.')
+        try {
+          const outcome = await writeTarget(req.taskId, req.revision, deepRuntime.llm, deepRuntime.route())
+          if (outcome.stage === 'ready') await linkTarget(ticket, req.revision)
+          return { ...outcome, startedAt: req.startedAt }
+        } catch (err) {
+          if (isBalanceError(err) || activity.info.attempt >= 3) return { stage: 'failed', startedAt: req.startedAt, error: isBalanceError(err) ? balanceMessage(deepRuntime.route().provider) : String(err) }
+          throw err
+        }
+      }
       const files = deepFiles(fastFiles(FAST_ROOT, slug), slug)
       let done = await readDeepState(files)
       while (deepRunning.has(slug) || reviseRunning.has(slug)) {
@@ -958,8 +973,21 @@ export function apply(ctx: HarnessContext): void {
     const client = clientGenerationActivities(backlog, clientGenerationDeps)
     const stopWorker = startPortalWorker({
       rebuildFromAnswers, buildDeep: buildDeepActivity, moveTicket,
-      prepareMcpClient: client.prepareMcpClient,
+      async prepareMcpClient(job) {
+        if (!targetRevision(job.revision)) return client.prepareMcpClient(job)
+        const prompt = await targetPrompt(job.taskId, job.revision)
+        return [prompt.system, prompt.user, 'Сдай полный Markdown через bft_submit_generated.'].join('\n\n')
+      },
       async validateMcpClient(job, canon) {
+        if (targetRevision(job.revision)) {
+          const result = await acceptTarget(job.taskId, job.revision, canon)
+          if (result.stage === 'ready') {
+            const ticket = await backlog.find(job.sessionId)
+            if (!ticket || ticket.taskId !== job.taskId) throw new Error('Заявка не найдена.')
+            await linkTarget(ticket, job.revision)
+          }
+          return result
+        }
         if (deepRunning.has(job.slug) || reviseRunning.has(job.slug)) throw new Error('Документ меняется. Повторим проверку позже.')
         reviseRunning.add(job.slug)
         try { return await client.validateMcpClient(job, canon) } finally { reviseRunning.delete(job.slug) }
@@ -1841,6 +1869,16 @@ export function apply(ctx: HarnessContext): void {
       backlog,
       confluence: () => materials.confluence,
       generation: lifecycle,
+      async targetSource(ticket, sessionId) {
+        const files = fastFiles(FAST_ROOT, fastSlug(ticket.taskId))
+        const initiative = funnelStore.read().items.find(i => i.queued?.taskId === ticket.taskId || i.manual?.taskId === ticket.taskId)
+        const [tracker, fast, intake, pages, conversation, existingBft] = await Promise.all([
+          backlog.requestText(ticket), readFile(files.md, 'utf8').catch(() => ''), readIntake(files),
+          readCustomerPages(files.dir), readFile(join(files.dir, 'mcp-conversation.md'), 'utf8').catch(() => ''),
+          readFile(deepFiles(files, fastSlug(ticket.taskId)).md, 'utf8').catch(() => ''),
+        ])
+        return JSON.stringify({ tracker, initiative: initiative?.text, fast, intake, demo: sharedDemos().get(sessionId)?.demo, conversation, pages, existingBft }).slice(0, 100000)
+      },
       ...clientGenerationDeps,
       createForm: async (sessionId) => {
         const ticket = await backlog.find(sessionId)
@@ -1858,6 +1896,21 @@ export function apply(ctx: HarnessContext): void {
         })
       },
     })
+    scoped.effect(() => register({
+      path: '/api/customer-form.targetBft', methods: ['GET'], requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        const user = whoIs(request, users, mode)
+        if (!user) return htmlPage('Войдите в портал для просмотра.', 401)
+        const params = new URL(request.url).searchParams
+        const taskId = params.get('task') ?? ''
+        const revision = params.get('revision') ?? ''
+        try {
+          const md = await mcp.tools.find(t => t.name === 'bft_read_target')!.call({ request_id: taskId, key: revision }, { user })
+          const lines = md.split('\n').map(line => line.startsWith('## ') ? `<h2>${escapeHtml(line.slice(3))}</h2>` : line.startsWith('# ') ? `<h1>${escapeHtml(line.slice(2))}</h1>` : `<p>${escapeHtml(line)}</p>`)
+          return htmlPage('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Целевой БФТ</title><style>body{font:17px/1.55 system-ui;max-width:54rem;margin:3rem auto;padding:0 1.2rem}p{white-space:pre-wrap}h2{margin-top:2rem}</style><main><small>Черновик для обсуждения · Заявка №' + escapeHtml(taskId) + '</small>' + lines.join('') + '</main></html>')
+        } catch { return htmlPage('Версия отсутствует или недоступна.', 404) }
+      },
+    }), 'customer-form: целевой БФТ для обсуждения')
     const handleMcp = mcpHandler({
       name: 'bft-system', version: '1.0.0', instructions: MCP_INSTRUCTIONS, ...mcp,
       authenticate: (request) => {
