@@ -76,6 +76,7 @@ import { formGonePage, formPage, previewPage, type DeepFormLayer } from './form-
 import { mirrorAll, mirrorRequest } from './workspace-mirror.js'
 import { approveFastRequest, portalHooks, releaseFastAsk } from './fast-approval.js'
 import { titleSession, useSessionTitles } from './session-title.js'
+import { savedReference, setReference } from './request-references.js'
 import { jiraBase, parseJiraLink, readConfluenceLink, requestBoardHash, writeJiraLink } from './request-links.js'
 import { REQUEST_DOCS_ROUTE, requestDocs, type RequestDocs } from './request-docs.js'
 
@@ -2298,6 +2299,36 @@ export function apply(ctx: HarnessContext): void {
         return Response.json({ type: 'server-response', rpcId, result: { ok: true, value } })
       },
     }), 'customer-form: /api/customer-form.sessionInfo')
+
+    scoped.effect(() => register({
+      path: '/api/customer-form.requestReferences', methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        if (!isAdmin(request)) return Response.json({ error: 'Изменение связей доступно администратору портала.' }, { status: 403 })
+        const taskId = Number(new URL(request.url).searchParams.get('task'))
+        if (!Number.isSafeInteger(taskId) || taskId < 1) return Response.json({ error: 'Некорректный номер заявки.' }, { status: 400 })
+        const files = fastFiles(FAST_ROOT, fastSlug(taskId))
+        if (request.method === 'POST') {
+          const body = await request.json().catch(() => null) as { field?: unknown; value?: unknown } | null
+          try { await setReference(files.dir, body?.field, body?.value, portalJiraBase()) }
+          catch (e) {
+            if (e instanceof RangeError) return Response.json({ error: e.message }, { status: 400 })
+            throw e
+          }
+        }
+        const [jira, published, wiki, external, intake] = await Promise.all([
+          infoJiraLink(files.dir, portalJiraBase()), readConfluenceLink(files.dir), savedReference(files.dir, 'confluence'),
+          savedReference(files.dir, 'external'), readIntake(files),
+        ])
+        const initiative = funnelStore.read().items.find(i => i.queued?.taskId === taskId || i.manual?.taskId === taskId)
+        const source = initiative && new SourcesStore().read().sources.find(s => s.id === initiative.sourceId)
+        const customer = [intake?.customerName, intake?.customerEmail].filter(v => typeof v === 'string' && v).join(' · ')
+        return Response.json({
+          jira: jira?.url ?? '', confluence: wiki || published?.url || '', external: external || initiative?.ref || '',
+          customer: customer || Object.entries(initiative?.fields ?? {}).find(([k]) => /заказчик|инициатор/i.test(k))?.[1] || '',
+          materials: [source?.url, initiative?.link, ...(intake?.links ?? [])].filter(Boolean),
+        }, { headers: { 'cache-control': 'no-store' } })
+      },
+    }), 'customer-form: связи и вводные заявки')
 
     // «Информация» → «Ссылка на JIRA»: ставит PO (администратор портала), хранится в папке заявки.
     scoped.effect(() => register({

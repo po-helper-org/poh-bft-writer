@@ -419,4 +419,21 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-compose { display:flex;align-items:flex-end;gap:6px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:8px; }
 .bm-compose textarea { flex:1;min-width:0;background:transparent;color:inherit;resize:vertical;border:0;font:inherit; }
 @media(max-width:860px){.bm-side-chat{height:65vh;min-height:320px!important}.bm-split-side{overflow:visible}}
+
+.bm-detail-drawer[hidden] { display:none; }
+.bm-detail-drawer { overflow:hidden;border-left:1px solid var(--dsw-alias-border-l1);padding-left:12px; }
+.bm-drawer-head,.bm-ref-label { display:flex;align-items:center;justify-content:space-between;gap:8px; }
+.bm-drawer-head { padding:6px 4px 8px;border-bottom:1px solid var(--dsw-alias-border-l1); }
+.bm-detail-drawer .bm-request-info { flex:1;min-height:0;overflow:auto;padding:0 6px 12px; }
+.bm-info-ident { margin:12px 0; }
+.bm-info-ident small,.bm-ref-label { font-size:12px;color:var(--dsw-alias-label-secondary); }
+.bm-info-ident h3 { margin:4px 0;font-size:16px;overflow-wrap:anywhere; }
+.bm-ref-row { display:grid;gap:5px;padding:10px 0;border-bottom:1px solid var(--dsw-alias-border-l1);overflow-wrap:anywhere; }
+.bm-ref-row a { color:var(--dsw-alias-label-primary);text-decoration:underline;text-underline-offset:3px; }
+.bm-ref-label button { cursor:pointer;color:inherit;background:none;border:0;font:inherit;text-decoration:underline; }
+.bm-ref-row input { display:block;box-sizing:border-box;width:100%;padding:7px 9px;margin-bottom:6px;border-radius:7px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;font:inherit; }
+.bm-request-info summary { margin:14px 0;cursor:pointer; }
+.bm-detail [data-agent] .bm-hbtn-label { display:none; }
+.bm-detail [data-agent] { width:36px;padding:0;justify-content:center; }
+@media(max-width:860px){.bm-detail-drawer:not([hidden]){position:absolute;inset:0 0 0 auto;width:min(370px,100%);background:var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1));padding:10px;z-index:3}.bm-detail .bm-split{position:relative}}
 `
