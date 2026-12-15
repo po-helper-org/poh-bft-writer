@@ -31,7 +31,7 @@ export const BFT_STATUSES = [
 export const STATUS_NEEDS_ASSIGNEE = 'Ожидает PO'
 
 /** Финальные статусы: SLA на них не считается. */
-export const FINAL_STATUSES: readonly string[] = ['PUBLISHED', 'Отменено', 'Отменен', 'Утвержден заказчиком', 'В работу: влёт этого квартала', 'В работу: в следующий квартал']
+export const FINAL_STATUSES: readonly string[] = ['PUBLISHED', 'CANCELED', 'Отменено', 'Отменен', 'Утвержден заказчиком', 'В работу: влёт этого квартала', 'В работу: в следующий квартал']
 
 export type BoardKind = 'requests' | 'bft'
 

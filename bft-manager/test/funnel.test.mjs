@@ -13,12 +13,12 @@ const state = (changes, mark) => {
   return buildFunnel({ requests: board(request), bft: board() }, portal).byId.get(9)
 }
 
-test('пять колонок и одна карточка на заявку, включая связи многие-ко-многим и самостоятельный БФТ', () => {
+test('шесть колонок и одна карточка на заявку, включая связи многие-ко-многим и самостоятельный БФТ', () => {
   const requests = board(card(1, 'Создан', [{ id: 4 }]), card(2, 'Оценка'), card(3, 'Отменено'))
   const bft = board(card(4, 'Первичный БФТ', [{ id: 1 }, { id: 2 }]), card(5, 'Backlog', [{ id: 1 }]), card(6, 'Ожидает согласования'))
   const funnel = buildFunnel({ requests, bft }, new Map())
-  assert.deepEqual(funnel.columns.map((c) => c.title), ['BACKLOG', 'REQUEST_DONE', 'DEEP_DONE', 'REVIEW_DONE', 'PUBLISHED'])
-  assert.deepEqual(funnel.columns.map((c) => c.cards.map((r) => r.id)), [[3], [1, 2], [6], [], []])
+  assert.deepEqual(funnel.columns.map((c) => c.title), ['BACKLOG', 'REQUEST_DONE', 'DEEP_DONE', 'REVIEW_DONE', 'PUBLISHED', 'CANCELED'])
+  assert.deepEqual(funnel.columns.map((c) => c.cards.map((r) => r.id)), [[], [1, 2], [6], [], [], [3]])
   assert.equal(funnel.total, 4)
   assert.equal(funnel.byId.get(4).id, 1)
   assert.equal(funnel.byId.get(5).id, 1)
@@ -44,7 +44,16 @@ test('перенос фиксирует ручное ревью, новая сб
   const review = { stage: 'REVIEW_DONE', at: '2026-12-12' }
   const row = state({}, review)
   assert.equal(row.status, 'REVIEW_DONE')
-  assert.deepEqual(moveChoices(row), ['BACKLOG', 'REQUEST_DONE', 'DEEP_DONE', 'REVIEW_DONE', 'PUBLISHED'])
+  assert.deepEqual(moveChoices(row), ['BACKLOG', 'REQUEST_DONE', 'DEEP_DONE', 'REVIEW_DONE', 'PUBLISHED', 'CANCELED'])
   for (const stage of moveChoices(row)) assert.equal(state({}, { stage, at: '2026-12-20' }).status, stage)
   assert.equal(state({ deep: { ...docs.deep, at: '2026-12-14' } }, review).status, 'DEEP_DONE')
+})
+
+test('отмена сохраняется после сборки и публикации до ручного возврата', () => {
+  const changes = { jira: { shippedAt: docs.confluence.publishedAt, url: 'https://jira.example/PO-1', key: 'PO-1' } }
+  const canceled = { stage: 'CANCELED', at: '2026-10-01', reason: 'Дубль #2' }
+  assert.equal(state(changes, canceled).documentStage, 'PUBLISHED')
+  assert.equal(state(changes, canceled).status, 'CANCELED')
+  assert.equal(state(changes, canceled).stageSince, canceled.at)
+  assert.equal(state(changes, { stage: 'BACKLOG', at: '2026-12-20' }).status, 'BACKLOG')
 })

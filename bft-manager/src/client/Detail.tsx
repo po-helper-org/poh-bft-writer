@@ -259,6 +259,9 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
               </> : <p className="bm-muted">К этой задаче не привязана сессия DSH.</p>}
             </div>
             {side === 'info' && <div className="bm-request-info">
+              {funnelCard.status === 'CANCELED' && funnelCard.funnelMark?.reason && <div className="bm-ref-row">
+                <span className="bm-ref-label">Причина отмены</span><span className="bm-cancel-reason">{funnelCard.funnelMark.reason}</span>
+              </div>}
               <RequestLinks taskId={requestId} card={requestCard} sessionId={sessionId} info={detail.info} />
               {approvedAt && <div className="bm-ref-row"><span className="bm-ref-label">Первичные требования согласованы</span><time dateTime={approvedAt}>{shortWhen(approvedAt)}</time></div>}
               {sessionId && docs?.fast.tone === 'wait' && <ApproveBrief key={sessionId} sessionId={sessionId} onApproved={() => setBriefVersion(v => v + 1)} />}

@@ -34,6 +34,8 @@ interface VkTask {
   assignees: VkUser[] | null
   labels: VkLabel[] | null
   attachments: VkAttachment[] | null
+  comment_count?: number
+  comments?: VkComment[]
   related_tasks: Record<string, VkRelated[] | null> | null
 }
 interface VkAttachment { id: number; created?: string; file: { name: string; size?: number } }
@@ -90,8 +92,8 @@ export class BftBoards {
 
   async requirementCards() {
     const [requests, bft] = await this.linkedBoards(await this.setup())
-    const rows = ({ board }: Loaded) => board.columns.flatMap(c => c.cards.map(({ id, title, status, links, description }) => ({
-      id, title, status, links, description: plainText(description),
+    const rows = ({ board }: Loaded) => board.columns.flatMap(c => c.cards.map(({ id, title, status, links, description, funnelMark }) => ({
+      id, title, status, links, funnelMark, description: plainText(description),
     })))
     return { requests: rows(requests), bft: rows(bft) }
   }
@@ -104,14 +106,15 @@ export class BftBoards {
     return [requests, bft] as const
   }
 
-  async setFunnelStage(taskId: number, stage: unknown): Promise<void> {
+  async setFunnelStage(taskId: number, stage: unknown, reason?: unknown): Promise<void> {
     if (!isManualStage(stage)) throw new BadRequest('Этап нельзя установить вручную')
+    if (reason !== undefined && (typeof reason !== 'string' || stage !== 'CANCELED')) throw new BadRequest('Причину можно указать текстом при отмене')
     const ready = await this.setup()
     const task = await this.tracker.get<VkTask>(`/tasks/${taskId}`)
     if (task.project_id !== ready.projectId || !task.labels?.some((l) => l.id === ready.labels.requests || l.id === ready.labels.bft)) {
       throw new BadRequest(`Задача #${taskId} не входит в проработку БФТ`)
     }
-    await this.tracker.put(`/tasks/${taskId}/comments`, { comment: stageComment(stage) })
+    await this.tracker.put(`/tasks/${taskId}/comments`, { comment: stageComment(stage, reason) })
     this.marks.delete(taskId)
   }
 
@@ -224,10 +227,10 @@ export class BftBoards {
     return { name: file.file.name, body: await this.tracker.download(`/tasks/${taskId}/attachments/${attachmentId}`) }
   }
 
-  private async comments(taskId: number): Promise<VkComment[]> {
+  private async comments(taskId: number, search?: string): Promise<VkComment[]> {
     const comments: VkComment[] = []
     for (let page = 1; ; page++) {
-      const rows = await this.tracker.get<VkComment[] | null>(`/tasks/${taskId}/comments?per_page=${PAGE}&page=${page}`)
+      const rows = await this.tracker.get<VkComment[] | null>(`/tasks/${taskId}/comments?per_page=${PAGE}&page=${page}${search ? '&s=' + encodeURIComponent(search) : ''}`)
       if (!rows?.length) break
       // Старые версии трекера отдают сразу весь список и игнорируют page.
       if (page > 1 && rows[0]!.id === comments[0]!.id) break
@@ -318,13 +321,14 @@ export class BftBoards {
   private async load(ready: Ready, kind: BoardKind, people?: readonly Person[]): Promise<Loaded> {
     const view = ready.views[kind]
     const base = `/projects/${ready.projectId}/views/${view.id}/tasks`
-    const buckets = await this.tracker.get<VkBucket[]>(`${base}?per_page=${PAGE}`)
+    const query = `per_page=${PAGE}${people ? '' : '&expand=comments&expand=comment_count'}`
+    const buckets = await this.tracker.get<VkBucket[]>(`${base}?${query}`)
     // Вид отдаёт по странице на колонку; хвост длинной колонки — фильтром по ней.
     await Promise.all(buckets.map(async (bucket) => {
       const tasks = bucket.tasks ?? []
       for (let page = 2; tasks.length < (bucket.count ?? 0) && tasks.length === (page - 1) * PAGE; page++) {
         const filter = encodeURIComponent(`bucket_id = ${bucket.id}`)
-        tasks.push(...await this.tracker.get<VkTask[]>(`${base}?per_page=${PAGE}&page=${page}&filter=${filter}`))
+        tasks.push(...await this.tracker.get<VkTask[]>(`${base}?${query}&page=${page}&filter=${filter}`))
       }
       bucket.tasks = tasks
     }))
@@ -337,7 +341,11 @@ export class BftBoards {
         tasks.set(task.id, task)
         const index = column.cards.length
         column.cards.push(this.card(task, bucket, { bucketId: bucket.id, since: task.created, exact: true }))
-        if (people) jobs.push(async () => { column.cards[index] = this.card(task, bucket, await this.sinceOf(task, bucket, view, people)) })
+        if (people) {
+          jobs.push(async () => { column.cards[index] = this.card(task, bucket, await this.sinceOf(task, bucket, view, people)) })
+        } else {
+          jobs.push(async () => { column.cards[index]!.funnelMark = await this.requirementMark(task) })
+        }
       }
       return column
     })
@@ -345,6 +353,14 @@ export class BftBoards {
     for (const column of columns) column.cards.sort((a, b) => Date.parse(a.since) - Date.parse(b.since)) // дольше всех висящие — сверху
     const viewUrl = this.tracker.cfg.publicUrl ? `${this.tracker.cfg.publicUrl}/projects/${ready.projectId}/${view.id}` : ''
     return { board: { kind, viewId: view.id, viewUrl, columns }, tasks }
+  }
+
+  private async requirementMark(task: VkTask): Promise<FunnelMark | undefined> {
+    // В списке задач Vikunja может вернуть только часть комментариев.
+    const comments = task.comments ?? []
+    if (task.comment_count === comments.length) return lastStageMark(comments)
+    if (this.freshMarks(task)) return this.marks.get(task.id)?.funnelMark
+    return lastStageMark(await this.comments(task.id, 'Этап проработки БФТ:'))
   }
 
   /**

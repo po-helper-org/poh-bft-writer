@@ -169,6 +169,7 @@ function KanbanCard({ kind, card, portal, statuses, dragging, onDragStart, onDra
         />
       </div>
       <div className="bm-card-title">{title}</div>
+      {card.status === 'CANCELED' && card.funnelMark?.reason && <div className="bm-card-reason" title={card.funnelMark.reason}>{card.funnelMark.reason}</div>}
       {view.stage || link || view.hasHtml ? (
         <div className="bm-card-foot">
           {view.stage ? <span className="bm-card-stage" data-mine={view.stage.mine ? '' : undefined} title={view.stage.mine ? 'Ход за вами' : 'Стадия документа в портале'}>{view.stage.text}</span> : <span className="bm-spacer" />}

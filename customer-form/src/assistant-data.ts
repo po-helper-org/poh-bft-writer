@@ -18,7 +18,7 @@ export interface BoardCard {
 export interface AssistantBoard {
   cards(portal: PortalCard[]): Promise<BoardCard[]>
   moveStatus(kind: BoardCard['kind'], id: number, status: string): Promise<unknown>
-  setStage(id: number, stage: string): Promise<void>
+  setStage(id: number, stage: string, reason?: string): Promise<void>
 }
 
 export async function readArtifact(taskId: number, kind: string, offset: number) {

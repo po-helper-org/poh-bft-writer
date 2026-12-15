@@ -171,3 +171,34 @@ test('ручной этап хранится в трекере, пережива
   await assert.rejects(boards.setFunnelStage(5, 'UNKNOWN'), BadRequest)
   assert.equal(writes(tracker).length, 2)
 })
+
+test('отмена сохраняет причину одной отметкой, а пустой комментарий остаётся необязательным', async () => {
+  const tracker = fakeTracker()
+  const boards = new BftBoards(tracker)
+  const reason = 'Дубль <заявки> & уточнение'
+  for (const input of ['  ' + reason + '  ', '', undefined]) {
+    await boards.setFunnelStage(5, 'CANCELED', input)
+    const mark = (await cardOf(new BftBoards(tracker))).funnelMark
+    assert.equal(mark.stage, 'CANCELED')
+    assert.equal(mark.reason, input?.trim() || undefined)
+    assert.equal((await new BftBoards(tracker).requirementCards()).requests[0].funnelMark.reason, mark.reason)
+  }
+  assert.ok(writes(tracker)[0][2].comment.includes('&lt;заявки&gt; &amp;'))
+  await assert.rejects(boards.setFunnelStage(5, 'CANCELED', {}), BadRequest)
+  assert.equal(writes(tracker).length, 3)
+})
+
+test('очередь использует вложенные комментарии и дочитывает неполную историю', async () => {
+  const tracker = fakeTracker()
+  const boards = new BftBoards(tracker)
+  await boards.setFunnelStage(5, 'CANCELED', 'Неактуально')
+  tracker.task.comment_count = tracker.comments[5].length
+  tracker.task.comments = tracker.comments[5]
+  const read = async () => (await boards.requirementCards()).requests[0].funnelMark
+  assert.equal((await read()).reason, 'Неактуально')
+  const commentReads = () => tracker.calls.filter(([method, path]) => method === 'GET' && path.startsWith('/tasks/5/comments'))
+  assert.equal(commentReads().length, 0)
+  tracker.task.comments = tracker.comments[5].slice(0, 1)
+  assert.equal((await read()).stage, 'CANCELED')
+  assert.equal(commentReads().length, 1)
+})

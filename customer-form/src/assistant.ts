@@ -19,7 +19,7 @@ interface Deps {
 }
 
 type Input = Record<string, unknown>
-type Action = { tool: 'set_status'; id: number; kind: 'bft' | 'requests'; status: string; from: string; createsWork: boolean } | { tool: 'set_stage'; id: number; stage: string; from: string } | { tool: 'merge'; id: number; original: number } | { tool: 'classify'; key?: string }
+type Action = { tool: 'set_status'; id: number; kind: 'bft' | 'requests'; status: string; from: string; createsWork: boolean } | { tool: 'set_stage'; id: number; stage: string; from: string; reason?: string } | { tool: 'merge'; id: number; original: number } | { tool: 'classify'; key?: string }
 type Register = (route: { path: string; methods: string[]; requestBody: 'buffered'; fetch(request: Request): Promise<Response> }) => () => void
 const string = (x: unknown) => typeof x === 'string' ? x.trim() : ''
 function number(x: unknown) {
@@ -43,7 +43,7 @@ const SYSTEM = `Ты помощник администратора в отдел
 {"tool":"classify"} — запустить штатную классификацию ожидающих инициатив из Inbox и включённых источников. Для одной инициативы обязательно передай key из initiatives — разбор затронет только её.
 {"tool":"similar","id":123} — найти возможные дубли конкретной заявки.
 {"tool":"set_status","id":123,"status":"название колонки из statuses"} — предложить смену статуса трекера.
-{"tool":"set_stage","id":123,"stage":"этап из choices"} — предложить смену этапа проработки на доске.
+{"tool":"set_stage","id":123,"stage":"этап из choices"} — предложить смену этапа проработки на доске. Для CANCELED передай необязательное поле reason, если пользователь указал причину.
 {"tool":"merge","id":123,"original":321} — предложить объединить дубль id с оригиналом original, оба — номера существующих заявок.
 Изменения только по просьбе пользователя. Для переноса или объединения кнопку подтверждения покажет портал. Никогда не утверждай, что предложенное действие уже выполнено.
 {"tool":"answer","text":"ответ"} — завершить. Ссылки бери из данных, приводи полностью. Сообщай об ошибках и неполной выборке.`
@@ -108,8 +108,9 @@ function context(deps: Deps) {
       const stage = string(args.stage)
       if (!tracker?.stageTaskId || !tracker.stage || !tracker.choices.includes(stage)) throw new Error('Этот переход недоступен на доске')
       const canonical = tracker.stageTaskId
-      return { text: `Изменить этап #${canonical} «${tracker.title}» с ${tracker.stage} на ${stage}?`,
-        action: { tool: 'set_stage', id: canonical, from: tracker.stage, stage } }
+      const reason = stage === 'CANCELED' ? string(args.reason) : ''
+      return { text: `Изменить этап #${canonical} «${tracker.title}» с ${tracker.stage} на ${stage}?${reason ? ` Причина отмены: ${reason}` : ''}`,
+        action: { tool: 'set_stage', id: canonical, from: tracker.stage, stage, ...(reason ? { reason } : {}) } }
     }
     if (args.tool !== 'merge') throw new Error('Неизвестное действие')
     const original = number(args.original)
@@ -190,7 +191,7 @@ export function assistantRoute(deps: Deps): Parameters<Register>[0] {
         case 'set_stage':
           if (action.from === action.stage) return { text: `#${action.id} уже в ${action.stage}.` }
           if (action.from !== input.from) throw new Error(`Этап изменился на ${action.from}. Запросите переход ещё раз.`)
-          await ctx.service().setStage(action.id, action.stage)
+          await ctx.service().setStage(action.id, action.stage, action.reason)
           return { text: `Этап #${action.id} изменён на ${action.stage}.` }
         case 'merge': {
           const items = await ctx.portal()

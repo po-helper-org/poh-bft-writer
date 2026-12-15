@@ -131,16 +131,16 @@ export function apply(ctx: HarnessContext): void {
       })))
     },
     moveStatus: (kind: 'requests' | 'bft', taskId: number, status: string) => boards.move({ kind, taskId, status }),
-    setStage: (id: number, stage: string) => boards.setFunnelStage(id, stage),
+    setStage: (id: number, stage: string, reason?: string) => boards.setFunnelStage(id, stage, reason),
   }), 'bft-manager: доска для помощника')
   ctx.inject(['connection'], (scoped) => {
     const register = (scoped.get('connection') as ConnectionLike).fetch?.register
     if (typeof register !== 'function') return
     scoped.effect(() => register(rpcRoute('/api/bft-manager.requirementCards', () => boards.requirementCards())), 'bft-manager: карточки для списка требований')
     scoped.effect(() => register(rpcRoute('/api/bft-manager.overview', () => boards.overview())), 'bft-manager: /api/bft-manager.overview')
-    scoped.effect(() => register(rpcRoute('/api/bft-manager.stage', async ({ taskId, stage }) => {
+    scoped.effect(() => register(rpcRoute('/api/bft-manager.stage', async ({ taskId, stage, reason }) => {
       if (typeof taskId !== 'number' || !Number.isSafeInteger(taskId) || taskId <= 0) throw new BadRequest('Нужен номер задачи')
-      await boards.setFunnelStage(taskId, stage)
+      await boards.setFunnelStage(taskId, stage, reason)
       return { taskId, stage }
     })), 'bft-manager: /api/bft-manager.stage')
     scoped.effect(() => register(rpcRoute('/api/bft-manager.move', (payload) => boards.move(moveRequest(payload)))), 'bft-manager: /api/bft-manager.move')

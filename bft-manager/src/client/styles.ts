@@ -24,6 +24,7 @@ export const CSS = `
 .bm-requirements [data-stage="FAST_DONE"] { --tone:#52a3b2; }
 .bm-requirements [data-stage="DEEP_DONE"] { --tone:#4caa81; }
 .bm-requirements [data-stage="REVIEW_DONE"] { --tone:#d79e46; }
+.bm-requirements [data-stage="CANCELED"] { --tone:var(--dsw-alias-label-caption); }
 .bm-requirements [data-stage="PUBLISHED"] { --tone:#64a954; }
 .bm-requirements summary { list-style:none; cursor:pointer; padding:9px 12px; font-weight:550; background:color-mix(in srgb,var(--dsw-alias-label-primary) 12%,var(--dsw-alias-bg-base)); }
 .bm-requirements summary::-webkit-details-marker { display:none; }
@@ -183,6 +184,8 @@ a.bm-hbtn { text-decoration: none; }
 .bm-card-top .bm-menu { opacity: 0; transition: opacity .15s; }
 .bm-card:hover .bm-menu, .bm-card:focus-within .bm-menu { opacity: 1; }
 @media (hover: none) { .bm-card-top .bm-menu { opacity: 1; } }
+.bm-card-reason { font-size: 12px; color: var(--dsw-alias-label-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bm-cancel-reason { overflow-wrap: anywhere; white-space: pre-wrap; }
 .bm-card-title { font-size: 14px; font-weight: 500; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .bm-card-stage { flex: 1; min-width: 0; font-size: 12px; color: var(--dsw-alias-label-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Ход за владельцем доски — цветом бренда с точкой. */
@@ -344,6 +347,7 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-modal { width: min(520px, 100%); }
 .bm-field { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; }
 .bm-field > span { font-size: 12px; color: var(--dsw-alias-label-caption); }
+.bm-field textarea { font: inherit; resize: vertical; padding: 8px; }
 .bm-select { justify-content: flex-start; width: 100%; }
 .bm-note { width: 100%; box-sizing: border-box; resize: vertical; min-height: 84px; padding: 8px 10px; border-radius: 10px; border: 0.5px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-1); color: inherit; font: inherit; font-size: 14px; line-height: 20px; }
 .bm-note:focus-visible { outline: 1.5px solid var(--dsw-alias-brand-primary); outline-offset: 0; }

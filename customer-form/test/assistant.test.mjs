@@ -17,7 +17,7 @@ const url = 'https://portal.local/bft/api/customer-form.assistant'
 function setup(commands = []) {
   const calls = [], prompts = [], cards = [{ taskId: 2, sessionId: 'abc', title: 'Выгрузка', status: 'Создан', chatUrl: 'https://portal.local/bft/?session=abc' }]
   const tracker = { id: 2, title: 'Выгрузка', stageTaskId: 2, kind: 'requests', stage: 'BACKLOG', status: 'Создан',
-    choices: ['BACKLOG','REQUEST_DONE'], statuses: ['Создан','Оценка'], links: [] }
+    choices: ['BACKLOG','REQUEST_DONE','CANCELED'], statuses: ['Создан','Оценка'], links: [] }
   const route = assistantRoute({
     portal: async () => cards, who: () => 'PO', model: () => ({ complete: async prompt => {
       prompts.push(JSON.parse(prompt.user)); return JSON.stringify(commands.shift())
@@ -56,7 +56,7 @@ test('предложение и подтверждение статуса, ус�
   const { action } = await (await post({ message: 'Смени этап' })).json()
   assert.deepEqual(calls, [])
   assert.equal((await post({ action })).status, 200)
-  assert.deepEqual(calls, [[2, 'REQUEST_DONE']])
+  assert.deepEqual(calls, [[2, 'REQUEST_DONE', undefined]])
   const next = await (await post({ message: 'Перенеси в оценку' })).json()
   tracker.status = 'Проработка БФТ'
   assert.equal((await post({ action: next.action })).status, 400)
@@ -97,4 +97,13 @@ test('объединение сохраняет оригинал и заверш
   assert.equal(notes.size, 2)
   assert.equal(JSON.parse(await readFile(join(root, 'bft-fast', fastSlug(7), 'duplicate-of.json'))).of, 2)
   await assert.rejects(mergePortalRequests(backlog, dup, { ...keep, taskId: 9 }), /другой оригинал/)
+})
+
+test('помощник показывает причину отмены перед подтверждением и сохраняет её', async () => {
+  const { post, calls } = setup([{ tool: 'set_stage', id: 2, stage: 'CANCELED', reason: 'Дубль #1' }])
+  const { text, action } = await (await post({ message: 'Отмени #2, дубль #1' })).json()
+  assert.match(text, /Дубль #1/)
+  assert.deepEqual(calls, [])
+  assert.equal((await post({ action })).status, 200)
+  assert.deepEqual(calls, [[2, 'CANCELED', 'Дубль #1']])
 })

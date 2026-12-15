@@ -125,6 +125,7 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
   const tab = route.tab
   const [load, setLoad] = useState<Load>({ phase: 'loading' })
   const [banner, setBanner] = useState('')
+  const [cancelCard, setCancelCard] = useState<FunnelCard | null>(null)
   const [pending, setPending] = useState<Pending | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   // Место в шапке для кнопок раздела («Классификация» ставит туда загрузку и разбор).
@@ -183,11 +184,16 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
 
   const data = load.phase === 'ready' ? load.data : undefined
   const funnel = useMemo(() => data && buildFunnel(data, portal), [data, portal])
+  const saveStage = async (card: FunnelCard, stage: string, reason?: string) => {
+    const res = await call('bft-manager.stage', { taskId: card.id, stage, reason })
+    if (res.ok) await refresh()
+    return res
+  }
   const moveStage = async (card: FunnelCard, stage: string) => {
     if (stage === card.status) return
-    const res = await call('bft-manager.stage', { taskId: card.id, stage })
-    if (res.ok) await refresh()
-    else setBanner(res.message)
+    if (stage === 'CANCELED') { setCancelCard(card); return }
+    const res = await saveStage(card, stage)
+    if (!res.ok) setBanner(res.message)
   }
   const found = data && route.taskId !== undefined ? findCard(data, tab, route.taskId) : undefined
   const funnelCard = found && funnel?.byId.get(found.card.id)
@@ -269,6 +275,12 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
           />
         ) : null}
       </div>
+      {cancelCard && <CancelDialog card={cancelCard} onClose={() => setCancelCard(null)}
+        onConfirm={async reason => {
+          const res = await saveStage(cancelCard, 'CANCELED', reason)
+          if (!res.ok) throw new Error(res.message)
+          setCancelCard(null)
+        }} />}
       {pending && data ? (
         <AwaitPoDialog
           card={pending.card}
@@ -286,10 +298,37 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
   )
 }
 
+function CancelDialog({ card, onClose, onConfirm }: {
+  card: FunnelCard
+  onClose(): void
+  onConfirm(reason?: string): Promise<void>
+}): ReactElement {
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submit = async () => {
+    setBusy(true)
+    setError('')
+    try { await onConfirm(reason.trim() || undefined) }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); setBusy(false) }
+  }
+  return <Modal open title="Отменить проработку?" description={`#${card.id} · ${card.title}`}
+    closeLabel="Закрыть" onClose={() => { if (!busy) onClose() }} className="bm-modal"
+    footer={<>
+      <Button variant="ghost" disabled={busy} onClick={onClose}>Вернуться</Button>
+      <Button variant="primary" disabled={busy} onClick={submit}>{busy ? 'Сохраняю…' : 'Перевести в CANCELED'}</Button>
+    </>}>
+    <label className="bm-field"><span>Причина отмены (необязательно)</span>
+      <textarea rows={3} disabled={busy} value={reason} onChange={e => setReason(e.target.value)} placeholder="Например, неактуально или дубль заявки № …" />
+    </label>
+    {error && <p role="alert">{error}</p>}
+  </Modal>
+}
+
 function BoardSkeleton(): ReactElement {
   return (
     <div className="bm-board" aria-busy="true" aria-label="Загружаю доску из Vikunja">
-      {[3, 2, 4, 1, 2].map((n, i) => (
+      {[3, 2, 4, 1, 2, 1].map((n, i) => (
         <section key={i} className="bm-lane bm-lane--skel">
           <header className="bm-lane-head"><span className="bm-skel" style={{ width: '50%' }} /></header>
           <div className="bm-lane-body">{Array.from({ length: n }, (_, j) => <div key={j} className="bm-card bm-card--skel"><span className="bm-skel" style={{ width: '30%' }} /><span className="bm-skel" /><span className="bm-skel" style={{ width: '70%' }} /></div>)}</div>

@@ -1,12 +1,13 @@
-import type { BoardKind, Card, Overview, PortalItem } from './model.js'
+import { escapeHtml, plainText, type BoardKind, type Card, type Overview, type PortalItem } from './model.js'
 
-export const FUNNEL_STAGES = ['BACKLOG', 'REQUEST_DONE', 'DEEP_DONE', 'REVIEW_DONE', 'PUBLISHED'] as const
+export const FUNNEL_STAGES = ['BACKLOG', 'REQUEST_DONE', 'DEEP_DONE', 'REVIEW_DONE', 'PUBLISHED', 'CANCELED'] as const
 export type FunnelStage = typeof FUNNEL_STAGES[number]
 export const STAGE_HINT: Record<FunnelStage, string> = {
   BACKLOG: 'Стартовый статус заявки',
   REQUEST_DONE: 'Сформированы первичные требования',
   DEEP_DONE: 'Сформирован БФТ-документ',
   REVIEW_DONE: 'Ревью завершено, документ ожидает публикации',
+  CANCELED: 'Проработка отменена',
   PUBLISHED: 'Изменения отгружены в JIRA и Confluence',
 }
 
@@ -18,23 +19,33 @@ export interface FunnelCard extends Card {
   documentStage: FunnelStage
 }
 
-export interface FunnelMark { stage: FunnelStage; at: string }
+export interface FunnelMark { stage: FunnelStage; at: string; reason?: string }
 
 export function isManualStage(value: unknown): value is FunnelStage {
   return FUNNEL_STAGES.some((s) => s === value)
 }
 
-export function stageComment(stage: FunnelStage): string {
-  return `<p>Этап проработки БФТ: ${stage}</p>`
+export function stageComment(stage: FunnelStage, reason?: string): string {
+  const note = stage === 'CANCELED' && reason?.trim() ? `<p>Причина отмены: ${escapeHtml(reason.trim())}</p>` : ''
+  return `<p>Этап проработки БФТ: ${stage}</p>${note}`
 }
 
 export function lastStageMark(comments: readonly { comment: string; created: string }[]): FunnelMark | undefined {
   let last: FunnelMark | undefined
   for (const c of comments) {
-    const stage = /^<p>Этап проработки БФТ: ([A-Z_]+)<\/p>$/.exec(c.comment)?.[1]
-    if (isManualStage(stage) && (!last || Date.parse(c.created) >= Date.parse(last.at))) last = { stage, at: c.created }
+    const match = /^<p>Этап проработки БФТ: ([A-Z_]+)<\/p>(?:<p>Причина отмены: ([\s\S]*?)<\/p>)?$/.exec(c.comment)
+    const stage = match?.[1]
+    if (isManualStage(stage) && (!last || Date.parse(c.created) >= Date.parse(last.at))) {
+      const reason = stage === 'CANCELED' && match?.[2] ? plainText(match[2].replace(/&#34;/g, '"')) : undefined
+      last = { stage, at: c.created, ...(reason ? { reason } : {}) }
+    }
   }
   return last
+}
+
+export function isCanceled(card: Pick<Card, 'funnelMark' | 'status'>): boolean {
+  if (card.funnelMark) return card.funnelMark.stage === 'CANCELED'
+  return card.status === 'Отменено' || card.status === 'Отменен'
 }
 
 function documentStage(item?: PortalItem): FunnelStage {
@@ -90,7 +101,9 @@ export function buildFunnel(data: Pick<Overview, 'requests' | 'bft'>, portal: Re
       ? Math.max(Date.parse(docs?.jira?.shippedAt ?? ''), Date.parse(docs?.confluence?.publishedAt ?? ''))
       : Date.parse((confirmed === 'REVIEW_DONE' ? docs?.reviewedAt : confirmed === 'DEEP_DONE' ? docs?.deep.at : docs?.fast.at) ?? '')
     const automatic = FUNNEL_STAGES.indexOf(confirmed) >= FUNNEL_STAGES.indexOf(legacy) ? confirmed : legacy
-    const status = mark && !(confirmedAt > Date.parse(mark.at)) ? mark.stage : automatic
+    let status = automatic
+    if (isCanceled(card)) status = 'CANCELED'
+    else if (mark && !(confirmedAt > Date.parse(mark.at))) status = mark.stage
     let stageSince = card.funnelMark?.stage === status ? card.funnelMark.at : undefined
     if (!stageSince) {
       const docs = item?.docs

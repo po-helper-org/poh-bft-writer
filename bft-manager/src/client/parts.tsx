@@ -30,7 +30,7 @@ export function Avatar({ person, size = 20 }: { person: Person | null; size?: nu
 export type StatusTone = 'neutral' | 'info' | 'success' | 'danger' | 'warning'
 
 export function statusTone(status: string): StatusTone {
-  if (status.startsWith('Отмен')) return 'danger'
+  if (status === 'CANCELED' || status.startsWith('Отмен')) return 'danger'
   if (status === 'PUBLISHED' || status.startsWith('В работу') || status === 'Утвержден заказчиком') return 'success'
   if (status === 'Создан' || status === 'Backlog' || status === 'BACKLOG') return 'neutral'
   if (status === 'REVIEW_DONE' || status === STATUS_NEEDS_ASSIGNEE || status === 'Ожидает согласования') return 'warning'
