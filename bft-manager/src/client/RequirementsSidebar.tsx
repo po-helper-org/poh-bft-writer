@@ -23,6 +23,12 @@ export function RequirementsSidebar({ call, cache, onClose }: { call: Call; cach
   const [running, setRunning] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const searchInput = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    // Оболочка возвращает фокус в чат после выбора пункта левого меню.
+    const frame = requestAnimationFrame(() => searchInput.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [])
   const revision = useRef(0)
   const report = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
   const load = useCallback(async (refresh = false) => {
@@ -76,7 +82,7 @@ export function RequirementsSidebar({ call, cache, onClose }: { call: Call; cach
       const f = await load(true)
       if (f && !f.running) setError(runProblem(f))
     })}><IconRefresh size={16} /></button><button aria-label="Закрыть" title="Закрыть" onClick={onClose}>×</button></header>
-    <label className="bm-req-search"><IconSearch size={14} /><input type="search" autoFocus aria-label="Поиск по номеру или названию заявки" placeholder="Номер или название заявки" value={query} onChange={e => setQuery(e.target.value)} /></label>
+    <label className="bm-req-search"><IconSearch size={14} /><input type="search" ref={searchInput} aria-label="Поиск по номеру или названию заявки" placeholder="Номер или название заявки" value={query} onChange={e => setQuery(e.target.value)} /></label>
     {error && <div role="alert">{error} <button onClick={() => void action(async () => { await load(true) })}>Повторить загрузку</button></div>}
     <nav aria-label="Заявки по статусу">{!groups && !error && 'Загружаю заявки…'}{groups && searching && !visible.length && <p role="status">Ничего не найдено</p>}{visible.map(([stage, rows]) =>
       <details key={searching ? `search-${stage}` : stage} data-stage={stage} open><summary><i aria-hidden="true" /><span>{stage}</span><small className="bm-req-count">{rows.length}</small></summary>{rows.map(row =>
