@@ -14,6 +14,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactEle
 import { createPortal } from 'react-dom'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import { FUNNEL_LANES, funnelLane, funnelLanes, percent, runProblem, SETTINGS_HREF, type FunnelLaneId, type FunnelSyncMode, type FunnelView, type InitiativeView, type IntakeResult, type Overview } from '../model.js'
+import { DeleteButton } from './DeleteButton.js'
 import { IconButton } from './chrome.js'
 import { IconDownload, IconExternal, IconPlay, IconSettings } from './icons.js'
 import { goPortal, portalHref } from './portalApi.js'
@@ -129,6 +130,7 @@ export function Classify({ call, data, query, slot, onOpenTask, onOpenBft, onCha
     if (to === 'inbox') { void decide(item, to); return }
     setMoving({ item, to })
   }
+  const requestIds = data && new Set(data.requests.columns.flatMap(column => column.cards.map(card => card.id)))
   const bftOf = (taskId: number) => data?.requests.columns.flatMap((c) => c.cards).find((c) => c.id === taskId)?.links[0]
 
   if (!view) return error ? <div className="bm-empty"><b>Классификация недоступна</b><span>{error}</span><Button variant="outline" size="sm" onClick={() => { void load() }}>Повторить</Button></div> : <div className="bm-empty"><span>Загружаю инициативы…</span></div>
@@ -189,6 +191,15 @@ export function Classify({ call, data, query, slot, onOpenTask, onOpenBft, onCha
                 <InitiativeCard
                   key={item.key} item={item} lane={lane.id} open={open === item.key} busy={busyKey === item.key} dragging={dragging === item.key}
                   bft={item.queued ? (data ? bftOf(item.queued.taskId) ?? null : undefined) : undefined}
+                  missingTask={!!requestIds && !!(item.queued || item.manual) && !requestIds.has((item.queued ?? item.manual)!.taskId)}
+                  onDelete={async () => {
+                    const next = await request<FunnelView>('customer-form.initiativeDecide', {
+                      method: 'POST', headers: { 'content-type': 'application/json', 'x-bft-request': '1' },
+                      body: JSON.stringify({ key: item.key, action: 'delete' }),
+                    })
+                    setView(next)
+                    setOpen('')
+                  }}
                   onToggle={() => setOpen(open === item.key ? '' : item.key)}
                   onMove={(to) => request_(item, to)}
                   onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, item.key); e.dataTransfer.effectAllowed = 'move'; setDragging(item.key) }}
@@ -236,10 +247,11 @@ function NoteDialog({ moving, onClose, onConfirm }: { moving: Moving; onClose():
   )
 }
 
-function InitiativeCard({ item, lane, open, busy, dragging, bft, onToggle, onMove, onDragStart, onDragEnd, onOpenTask, onOpenBft, onCreateBft }: {
+function InitiativeCard({ item, lane, open, busy, dragging, bft, missingTask, onDelete, onToggle, onMove, onDragStart, onDragEnd, onOpenTask, onOpenBft, onCreateBft }: {
   item: InitiativeView; lane: FunnelLaneId; open: boolean; busy: boolean; dragging: boolean
   /** Проработка БФТ заявки: объект — есть, null — нет, undefined — не знаем (нет данных досок или не в команде). */
   bft: { id: number; title: string } | null | undefined
+  missingTask: boolean; onDelete(): Promise<void>
   onToggle(): void; onMove(to: FunnelLaneId): void
   onDragStart(e: DragEvent): void; onDragEnd(): void
   onOpenTask(taskId: number): void; onOpenBft(taskId: number): void; onCreateBft(): void
@@ -249,7 +261,7 @@ function InitiativeCard({ item, lane, open, busy, dragging, bft, onToggle, onMov
   const fields = Object.entries(item.fields).filter(([, v]) => v)
   const decided = item.decided
   return (
-    <article className={`bm-card bm-icard${dragging ? ' bm-card--dragging' : ''}`} data-open={open || undefined} data-gone={item.gone || undefined} draggable={!busy && !item.queued} onDragStart={onDragStart} onDragEnd={onDragEnd}>
+    <article className={`bm-card bm-icard${dragging ? ' bm-card--dragging' : ''}`} data-open={open || undefined} data-gone={item.gone || undefined} draggable={!busy && !item.queued && !missingTask} onDragStart={onDragStart} onDragEnd={onDragEnd}>
       <button type="button" className="bm-icard-main" onClick={onToggle} aria-expanded={open}>
         <span className="bm-card-top">
           <span className="bm-card-id">{item.ref ?? (item.manual ? `заявка #${item.manual.taskId}` : `стр. ${item.row}`)}</span>
@@ -269,11 +281,14 @@ function InitiativeCard({ item, lane, open, busy, dragging, bft, onToggle, onMov
           {c?.signals.length ? <div className="bm-muted">Признаки: {c.signals.join(' · ')}</div> : null}
           <pre className="bm-icard-text">{item.text}</pre>
           <div className="bm-muted">{c ? `${c.model} · ${when(c.at)}` : ''}{decided ? ` · ${decided.action === 'queue' ? 'в мою команду' : 'не моя зона'}${decided.by ? `, ${decided.by}` : ''}, ${when(decided.at)}` : ''}</div>
+          <DeleteButton label="Удалить инициативу" title="Удалить инициативу?"
+            detail={`«${item.ref ? item.ref + ' · ' : ''}${item.title}» исчезнет из классификации. При следующей загрузке она не появится снова. Связанные карточки сохранятся.`}
+            remove={onDelete} />
           {item.link ? <a className="bm-muted" href={item.link} target="_blank" rel="noreferrer"><IconExternal size={12} /> документ из источника</a> : null}
         </div>
       ) : null}
       <div className="bm-icard-actions">
-        {item.queued ? (
+        {missingTask ? <span className="bm-muted">Связанная заявка недоступна</span> : item.queued ? (
           <>
             {bft ? <Button variant="ghost" size="sm" onClick={() => onOpenBft(bft.id)}>Проработка БФТ #{bft.id}</Button> : null}
             {bft === null ? <Button variant="outline" size="sm" disabled={busy} onClick={onCreateBft}>Завести проработку БФТ</Button> : null}

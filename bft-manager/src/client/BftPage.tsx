@@ -258,6 +258,7 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
             sessions={sessions}
             section={route.section ?? defaultSection(found.kind)}
             onSection={(section) => go({ tab, taskId: found.card.id, section }, true)}
+            onDeleted={() => { go({ tab: 'board' }, true); void refresh() }}
             onBack={back}
             onOpenTask={openCard}
             onMove={(status) => requestMove(found.kind, found.card, status)}

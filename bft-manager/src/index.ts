@@ -11,7 +11,7 @@
  */
 import { buildFunnel, moveChoices } from './funnel.js'
 import { BadRequest, BftBoards } from './boards.js'
-import { portalItemsOf, plainText, ROLES, type IntakeRequest, type MoveRequest, type RoleRequest } from './model.js'
+import { portalItemsOf, plainText, ROLES, type BoardKind, type IntakeRequest, type MoveRequest, type RoleRequest } from './model.js'
 import { Tracker, trackerCfgFromEnv } from './tracker.js'
 
 export const name = 'bft-manager'
@@ -131,6 +131,7 @@ export function apply(ctx: HarnessContext): void {
       })))
     },
     moveStatus: (kind: 'requests' | 'bft', taskId: number, status: string) => boards.move({ kind, taskId, status }),
+    deleteCard: (kind: BoardKind, id: number) => boards.deleteCard(kind, id),
     setStage: (id: number, stage: string, reason?: string) => boards.setFunnelStage(id, stage, reason),
   }), 'bft-manager: доска для помощника')
   ctx.inject(['connection'], (scoped) => {
