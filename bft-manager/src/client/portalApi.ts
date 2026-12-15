@@ -37,6 +37,10 @@ async function rpc(endpoint: string, payload: unknown): Promise<unknown> {
   } catch { return undefined }
 }
 
+export async function releaseBriefQuestion(sessionId: string): Promise<void> {
+  await rpc('customer-form.fastAskRelease', { sessionId })
+}
+
 export async function loadPortalItems(): Promise<Map<number, PortalItem> | undefined> {
   const list = await getJson<unknown>('api/customer-form.bftList')
   return list === undefined ? undefined : portalItemsOf(list)

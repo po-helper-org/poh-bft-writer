@@ -20,6 +20,7 @@ import {
   type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person, type PortalItem, type RoleRequest, type Route, type Tab,
 } from '../model.js'
 import { Classify } from './Classify.js'
+import type { GetChatSessions } from './SessionChat.js'
 import { Detail } from './Detail.js'
 import { IconBoard, IconChat, IconLink, IconMenu } from './icons.js'
 import { AgentButton, FunnelDrawer, QuarterPlan } from './chrome.js'
@@ -47,7 +48,7 @@ function useRoute(): [Route | null, (route: Route | null, replace?: boolean) => 
   return [route, go]
 }
 
-export function BftManager({ call }: { call: Call }): ReactElement {
+export function BftManager({ call, getSessions }: { call: Call; getSessions: GetChatSessions }): ReactElement {
   const [route, go] = useRoute()
   const cache = useMemo(() => createRequirementCache(call), [call])
   useEffect(() => {
@@ -74,7 +75,7 @@ export function BftManager({ call }: { call: Call }): ReactElement {
     <>
       {route === null ? <BftMenu onOpen={() => setSidebar(true)} /> : null}
       {sidebar && !route && <RequirementsSidebar call={call} cache={cache} onClose={() => setSidebar(false)} />}
-      {route !== null ? <BftPage call={call} route={route} go={go} /> : null}
+      {route !== null ? <BftPage getSessions={getSessions} call={call} route={route} go={go} /> : null}
     </>
   )
 }
@@ -120,7 +121,7 @@ type Load = { phase: 'loading' } | { phase: 'ready'; data: Overview } | { phase:
 
 interface Pending { card: Card; status: string }
 
-function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Route | null, replace?: boolean): void }): ReactElement {
+function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSessions; call: Call; route: Route; go(route: Route | null, replace?: boolean): void }): ReactElement {
   const tab = route.tab
   const [load, setLoad] = useState<Load>({ phase: 'loading' })
   const [banner, setBanner] = useState('')
@@ -244,7 +245,8 @@ function BftPage({ call, route, go }: { call: Call; route: Route; go(route: Rout
         ) : null}
         {data && found && funnelCard ? (
           <Detail
-            key={found.card.id}
+            key={found.kind + ':' + found.card.id}
+            getSessions={getSessions}
             funnelCard={funnelCard}
             onStage={(stage) => { void moveStage(funnelCard, stage) }}
             kind={found.kind}

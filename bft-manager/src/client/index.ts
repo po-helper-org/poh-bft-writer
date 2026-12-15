@@ -10,6 +10,7 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { ComponentType } from 'react'
 import { BftManager, type Call } from './BftPage.js'
 import { AccessIcon, AccessLauncher, BoardIcon, BoardLauncher, type LayoutLike, NAV_ACCESS, NAV_BOARD, navHost } from './nav.js'
+import type { ChatSessions } from './SessionChat.js'
 import { CSS } from './styles.js'
 
 // Имена СЛУЖБ cordis, не пакетов (грабля «pending» — ADR-0007 rev3).
@@ -41,9 +42,10 @@ export function apply(ctx: ClientContext): void {
     }
   }
 
+  const getSessions = () => ctx.get('sessions') as unknown as ChatSessions
   const slots = ctx.get('slots') as SlotsLike
   slots.inject('shell.overlay', () => slots.register(
-    { name: 'shell.overlay', id: 'bft-manager', inject: () => ({ call }) },
+    { name: 'shell.overlay', id: 'bft-manager', inject: () => ({ call, getSessions }) },
     BftManager as ComponentType<never>,
   ))
 

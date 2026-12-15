@@ -14,12 +14,15 @@
  * Данные: overview трекера и портал customer-form (client/portalApi.ts); вся логика —
  * в model.ts (docStates, historyOf, cardView, …).
  */
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { Button, Menu, SegmentedTabs, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   ACCESS_PATH, attachmentsOf, docStates, historyOf, linkedBftNote, openTarget, plainText, portalPath, REQUEST_REFRESH_MS, ROLES, shortWhen, STATUS_NEEDS_ASSIGNEE, waitingLabel,
   type AttachmentRow, type BoardKind, type Section, type Card, type DocState, type DocTone, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite, type TimelineEntry,
 } from '../model.js'
+import { DocumentAgent } from './DocumentAgent.js'
+import { RequestLinks } from './RequestLinks.js'
+import { SessionChat, type GetChatSessions } from './SessionChat.js'
 import { AgentButton, BlueprintPage, BpxEmpty, IconButton, IconSend, Spark } from './chrome.js'
 import { IconBack, IconChat, IconDoc, IconExternal, IconLink, IconMore } from './icons.js'
 import { moveChoices, type FunnelCard } from '../funnel.js'
@@ -61,7 +64,7 @@ const withEmbed = (url: string) => `${url}${url.includes('?') ? '&' : '?'}embed=
  * Мост к странице полного БФТ во фрейме: шапка детальной открывает её панели
  * («Вопросы», «ИИ-агент»), страница сообщает, что открыто и сколько вопросов.
  */
-function useEmbedBridge(): { ref: (el: HTMLIFrameElement | null) => void; state: EmbedState; toggle(panel: 'questions' | 'agent' | 'ship'): void } {
+function useEmbedBridge(): { frame: HTMLIFrameElement | null; ref: (el: HTMLIFrameElement | null) => void; state: EmbedState; toggle(panel: 'questions' | 'agent' | 'ship'): void } {
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null)
   const [state, setState] = useState<EmbedState>({ panel: null, questions: null })
   useEffect(() => {
@@ -81,7 +84,7 @@ function useEmbedBridge(): { ref: (el: HTMLIFrameElement | null) => void; state:
   const toggle = (panel: 'questions' | 'agent' | 'ship') => {
     frame?.contentWindow?.postMessage({ type: 'bft-embed', panel: state.panel === panel ? null : panel }, location.origin)
   }
-  return { ref: setFrame, state, toggle }
+  return { frame, ref: setFrame, state, toggle }
 }
 
 /** Статус сборки читаем напрямую: сводка доски обновляется независимо от кнопки. */
@@ -126,7 +129,8 @@ const SECTION_TABS: readonly { value: Section; label: string }[] = [
   { value: 'plan', label: 'Планирование' },
 ]
 
-export function Detail({ kind, card, funnelCard, onStage, data, portal, sessions, section, onSection, onBack, onOpenTask, onMove, onRole }: {
+export function Detail({ getSessions, kind, card, funnelCard, onStage, data, portal, sessions, section, onSection, onBack, onOpenTask, onMove, onRole }: {
+  getSessions: GetChatSessions
   kind: BoardKind
   card: Card
   data: Overview
@@ -163,10 +167,14 @@ export function Detail({ kind, card, funnelCard, onStage, data, portal, sessions
   const formTotals = bridge.state.questions ?? (docs?.form ? { answered: docs.form.answered, total: docs.form.total } : null)
   const openQuestions = formTotals ? formTotals.total - formTotals.answered : 0
 
+  const [side, setSide] = useState<'chat' | 'links' | 'info'>('chat')
+  const [briefFrame, setBriefFrame] = useState<HTMLIFrameElement | null>(null)
+  const openChat = useCallback(() => setSide('chat'), [])
+  const [briefVersion, setBriefVersion] = useState(0)
   const agent = () => {
     if (section === 'bft' && running) setAgentHidden(!agentHidden)
-    else if (showDoc) bridge.toggle('agent')
-    else if (target.kind === 'chat') goPortal(target.href)
+    else if (section === 'request' || showDoc) setSide('chat')
+    else if (sessionId) { setSide('chat'); onSection('request') }
     else onSection('bft')
   }
 
@@ -198,58 +206,66 @@ export function Detail({ kind, card, funnelCard, onStage, data, portal, sessions
             <IconButton label="Скачать Blueprint — появится, когда Blueprint соберут" disabled><span aria-hidden>⤓</span></IconButton>
           </>
         ) : null}
-        <AgentButton onClick={agent} active={section === 'bft' && running ? !agentHidden : showDoc && bridge.state.panel === 'agent'} title={running && section === 'bft' ? 'Ход генерации БФТ' : showDoc ? 'ИИ-агент правок документа' : chatHref ? 'ИИ-агент — в чате заявки' : 'ИИ-агент'} />
+        <AgentButton onClick={agent} active={section === 'bft' && running ? !agentHidden : (section === 'request' || showDoc) && side === 'chat'} title={running && section === 'bft' ? 'Ход генерации БФТ' : showDoc ? 'ИИ-агент правок документа' : chatHref ? 'ИИ-агент — в чате заявки' : 'ИИ-агент'} />
       </header>
 
-      {section === 'request' ? (
+      {section === 'request' || section === 'bft' ? (
         <div className="bm-dbody bm-split" role="tabpanel">
-          <div className="bm-split-main">
-            {fast
-              ? <iframe className="bm-docframe" src={withEmbed(fast.url)} title={`Бриф заявки #${card.id}`} />
+          <div className={'bm-split-main' + (section === 'bft' ? ' bm-preview' : '')}>
+            {section === 'request' && (fast
+              ? <iframe key={briefVersion} ref={setBriefFrame} data-bft-brief className="bm-docframe" src={withEmbed(fast.url)} title={`Бриф заявки #${card.id}`} />
               : (
                 <div className="bm-brief">
                   <div className="bm-kicker">#{card.id} · {funnelCard.status}</div>
                   <h1>{title}</h1>
                   {plainText(card.description) ? <div className="bm-prose">{plainText(card.description)}</div> : <p className="bm-muted bm-p">{sessionId ? 'Бриф появится, когда модель соберёт первичные требования из диалога с заказчиком.' : 'Задачу завели не через диалог заказчика — брифа в портале у неё нет.'}</p>}
                 </div>
-              )}
-          </div>
-          <aside className="bm-split-side" aria-label="Управление заявкой">
-            <div className="bm-ctl">
-              <CardMenu
-                statuses={statuses}
-                current={funnelCard.status}
-                onSelect={onStage}
-                anchor={(toggle) => (
-                  <button type="button" className="bm-status-big" onClick={toggle} title="Сменить статус">
-                    <StatusTag status={funnelCard.status} />
-                    <span aria-hidden className="bm-caret">▾</span>
-                  </button>
-                )}
-              />
-              {card.url ? <IconButton label="Открыть в трекере" onClick={() => window.open(card.url, '_blank', 'noopener')}><IconMore size={16} /></IconButton> : null}
-            </div>
-            <div className="bm-ctl">
-              {chatHref ? <button type="button" className="bm-bigbtn" onClick={() => goPortal(target.kind === 'chat' ? target.href : '')}><IconChat size={16} />Открыть чат заявки</button> : null}
-              {kind === 'requests' && card.status !== STATUS_NEEDS_ASSIGNEE ? <button type="button" className="bm-bigbtn bm-bigbtn--outline" onClick={() => onMove(STATUS_NEEDS_ASSIGNEE)}>Передать PO</button> : null}
-            </div>
-            <Info stage={funnelCard.status} kind={kind} card={card} data={data} portal={portal} info={detail.info} docs={docs} hasChat={!!sessionId} timeline={detail.timeline} loading={detail.loading} chatHref={chatHref} onOpenTask={onOpenTask} onRole={onRole} onOpenDoc={deep ? () => onSection('bft') : undefined} column />
-          </aside>
-        </div>
-      ) : null}
-
-      {section === 'bft' ? (
-        <div className="bm-dbody bm-dbody--doc" role="tabpanel">
-          {showDoc && docUrl
+              ))}
+            {section === 'bft' && (showDoc && docUrl
             ? (
               <>
-                <iframe ref={bridge.ref} className="bm-docframe" src={withEmbed(docUrl)} title={`${deep?.label ?? 'Полный БФТ'} — заявка #${card.id}`} />
+                <iframe ref={bridge.ref} className="bm-docframe" src={withEmbed(docUrl) + '&agentDock=1'} title={`${deep?.label ?? 'Полный БФТ'} — заявка #${card.id}`} />
                 {downloads.length ? <div className="bm-docdl">{downloads.map((d) => <a key={d.format} href={d.url} className="bm-chip" download title={`Скачать .${d.format}`}>.{d.format}</a>)}</div> : null}
               </>
             )
             : running && sessionId
               ? <BftRunning status={generation.starting ? undefined : generation.status} starting={generation.starting} hidden={agentHidden} disconnected={generation.disconnected} />
-              : <BftEmpty card={card} sessionId={sessionId} failed={stage === 'failed'} error={generation.error || generation.status?.error} onWrite={() => { setAgentHidden(false); void generation.write() }} />}
+              : <BftEmpty card={card} sessionId={sessionId} failed={stage === 'failed'} error={generation.error || generation.status?.error} onWrite={() => { setAgentHidden(false); void generation.write() }} />)}
+          </div>
+          <aside className="bm-split-side" aria-label="Управление заявкой">
+            <nav className="bm-side-nav" aria-label="Панель заявки">
+              {([['chat','Чат'],['links','Ссылки'],['info','О задаче']] as const).map(([id,label]) =>
+                <button type="button" key={id} aria-pressed={side === id} onClick={() => setSide(id)}>{label}</button>)}
+            </nav>
+            <div className="bm-side-chat" hidden={side !== 'chat'}>
+              {showDoc ? <DocumentAgent frame={bridge.frame} /> : sessionId ? <>
+                {section === 'request' && deepStage === 'ready' && <button type="button" className="bm-resource" onClick={() => onSection('bft')}>Перейти к правкам полного БФТ →</button>}
+                <SessionChat frame={briefFrame} onCompose={openChat} key={sessionId} sessionId={sessionId} getSessions={getSessions} onFinished={() => setBriefVersion(v => v + 1)} />
+              </> : <p className="bm-muted">К этой задаче не привязана сессия DSH.</p>}
+            </div>
+            {side === 'links' && <RequestLinks docs={docs} info={detail.info} description={card.description ?? ''} />}
+            {side === 'info' && <div className="bm-side-info">
+              <div className="bm-ctl">
+                <CardMenu
+                  statuses={statuses}
+                  current={funnelCard.status}
+                  onSelect={onStage}
+                  anchor={(toggle) => (
+                    <button type="button" className="bm-status-big" onClick={toggle} title="Сменить статус">
+                      <StatusTag status={funnelCard.status} />
+                      <span aria-hidden className="bm-caret">▾</span>
+                    </button>
+                  )}
+                />
+                {card.url ? <IconButton label="Открыть в трекере" onClick={() => window.open(card.url, '_blank', 'noopener')}><IconMore size={16} /></IconButton> : null}
+              </div>
+              <div className="bm-ctl">
+                {chatHref ? <button type="button" className="bm-bigbtn" onClick={() => goPortal(target.kind === 'chat' ? target.href : '')}><IconChat size={16} />Открыть чат заявки</button> : null}
+                {kind === 'requests' && card.status !== STATUS_NEEDS_ASSIGNEE ? <button type="button" className="bm-bigbtn bm-bigbtn--outline" onClick={() => onMove(STATUS_NEEDS_ASSIGNEE)}>Передать PO</button> : null}
+              </div>
+              <Info stage={funnelCard.status} kind={kind} card={card} data={data} portal={portal} info={detail.info} docs={docs} hasChat={!!sessionId} timeline={detail.timeline} loading={detail.loading} chatHref={chatHref} onOpenTask={onOpenTask} onRole={onRole} onOpenDoc={deep ? () => onSection('bft') : undefined} column />
+            </div>}
+          </aside>
         </div>
       ) : null}
 

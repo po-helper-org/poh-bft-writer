@@ -148,7 +148,8 @@ function script(cfg: AgentLayer): string {
 (function(){
   var CFG = ${json};
   var SENT_KEY = CFG.store + "-agent-sent", FAIL_KEY = CFG.store + "-agent-failed", WHO_KEY = "bft-agent-author", OPEN_KEY = "bft-agent-open";
-  function $(id){ return document.getElementById(id); }
+  var dock = null;
+  function $(id){ return document.getElementById(id) || (dock && dock.getElementById(id)); }
   function esc(s){ return String(s == null ? "" : s).replace(/[&<>"]/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); }
   function get(k, d){ try{ var v = localStorage.getItem(k); return v == null ? d : v; }catch(e){ return d; } }
   function put(k, v){ try{ localStorage.setItem(k, v); }catch(e){} }
@@ -184,7 +185,7 @@ function script(cfg: AgentLayer): string {
   }
   btn.addEventListener("click", function(){ setOpen(!drawer.classList.contains("open")); });
   $("agClose").addEventListener("click", function(){ setOpen(false); });
-  document.addEventListener("keydown", function(e){ if(e.key === "Escape" && drawer.classList.contains("open")) setOpen(false); });
+  document.addEventListener("keydown", function(e){ if(!dock && e.key === "Escape" && drawer.classList.contains("open")) setOpen(false); });
 
   // Имя в журнал правок — если когда-то указали; не спрашиваем.
   function who(){ return get(WHO_KEY, "").trim(); }
@@ -223,8 +224,13 @@ function script(cfg: AgentLayer): string {
   setInterval(autoSend, 1000);
   function sendText(){
     var t = $("agText").value.trim();
-    if(!t) return;
-    send([{ section: "Документ", text: t }], function(){ $("agText").value = ""; });
+    var submit = $("agSendText");
+    if(!t || submit.disabled) return;
+    submit.disabled = true;
+    send([{ section: "Документ", text: t }], function(){
+      if($("agText").value.trim() === t) $("agText").value = "";
+      submit.disabled = false;
+    }, function(){ submit.disabled = false; });
   }
   $("agSendText").addEventListener("click", sendText);
   $("agText").addEventListener("keydown", function(e){ if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); sendText(); } });
@@ -298,6 +304,8 @@ function script(cfg: AgentLayer): string {
   // Раскрытые записи — по id: опрос перерисовывает список, раскрытое не схлопывается.
   var openRevs = {};
   function renderList(data){
+    var feed = drawer.querySelector(".ag-body");
+    var follow = dock && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
     $("agList").innerHTML = data.items.length ? data.items.map(function(r){
       var top = '<div class="ag-top"><span>' + esc(when(r.at)) + (r.author ? " · " + esc(r.author) : "") + "</span>" + state(r) + "</div>";
       // Ответ формы вопросов (ADR-0027): ссылка на сам вопрос в форме.
@@ -317,6 +325,7 @@ function script(cfg: AgentLayer): string {
         + (r.model && !active(r) ? '<div class="ag-model">' + esc(r.model) + (warn ? " · запасная" : "") + "</div>" : "")
         + (r.undoable ? '<button type="button" class="ag-link" data-undo="' + esc(r.id) + '">Откатить</button>' : "") + "</div>";
     }).join("") : "";
+    if(follow) feed.scrollTop = feed.scrollHeight;
   }
   $("agList").addEventListener("click", function(e){
     var b = e.target.closest("[data-undo]");
@@ -433,6 +442,53 @@ function script(cfg: AgentLayer): string {
     if(now) go(); else timer = setTimeout(go, 20000);
   }
 
+  // In Harness the existing agent owns the queue and preview. The host supplies
+  // its right-hand slot; handlers keep their original document and session context.
+  function enableDock(){
+    if(window.parent === window || new URLSearchParams(location.search).get("agentDock") !== "1") return;
+    document.addEventListener("bft-mount-agent", function(event){
+      var host = event.detail;
+      if(!host || host.ownerDocument !== parent.document || dock) return;
+      dock = host.shadowRoot || host.attachShadow({mode:"open"});
+      var style = document.getElementById("bft-agent-style").cloneNode(true);
+      var theme = document.createElement("style");
+      theme.textContent = host.dataset.agentStyle;
+      // Historical exports render inline comments through document.getElementById.
+      // Keep their list in the preview and forward each action to the original row.
+      var list = document.getElementById("itemsList");
+      if(list){
+        var original = document.getElementById("panel");
+        if(!original){ original = document.createElement("div"); original.hidden = true; document.body.appendChild(original); }
+        original.appendChild(list);
+        var mirror = document.createElement("div");
+        mirror.className = "ag-comment-list";
+        $("agCBox").appendChild(mirror);
+        function copy(){
+          mirror.replaceChildren();
+          Array.from(list.children).forEach(function(row){
+            var view = row.cloneNode(true);
+            var actions = row.querySelectorAll("button");
+            view.querySelectorAll("button").forEach(function(b,i){ b.onclick = function(){ actions[i].click(); }; });
+            mirror.appendChild(view);
+          });
+        }
+        new MutationObserver(copy).observe(list,{subtree:true,childList:true,characterData:true});
+        copy();
+      }
+      var settings = $("agSettings");
+      if(!settings.hidden) settings.href = settings.href;
+      dock.replaceChildren(style, theme, drawer);
+      drawer.classList.add("open");
+      drawer.setAttribute("aria-hidden","false");
+      drawer.querySelector("header > span").textContent = "Правки БФТ";
+      $("agText").setAttribute("aria-label","Правка БФТ");
+      host.setAttribute("data-agent-ready","");
+      window.addEventListener("pagehide", function(){
+        if(drawer.parentNode === dock){ dock.replaceChildren(); host.removeAttribute("data-agent-ready"); }
+      }, {once:true});
+    });
+    parent.postMessage({type:"bft-agent-ready"}, location.origin);
+  }
   function start(){
     reopenUnsent();
     baseline = pending().map(function(c){ return c.ts; });
@@ -443,6 +499,7 @@ function script(cfg: AgentLayer): string {
       if(y){ sessionStorage.removeItem("bft-agent-scroll"); window.scrollTo(0, parseInt(y, 10) || 0); }
       if(sessionStorage.getItem(OPEN_KEY)) setOpen(true);
     }catch(e){}
+    enableDock();
     poll(true);
   }
   // После скрипта страницы ревью: он закрывает замечания и рисует «Комментарии».

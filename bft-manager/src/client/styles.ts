@@ -398,4 +398,25 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-icard-actions:empty { display: none; }
 .bm-dot--pulse { display: inline-block; vertical-align: middle; animation: bmPulse 1s infinite; }
 @keyframes bmPulse { 50% { opacity: .25; } }
+
+.bm-preview { position:relative; background:var(--dsw-alias-bg-layer-1); overflow:auto; }
+.bm-split-side { gap:8px; }
+.bm-side-nav { display:flex;gap:3px;padding:3px;border-radius:9px;background:var(--dsw-alias-bg-layer-1); }
+.bm-side-nav button { flex:1;padding:8px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer; }
+.bm-side-nav button[aria-pressed=true] { background:var(--dsw-alias-bg-layer-3);color:inherit; }
+.bm-split-side .bm-side-chat { display:flex;flex:1;min-height:0;flex-direction:column;gap:6px; }
+.bm-side-chat[hidden] { display:none; }
+.bm-agent-slot,.bm-thread { flex:1;min-height:0;overflow:auto; }
+.bm-agent-slot { display:flex; }
+.bm-thread { display:flex;flex-direction:column;gap:10px;padding:8px 4px; }
+.bm-message,.bm-resource { border-radius:12px;padding:10px 12px;background:var(--dsw-alias-bg-layer-1);color:inherit;font:inherit;overflow-wrap:anywhere; }
+.bm-message { white-space:pre-wrap;align-self:flex-start;max-width:92%; }
+.bm-message--user { align-self:flex-end;background:#264a72;color:#fff; }
+.bm-resource-list,.bm-side-info { display:flex;flex-direction:column;gap:10px; }
+.bm-resource { display:block;text-decoration:none;border:1px solid var(--dsw-alias-border-l1);text-align:left;cursor:pointer; }
+.bm-resource small { display:block;margin-top:4px;color:var(--dsw-alias-label-secondary); }
+.bm-side-info .bm-info--col { display:flex;flex-direction:column;padding:0; }
+.bm-compose { display:flex;align-items:flex-end;gap:6px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:8px; }
+.bm-compose textarea { flex:1;min-width:0;background:transparent;color:inherit;resize:vertical;border:0;font:inherit; }
+@media(max-width:860px){.bm-side-chat{height:65vh;min-height:320px!important}.bm-split-side{overflow:visible}}
 `

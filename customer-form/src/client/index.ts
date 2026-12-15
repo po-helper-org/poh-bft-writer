@@ -439,6 +439,8 @@ export function apply(ctx: ClientContext): void {
     const text = data.text
     const source = event.source as Window | null
     const frame = Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe[data-customer-bft]')).find((f) => f.contentWindow === event.source)
+    // The board owns a scoped DSH session and acknowledges its own brief iframe.
+    if (Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe[data-bft-brief]')).some(f => f.contentWindow === source)) return
     const sessionId = frame?.dataset.customerBft ?? lastSessionId
     void (async () => {
       let ok = false
