@@ -16,6 +16,7 @@ export interface BoardCard {
   stage?: string; stageTaskId?: number; choices: string[]; links: { id: number }[]
 }
 export interface AssistantBoard {
+  transferRequirements(from: number, to: number): Promise<void>
   cards(portal: PortalCard[]): Promise<BoardCard[]>
   moveStatus(kind: BoardCard['kind'], id: number, status: string): Promise<unknown>
   deleteCard(kind: BoardCard['kind'], id: number): Promise<void>
@@ -54,7 +55,8 @@ async function markOf(dir: string, file = DUPLICATE_FILE): Promise<DuplicateMark
 
 /** Сохраняем обе заявки и их документы. Номер оригинала закрепляется до переноса,
  * поэтому повтор после сбоя завершает ту же операцию. */
-export async function mergePortalRequests(backlog: Backlog, dup: PortalCard, original: PortalCard) {
+type MergeCard = Pick<PortalCard, 'taskId' | 'sessionId' | 'title' | 'status'>
+export async function checkMerge(dup: MergeCard, original: MergeCard) {
   const dir = (id: number) => fastFiles(FAST_ROOT, fastSlug(id)).dir
   if (dup.taskId === original.taskId || !original.status || CLOSED_COLUMNS.includes(original.status)
     || await markOf(dir(original.taskId)) || await markOf(dir(original.taskId), PENDING)) throw new Error('Нужен другой действующий оригинал')
@@ -65,6 +67,11 @@ export async function mergePortalRequests(backlog: Backlog, dup: PortalCard, ori
   if (!CANCELLABLE_FROM.includes(dup.status ?? '') && !((mark || pending) && dup.status === COLUMN_CANCELLED)) {
     throw new Error(`Статус «${dup.status}» не допускает объединения`)
   }
+  return { mark, pending, path }
+}
+
+export async function mergePortalRequests(backlog: Backlog, dup: MergeCard, original: MergeCard) {
+  const { mark, pending, path } = await checkMerge(dup, original)
   let wishes = (mark ?? pending)?.wishes ?? ''
   if (!mark && !pending) {
     const intake = await readIntake(fastFiles(FAST_ROOT, fastSlug(dup.taskId)))
@@ -78,7 +85,7 @@ export async function mergePortalRequests(backlog: Backlog, dup: PortalCard, ori
     throw new Error(`Статус дубля изменился на «${move.column}». Проверьте карточку.`)
   }
   if (!mark) await rename(join(path, PENDING), join(path, DUPLICATE_FILE))
-  const link = (c: PortalCard) => `<a href="${fastPageUrl(c.sessionId)}">#${c.taskId}</a>`
+  const link = (c: MergeCard) => `<a href="${fastPageUrl(c.sessionId)}">#${c.taskId}</a>`
   await backlog.commentOnce({ taskId: original.taskId, url: '' }, `<p>Присоединён дубль ${link(dup)}. Постановка и материалы сохранены в исходной заявке.</p>` + (wishes ? wishesComment(dup, wishes, '') : ''))
   await backlog.commentOnce({ taskId: dup.taskId, url: '' }, `<p>Отменена как дубль ${link(original)}.</p>`)
 }

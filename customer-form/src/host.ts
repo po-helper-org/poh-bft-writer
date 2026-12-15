@@ -242,6 +242,36 @@ export class Backlog {
     await this.comment(ticket, html)
   }
 
+  /** Все версии, включая файлы с одинаковым названием. Старый id делает повтор однозначным. */
+  async transferAttachments(source: Ticket, target: Ticket) {
+    const headers = await this.vkHeaders()
+    const path = (id: number) => `${this.cfg.trackerUrl}/tasks/${id}`
+    type Attachment = { id: number; file: { name: string } }
+    const list = async (id: number): Promise<Attachment[]> => {
+      const res = await this.fetchImpl(path(id), { headers })
+      if (!res.ok) throw new Error('Не удалось прочитать вложения #' + id)
+      return (await res.json() as { attachments?: Attachment[] }).attachments ?? []
+    }
+    const download = async (id: number, file: Attachment) => {
+      const res = await this.fetchImpl(path(id) + '/attachments/' + file.id, { headers })
+      if (!res.ok) throw new Error('Не удалось прочитать файл #' + file.id)
+      return Buffer.from(await res.arrayBuffer())
+    }
+    const files = await list(source.taskId)
+    let copied = await list(target.taskId)
+    for (const file of files) {
+      const name = `from-${source.taskId}-${file.id}-${file.file.name}`
+      const bytes = await download(source.taskId, file)
+      if (!copied.some(f => f.file.name === name)) {
+        await this.attach(target, name, bytes)
+        copied = await list(target.taskId)
+      }
+      const result = copied.find(f => f.file.name === name)
+      if (!result || !bytes.equals(await download(target.taskId, result))) throw new Error('Вложение не совпало: ' + name)
+    }
+    return files.length
+  }
+
   /** Вложение заказчика → файл задачи (грабля Vikunja: multipart PUT, поле files). */
   async attach(ticket: Ticket, name: string, bytes: Uint8Array): Promise<void> {
     const headers = await this.vkHeaders()

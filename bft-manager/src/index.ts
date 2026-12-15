@@ -130,6 +130,7 @@ export function apply(ctx: HarnessContext): void {
           stage: row?.status, stageTaskId: row?.id, choices: row ? moveChoices(row).filter(s => s !== 'PUBLISHED') : [] }
       })))
     },
+    transferRequirements: (from: number, to: number) => boards.transferRequirements(from,to),
     moveStatus: (kind: 'requests' | 'bft', taskId: number, status: string) => boards.move({ kind, taskId, status }),
     deleteCard: (kind: BoardKind, id: number) => boards.deleteCard(kind, id),
     setStage: (id: number, stage: string, reason?: string) => boards.setFunnelStage(id, stage, reason),

@@ -51,7 +51,8 @@ import { clientGenerationActivities } from './mcp-client-build.js'
 import { bftMcp, type BftMcpDeps, MCP_INSTRUCTIONS } from './mcp-bft.js'
 import { bftCard, type BftCard, type BftState } from './bft-list.js'
 import { assistantRoute } from './assistant.js'
-import { mergePortalRequests, type AssistantBoard } from './assistant-data.js'
+import { transferDocuments } from './bft-transfer.js'
+import { checkMerge, mergePortalRequests, type AssistantBoard } from './assistant-data.js'
 import { registerPlanRoutes, withPlan } from './plan-routes.js'
 import type { PublishRequest } from './confluence-publish.js'
 import { PublishFlow, registerConfluencePublish } from './confluence-publish-routes.js'
@@ -1874,6 +1875,42 @@ export function apply(ctx: HarnessContext): void {
     }
     const mcp = bftMcp({
       backlog,
+      async transfer(source, destination, leftSession, rightSession, apply) {
+        const board = assistantBoard
+        if (!board) throw new Error('Доска БФТ недоступна')
+        const rows = await backlog.overview([leftSession,rightSession])
+        const left = rows.find(r => r.taskId === source), right = rows.find(r => r.taskId === destination)
+        if (!left || !right) throw new Error('Одна из заявок отсутствует в трекере')
+        const stages = async () => {
+          const cards = await board.cards([])
+          const card = (id: number) => {
+            const item = cards.find(c => c.kind === 'requests' && c.id === id)
+            if (!item) throw new Error('Заявка отсутствует на доске БФТ: ' + id)
+            return { id, title: item.title, status: item.stage, requirements: item.links.map(l => l.id) }
+          }
+          return { source: card(source), destination: card(destination) }
+        }
+        await checkMerge(left, right)
+        const before = await stages()
+        if (before.destination.status === 'CANCELED' || before.destination.status === 'PUBLISHED') throw new Error('Получатель закрыт или уже опубликован')
+        if (deepBusy(fastSlug(source)) || deepBusy(fastSlug(destination))) throw new Error('Идёт сборка или правка БФТ')
+        const demos = sharedDemos(), demo = demos.get(leftSession), existing = demos.get(rightSession)
+        if (demo && existing && JSON.stringify(demo) !== JSON.stringify(existing)) throw new Error('У получателя другой сценарий приёмки')
+        const docs = await transferDocuments(source, destination, apply)
+        if (!apply) return { ...before, ...docs, destination_documents: await requestDocsFor(destination, rightSession) }
+        const received = await requestDocsFor(destination, rightSession)
+        if (received.deep.stage !== 'ready' || !received.deep.downloads.length) throw new Error('Портал ещё не подтвердил полный БФТ у получателя')
+        if (demo && !existing) demos.set(rightSession, structuredClone(demo))
+        const attachments = await backlog.transferAttachments({ taskId: source, url: '' }, { taskId: destination, url: '' })
+        await transferDocuments(source, destination, false)
+        await board.transferRequirements(source, destination)
+        if (before.destination.status !== 'REVIEW_DONE') await board.setStage(destination, 'REVIEW_DONE')
+        await mergePortalRequests(backlog, left, right)
+        if (before.source.status !== 'CANCELED') await board.setStage(source, 'CANCELED', `БФТ перенесён в заявку #${destination}`)
+        const after = await stages()
+        if (after.source.status !== 'CANCELED' || after.destination.status !== 'REVIEW_DONE' || after.source.requirements.length || !before.source.requirements.every(id => after.destination.requirements.includes(id))) throw new Error('Не подтверждены конечные статусы или связи')
+        return { ...after, ...docs, attachments, document_url: portalUrl(received.deep.url!) }
+      },
       confluence: () => materials.confluence,
       generation: lifecycle,
       async targetSource(ticket, sessionId) {

@@ -121,6 +121,24 @@ export class BftBoards {
     this.since.delete(taskId)
   }
 
+  async transferRequirements(from: number, to: number) {
+    const ready = await this.setup()
+    const board = await this.requirementCards()
+    const requests = board.requests.filter(c => c.id === from || c.id === to)
+    // Проверка обеих задач до любой записи в трекер.
+    const tasks = await Promise.all([from, to].map(id => this.tracker.get<VkTask>(`/tasks/${id}`)))
+    if (requests.length !== 2 || tasks.some(t => t.project_id !== ready.projectId || !t.labels?.some(l => l.id === ready.labels.requests)))
+      throw new BadRequest('Нужны две заявки одной доски БФТ')
+    const links = requests.find(c => c.id === from)!.links
+    for (const child of links) {
+      const dest = await this.tracker.get<VkTask>(`/tasks/${to}`)
+      await this.attachBft(ready, dest, undefined, child.id)
+      const check = await this.tracker.get<VkTask>(`/tasks/${to}`)
+      if (!check.related_tasks?.subtask?.some(t => t.id === child.id)) throw new Error('Не подтверждена связь с требованием #' + child.id)
+      await this.tracker.delete(`/tasks/${from}/relations/subtask/${child.id}`)
+    }
+  }
+
   async setFunnelStage(taskId: number, stage: unknown, reason?: unknown): Promise<void> {
     if (!isManualStage(stage)) throw new BadRequest('Этап нельзя установить вручную')
     if (reason !== undefined && (typeof reason !== 'string' || stage !== 'CANCELED')) throw new BadRequest('Причину можно указать текстом при отмене')

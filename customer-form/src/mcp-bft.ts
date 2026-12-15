@@ -32,6 +32,7 @@ import { prepareClientBft, submitClientBft } from './mcp-client-build.js'
 
 /** Что MCP берёт у узла портала (замыкания index.ts). */
 export interface BftMcpDeps {
+  transfer(source: number, destination: number, sourceSession: string, destinationSession: string, apply: boolean): Promise<unknown>
   targetSource(ticket: Ticket, sessionId: string): Promise<string>
   generation: Pick<Lifecycle, 'startGeneration' | 'generationStatus' | 'submitGeneration'>
   backlog: Backlog
@@ -181,11 +182,13 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
     ].filter(Boolean).join('\n')
   }
 
+  const isOperator = (user: string) => !!user && (process.env.BFT_MCP_OPERATOR_USERS ?? '').split(',').some(login => login.trim() === user)
+  const transferBusy = new Set<number>()
   const generationTarget = async (args: Record<string, unknown>, caller: McpCaller) => {
     const id = str(args.request_id)
     if (!/^#?[1-9]\d*$/.test(id)) return own(args, caller)
     const taskId = Number(id.replace('#', ''))
-    const operator = (process.env.BFT_MCP_OPERATOR_USERS ?? '').split(',').some(user => user.trim() === caller.user && !!caller.user)
+    const operator = isOperator(caller.user)
     const ids = operator ? await backlog.sessionIds() : Object.entries(owners()).filter(([, r]) => r.user === caller.user).map(([id]) => id)
     for (const sessionId of ids) {
       const ticket = await backlog.find(sessionId)
@@ -206,6 +209,22 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
     return JSON.stringify({ ...status, document_url: target ? targetUrl(taskId, target) : fastPageUrl(sessionId) })
   }
   const tools: McpTool[] = [
+    {
+      name: 'bft_transfer_reviewed', title: 'Перенести готовый БФТ и закрыть дубль',
+      description: 'Для оператора доски. check сверяет материалы, статусы и связи без записи. apply переносит полный БФТ, историю, вложения и связанные требования, ставит получателю REVIEW_DONE и закрывает источник как дубль.',
+      inputSchema: jsonSchema({ properties: { source: { type: 'integer', required: true }, destination: { type: 'integer', required: true }, action: { type: 'string', required: true, enum: ['check', 'apply'] } } }),
+      async call(args, caller) {
+        if (!isOperator(caller.user)) throw new Error('Требуется оператор доски')
+        const { source, destination, action } = args
+        if (typeof source !== 'number' || typeof destination !== 'number' || ![source, destination].every(n => Number.isSafeInteger(n) && n > 0) || source === destination || !['apply', 'check'].includes(String(action))) throw new Error('Нужны номера двух разных заявок и действие check или apply')
+        if (transferBusy.has(source) || transferBusy.has(destination)) throw new Error('Идёт перенос по одной из заявок')
+        transferBusy.add(source); transferBusy.add(destination)
+        try {
+          const [left, right] = await Promise.all([source, destination].map(id => generationTarget({ request_id: String(id) }, caller)))
+          return JSON.stringify(await deps.transfer(source, destination, left!.sessionId, right!.sessionId, action === 'apply'))
+        } finally { transferBusy.delete(source); transferBusy.delete(destination) }
+      },
+    },
     {
       name: 'bft_generate', title: 'Сгенерируй БФТ',
       description: 'Запустить через Temporal автономную генерацию целевого БФТ по материалам заявки. При наличии согласованного брифа используется полный цикл. target=true — сразу целевой черновик для диалога. portal (по умолчанию) — модель и токены DSH; client — токены модели клиента, дождитесь awaiting_client и сдайте канон. При обрыве повторите те же аргументы.',
