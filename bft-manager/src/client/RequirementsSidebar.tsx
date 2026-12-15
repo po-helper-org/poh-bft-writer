@@ -26,15 +26,16 @@ export function RequirementsSidebar({ call, cache, onClose }: { call: Call; cach
   const searchInput = useRef<HTMLInputElement>(null)
   useEffect(() => {
     // При возврате из левого меню оболочка асинхронно фокусирует редактор чата.
-    // После первого действия пользователя его выбор фокуса имеет приоритет.
+    // Не перехватываем фокус после клика или перехода на другой элемент с клавиатуры.
     const guard = new AbortController()
     const options = { capture: true, signal: guard.signal }
     const stop = () => guard.abort()
     document.addEventListener('pointerdown', stop, options)
-    document.addEventListener('keydown', stop, options)
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Tab' || e.key === 'Escape') stop()
+    }, options)
     document.addEventListener('focusin', e => {
       if (e.target instanceof Element && e.target.matches('[data-composer-input]')) {
-        stop()
         searchInput.current?.focus()
       }
     }, options)
