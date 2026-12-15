@@ -53,6 +53,8 @@ export interface InboxEntry {
 }
 
 const RETRY_AFTER_MS = 30_000
+const BOARD_STATUS_TTL_MS = 5 * 60_000
+type BoardStatus = Pick<LifecycleStatus, 'stage' | 'waitingFor' | 'round'>
 
 /** Исход отправки события в цикл заявки (Lifecycle.deliver). */
 export type LifecycleDelivery = 'delivered' | 'closed' | 'failed'
@@ -73,6 +75,7 @@ export class Lifecycle {
   private client?: Promise<Client>
   private failedAt = 0
   private readonly closed = new Set<number>()
+  private readonly boardStatuses = new Map<number, { status: BoardStatus; readAt: number }>()
 
   constructor(
     readonly address = (process.env.TEMPORAL_ADDRESS ?? '').trim(),
@@ -171,6 +174,30 @@ export class Lifecycle {
     if (!client) return undefined
     try {
       return await client.workflow.getHandle(workflowIdOf(taskId)).query<InboxEntry[]>('inbox')
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Доска берёт стадию из фоновой сверки. До первой сверки и при долгом сбое используются документы заявки. */
+  boardStatus(taskId: number): BoardStatus | undefined {
+    const entry = this.boardStatuses.get(taskId)
+    if (entry && Date.now() - entry.readAt < BOARD_STATUS_TTL_MS) return entry.status
+    this.boardStatuses.delete(taskId)
+    return undefined
+  }
+
+  async currentStatus(taskId: number): Promise<LifecycleStatus | undefined> {
+    const client = await this.connect()
+    if (!client) return undefined
+    const readAt = Date.now()
+    try {
+      const status = await client.workflow.getHandle(workflowIdOf(taskId)).query<LifecycleStatus>('status')
+      if (readAt >= (this.boardStatuses.get(taskId)?.readAt ?? 0)) {
+        const { stage, waitingFor, round } = status
+        this.boardStatuses.set(taskId, { status: { stage, waitingFor, round }, readAt })
+      }
+      return status
     } catch {
       return undefined
     }

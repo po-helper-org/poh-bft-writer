@@ -377,9 +377,9 @@ export function apply(ctx: HarnessContext): void {
           delivered++
         }
         // Трекер — проекция цикла (шаг 4): колонка, которой цикл не знает (PO перенёс сам), — событием.
-        if (item.status) {
-          const cycle = await lifecycle.status(item.taskId)
-          const seen = cycle ? trackerObservedEvent(item.status, observedAt, typeof cycle.status.column === 'string' ? cycle.status.column : undefined) : undefined
+        const cycle = await lifecycle.currentStatus(item.taskId)
+        if (item.status && cycle) {
+          const seen = trackerObservedEvent(item.status, observedAt, typeof cycle.column === 'string' ? cycle.column : undefined)
           if (seen && (await lifecycle.record(request, seen))) delivered++
         }
       }
@@ -1530,7 +1530,7 @@ export function apply(ctx: HarnessContext): void {
     scoped.effect(() => { const offs = registerPlanRoutes(register, backlog); return () => offs.forEach((off) => off()) }, 'customer-form: планирование')
 
     // Карточки заявок (ADR-0020): одни и те же данные для «Все заявки» и customer-form.bftList.
-    const bftCards = async (): Promise<BftCard[] | undefined> => {
+    const bftCards = async (forBoard = false): Promise<BftCard[] | undefined> => {
       const items = await backlog.overview(await backlog.sessionIds()).catch((e) => {
         console.error('[customer-form] заявки не загрузились:', e)
         return undefined
@@ -1544,9 +1544,9 @@ export function apply(ctx: HarnessContext): void {
         const demo = sharedDemos().get(item.sessionId)
         const form = await formOfRequest(files.dir).catch(() => undefined)
         const questions = form ? latestVersion(form)?.questions ?? [] : []
-        const cycle = lifecycle.enabled ? await lifecycle.status(item.taskId).catch(() => undefined) : undefined
+        const cycle = forBoard ? lifecycle.boardStatus(item.taskId) : await lifecycle.currentStatus(item.taskId)
         const state: BftState = {
-          ...(cycle ? { lifecycle: { stage: cycle.status.stage, waitingFor: cycle.status.waitingFor, round: cycle.status.round } } : {}),
+          ...(cycle ? { lifecycle: { stage: cycle.stage, waitingFor: cycle.waitingFor, round: cycle.round } } : {}),
           ...(demo ? { demo: { approvedAt: demo.approvedAt } } : {}),
           ...(fast ? { fast: { approvedAt: fast.approvedAt, rev: fast.rev } } : {}),
           ...(deep ? { deep: { stage: deep.stage, startedAt: deep.startedAt, finishedAt: deep.finishedAt } } : {}),
@@ -1619,9 +1619,9 @@ export function apply(ctx: HarnessContext): void {
       path: '/api/customer-form.bftList',
       methods: ['GET'],
       requestBody: 'buffered',
-      fetch: async () => {
+      fetch: async (request: Request) => {
         const headers = { 'cache-control': 'no-store' }
-        const cards = await bftCards()
+        const cards = await bftCards(new URL(request.url).searchParams.get('view') === 'board')
         if (!cards) return Response.json({ ok: false, error: 'трекер не ответил' }, { status: 502, headers })
         return Response.json({ ok: true, newUrl: portalUrl('/'), items: cards }, { headers })
       },

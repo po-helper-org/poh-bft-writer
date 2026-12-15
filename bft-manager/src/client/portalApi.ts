@@ -46,7 +46,7 @@ export async function releaseBriefQuestion(sessionId: string): Promise<void> {
 }
 
 export async function loadPortalItems(): Promise<Map<number, PortalItem> | undefined> {
-  const list = await getJson<unknown>('api/customer-form.bftList')
+  const list = await getJson<unknown>('api/customer-form.bftList?view=board')
   return list === undefined ? undefined : portalItemsOf(list)
 }
 
