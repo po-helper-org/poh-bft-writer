@@ -90,7 +90,42 @@ test('активность шага: подстановка, вызов, пер�
 test('проекты для настроек: список ответа → ключ и название', async () => {
   const acts = jiraActivities({ call: () => async () => JSON.stringify([{ key: 'DEMO', name: 'Демо', id: '1' }, { key: 'bad key', name: 'x' }]), reject: (m) => new Error(m) })
   assert.deepEqual(await acts.jiraProjects(), [{ key: 'DEMO', name: 'Демо' }])
-  assert.match((await acts.jiraWhoAmI()).text, /проектов видно — 2/)
+  assert.match((await acts.jiraWhoAmI()).text, /проектов видно — 1/)
+})
+
+test('отказ экрана создания: проверить видимость проекта, не повторять создание эпика', async () => {
+  const screenError = "Error calling tool 'create_issue': Field 'summary' cannot be set. It is not on the appropriate screen, or unknown. Field 'description' cannot be set. It is not on the appropriate screen, or unknown."
+  const calls = []
+  let projects = []
+  const acts = jiraActivities({
+    call: () => async (tool) => {
+      calls.push(tool)
+      if (tool === 'jira_create_issue') throw new Error(screenError)
+      if (tool === 'jira_get_all_projects') {
+        if (projects instanceof Error) throw projects
+        return JSON.stringify(projects)
+      }
+      assert.fail(tool)
+    },
+    reject: (m) => Object.assign(new Error(m), { nonRetryable: true }),
+  })
+  const vars = shipVars(DEFAULT_VARS, { taskId: 7, title: 'Поток', project: { key: 'TLND', name: 'Live' }, confluenceUrl: 'https://wiki.example.test/p/1', confluenceTitle: 'БФТ' })
+  const step = () => acts.jiraStep({}, DEFAULT_STEPS[0], vars)
+  await assert.rejects(step, (e) => e.nonRetryable && /TLND/.test(e.message) && /токен/i.test(e.message))
+  assert.deepEqual(calls, ['jira_create_issue', 'jira_get_all_projects'])
+  for (const reply of [[{ key: 'TLND', name: 'Live' }], new Error('HTTP 502'), { success: false, error: 'Access denied' }]) {
+    projects = reply
+    await assert.rejects(step, (e) => e.nonRetryable && e.message === screenError)
+  }
+})
+
+test('проверка подключения JIRA сообщает об отсутствии проектов и об ошибке внутри ответа MCP', async () => {
+  let projects = []
+  const acts = jiraActivities({ call: () => async () => JSON.stringify(projects), reject: (m) => new Error(m) })
+  assert.equal((await acts.jiraWhoAmI()).ok, false)
+  projects = { success: false, error: 'Authentication/Permission Error' }
+  assert.match((await acts.jiraWhoAmI()).text, /Authentication\/Permission Error/)
+  await assert.rejects(acts.jiraProjects(), /Authentication\/Permission Error/)
 })
 
 test('ключи и доступы: подключение к JIRA MCP — адрес и токен в настройках, токен только у исполнителя', () => {

@@ -522,12 +522,28 @@ export function jiraActivities(deps: JiraActivityDeps) {
     if (!call) throw deps.reject('Подключение к JIRA MCP не настроено: «Настройки → Интеграции → Публикация в JIRA» — JIRA_MCP_URL и JIRA_MCP_TOKEN.')
     return call
   }
+  const visibleProjects = async (): Promise<JiraProject[]> => {
+    const answer = parseAnswer(await client()('jira_get_all_projects', {}))
+    if (at(answer, 'success') === false) throw new Error(String(at(answer, 'error') ?? 'JIRA не вернула проекты').slice(0, 300))
+    const list = listOf(answer)
+    if (!list) throw new Error('В ответе JIRA нет списка проектов')
+    return list
+      .map((p) => ({ key: scalar(at(p, 'key')) ?? '', name: scalar(at(p, 'name')) ?? '' }))
+      .filter((p) => /^[A-Z][A-Z0-9_]+$/.test(p.key))
+  }
+  const accessHint = 'Проверьте токен учётной записи Jira на шлюзе записи и её права в проекте.'
   const run = async (tool: JiraTool, args: Record<string, unknown>): Promise<string> => {
     try {
       return await client()(tool, args)
     } catch (e) {
       const message = (e as Error).message
       if (retryable(message)) throw e
+      if (tool === 'jira_create_issue' && typeof args.project_key === 'string' && /Field 'summary' cannot be set/i.test(message)) {
+        const projects = await visibleProjects().catch(() => undefined)
+        if (projects && !projects.some((p) => same(p.key, String(args.project_key)))) {
+          throw deps.reject(`Проект ${args.project_key} не виден шлюзу записи JIRA. ${accessHint} Ответ Jira: ${message}`)
+        }
+      }
       throw deps.reject(message)
     }
   }
@@ -556,19 +572,19 @@ export function jiraActivities(deps: JiraActivityDeps) {
     },
     /** Проекты, видные подключению: для выбора в настройках. */
     async jiraProjects(): Promise<JiraProject[]> {
-      const answer = parseAnswer(await run('jira_get_all_projects', {}))
-      const list = Array.isArray(answer) ? answer : (listOf(answer) ?? [])
-      return list
-        .map((p) => ({ key: scalar(at(p, 'key')) ?? '', name: scalar(at(p, 'name')) ?? '' }))
-        .filter((p) => /^[A-Z][A-Z0-9_]+$/.test(p.key))
-        .slice(0, 500)
+      try {
+        return (await visibleProjects()).slice(0, 500)
+      } catch (e) {
+        if (retryable((e as Error).message)) throw e
+        throw deps.reject((e as Error).message)
+      }
     },
     /** Проверка связи для «Ключи и доступы»: подключение отвечает и видит проекты. */
     async jiraWhoAmI(): Promise<{ ok: boolean; text: string }> {
       try {
-        const answer = parseAnswer(await client()('jira_get_all_projects', {}))
-        const list = Array.isArray(answer) ? answer : (listOf(answer) ?? [])
-        return { ok: true, text: `JIRA MCP отвечает: проектов видно — ${list.length}` }
+        const projects = await visibleProjects()
+        if (!projects.length) return { ok: false, text: `Шлюз записи JIRA не видит ни одного проекта. ${accessHint}` }
+        return { ok: true, text: `JIRA MCP отвечает: проектов видно — ${projects.length}` }
       } catch (e) {
         return { ok: false, text: `JIRA MCP: ${(e as Error).message.slice(0, 200)}` }
       }
