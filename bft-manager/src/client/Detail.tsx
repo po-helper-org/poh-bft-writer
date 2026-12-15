@@ -17,11 +17,12 @@
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { Button, Menu, SegmentedTabs, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ACCESS_PATH, attachmentsOf, BFT_STATUSES, bftDocLabel, cardView, docStates, historyOf, linkedBftNote, openTarget, plainText, portalPath, REQUEST_REFRESH_MS, REQUEST_STATUSES, ROLES, shortWhen, STATUS_NEEDS_ASSIGNEE, waitingLabel,
+  ACCESS_PATH, attachmentsOf, docStates, historyOf, linkedBftNote, openTarget, plainText, portalPath, REQUEST_REFRESH_MS, ROLES, shortWhen, STATUS_NEEDS_ASSIGNEE, waitingLabel,
   type AttachmentRow, type BoardKind, type Section, type Card, type DocState, type DocTone, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite, type TimelineEntry,
 } from '../model.js'
 import { AgentButton, BlueprintPage, BpxEmpty, IconButton, IconSend, Spark } from './chrome.js'
 import { IconBack, IconChat, IconDoc, IconExternal, IconLink, IconMore } from './icons.js'
+import { moveChoices, type FunnelCard } from '../funnel.js'
 import { Avatar, CardMenu, PersonPicker, StatusTag } from './parts.js'
 import { goPortal, loadDeepStatus, loadRequestDocs, loadRequestInfo, loadTimeline, portalHref, startDeep, type BuildStatus } from './portalApi.js'
 
@@ -125,7 +126,7 @@ const SECTION_TABS: readonly { value: Section; label: string }[] = [
   { value: 'plan', label: 'Планирование' },
 ]
 
-export function Detail({ kind, card, data, portal, sessions, section, onSection, onBack, onOpenTask, onMove, onRole }: {
+export function Detail({ kind, card, funnelCard, onStage, data, portal, sessions, section, onSection, onBack, onOpenTask, onMove, onRole }: {
   kind: BoardKind
   card: Card
   data: Overview
@@ -135,6 +136,8 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
   onSection(section: Section): void
   onBack(): void
   onOpenTask(kind: BoardKind, id: number): void
+  funnelCard: FunnelCard
+  onStage(status: string): void
   onMove(status: string): void
   onRole(role: RoleKey, personId: number | null): void
 }): ReactElement {
@@ -147,7 +150,7 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
   const deep = portal?.artifacts.find((a) => a.kind === 'deep' && a.downloads?.length)
   const deepStage = docs?.deep.stage ?? (deep ? 'ready' : 'none')
   const downloads = docs ? docs.deep.downloads.map((d) => ({ format: d.format, url: portalPath(d.url) })) : deep?.downloads ?? []
-  const statuses = data[kind].columns.length ? data[kind].columns.map((c) => c.title) : kind === 'bft' ? BFT_STATUSES : REQUEST_STATUSES
+  const statuses = moveChoices(funnelCard)
   const title = card.title.replace(/^Проработка БФТ:\s*/, '')
   const chatHref = target.kind === 'chat' ? portalHref(target.href) : undefined
   const bridge = useEmbedBridge()
@@ -205,7 +208,7 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
               ? <iframe className="bm-docframe" src={withEmbed(fast.url)} title={`Бриф заявки #${card.id}`} />
               : (
                 <div className="bm-brief">
-                  <div className="bm-kicker">#{card.id} · {card.status}</div>
+                  <div className="bm-kicker">#{card.id} · {funnelCard.status}</div>
                   <h1>{title}</h1>
                   {plainText(card.description) ? <div className="bm-prose">{plainText(card.description)}</div> : <p className="bm-muted bm-p">{sessionId ? 'Бриф появится, когда модель соберёт первичные требования из диалога с заказчиком.' : 'Задачу завели не через диалог заказчика — брифа в портале у неё нет.'}</p>}
                 </div>
@@ -215,12 +218,11 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
             <div className="bm-ctl">
               <CardMenu
                 statuses={statuses}
-                current={card.status}
-                onSelect={onMove}
+                current={funnelCard.status}
+                onSelect={onStage}
                 anchor={(toggle) => (
                   <button type="button" className="bm-status-big" onClick={toggle} title="Сменить статус">
-                    <StatusTag status={card.status} />
-                    <span className="bm-muted">{cardView(kind, card, portal).sla?.label ?? `${cardView(kind, card, portal).age} в статусе`}</span>
+                    <StatusTag status={funnelCard.status} />
                     <span aria-hidden className="bm-caret">▾</span>
                   </button>
                 )}
@@ -231,7 +233,7 @@ export function Detail({ kind, card, data, portal, sessions, section, onSection,
               {chatHref ? <button type="button" className="bm-bigbtn" onClick={() => goPortal(target.kind === 'chat' ? target.href : '')}><IconChat size={16} />Открыть чат заявки</button> : null}
               {kind === 'requests' && card.status !== STATUS_NEEDS_ASSIGNEE ? <button type="button" className="bm-bigbtn bm-bigbtn--outline" onClick={() => onMove(STATUS_NEEDS_ASSIGNEE)}>Передать PO</button> : null}
             </div>
-            <Info kind={kind} card={card} data={data} portal={portal} info={detail.info} docs={docs} hasChat={!!sessionId} timeline={detail.timeline} loading={detail.loading} chatHref={chatHref} onOpenTask={onOpenTask} onRole={onRole} onOpenDoc={deep ? () => onSection('bft') : undefined} column />
+            <Info stage={funnelCard.status} kind={kind} card={card} data={data} portal={portal} info={detail.info} docs={docs} hasChat={!!sessionId} timeline={detail.timeline} loading={detail.loading} chatHref={chatHref} onOpenTask={onOpenTask} onRole={onRole} onOpenDoc={deep ? () => onSection('bft') : undefined} column />
           </aside>
         </div>
       ) : null}
@@ -335,7 +337,8 @@ const TAG_TONE: Record<DocTone, TagTone> = { ok: 'success', wait: 'warning', pro
 const StateTag = ({ state }: { state: DocState }) => <Tag tone={TAG_TONE[state.tone]}>{state.label}</Tag>
 
 /** Вкладка «Сведения»: слева — то же, что «Информация» чата, справа — связи и история. */
-function Info({ kind, card, data, portal, info, docs, hasChat, timeline, loading, chatHref, onOpenTask, onRole, onOpenDoc, column }: {
+function Info({ stage, kind, card, data, portal, info, docs, hasChat, timeline, loading, chatHref, onOpenTask, onRole, onOpenDoc, column }: {
+  stage: string
   kind: BoardKind
   card: Card
   data: Overview
@@ -359,7 +362,6 @@ function Info({ kind, card, data, portal, info, docs, hasChat, timeline, loading
   const states = info || docs ? docStates({ ...info, ...(docs ? { docs } : {}) }) : undefined
   const jira = docs?.jira ?? info?.jira
   const otherKind: BoardKind = kind === 'requests' ? 'bft' : 'requests'
-  const bft = kind === 'requests' ? card.links[0] : undefined
   const form = info?.form
   const lc = portal?.lifecycle
 
@@ -367,12 +369,7 @@ function Info({ kind, card, data, portal, info, docs, hasChat, timeline, loading
     <div className={column ? 'bm-info bm-info--col' : 'bm-info'}>
       <div className="bm-info-main">
         <Panel title={kind === 'bft' ? 'Проработка БФТ' : 'Заявка'}>
-          <Field label={kind === 'bft' ? 'Статус БФТ' : 'Статус запроса'}><StatusTag status={card.status} /></Field>
-          {kind === 'requests' ? (
-            <Field label="Статус БФТ">
-              {bft ? <><StatusTag status={bft.status ?? '—'} /><span className="bm-muted">#{bft.id}</span></> : <span className="bm-muted" data-bft-doc-state={docs?.bft.state ?? ''}>{bftDocLabel(docs)}</span>}
-            </Field>
-          ) : null}
+          <Field label="Этап проработки"><StatusTag status={stage} /></Field>
           {portal?.stageLabel ? <Field label="Стадия документа">{portal.stageLabel}</Field> : null}
           {lc?.waitingFor.length ? <Field label="Ждём">{waitingLabel(lc.waitingFor)}</Field> : null}
           {lc?.round ? <Field label="Раунд согласования">{lc.round}</Field> : null}

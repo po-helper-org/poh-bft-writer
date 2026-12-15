@@ -90,3 +90,13 @@ test('публикация в Confluence и JIRA — событие `published` 
   assert.match(index, /confluence: \{ publishedAt: confluence\.publishedAt, url: confluence\.url \}/, 'снимок заявки несёт публикацию')
   assert.match(index, /backlog\.moveRequest\(req\.taskId, req\.to, req\.allowedFrom \?\? AUTO_COLUMNS\)/)
 })
+
+test('ревью относится к текущей версии документа, включая ревью без правок', async () => {
+  const { reviewedAt } = await import('../lib-test/bft-revise.js')
+  const review = { kind: 'review', stage: 'ready', edits: 0, finishedAt: '2026-12-10' }
+  assert.equal(reviewedAt([review], '2026-12-09'), review.finishedAt)
+  assert.equal(requestDocs({ ...base, reviewedAt: review.finishedAt }).reviewedAt, review.finishedAt)
+  assert.equal(reviewedAt([review], '2026-12-11'), undefined)
+  assert.equal(reviewedAt([review, { kind: 'revise', stage: 'ready', edits: 1 }]), undefined)
+  assert.equal(reviewedAt([{ ...review, stage: 'failed' }]), undefined)
+})

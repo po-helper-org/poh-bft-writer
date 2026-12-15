@@ -533,6 +533,19 @@ export function canUndo(list: readonly Revision[], id: string): boolean {
   return !!target.changes?.length && target.changes.every((c) => c.replace.trim().length > 0)
 }
 
+/** Последнее успешное ревью текущей сборки, после которого документ не менялся. */
+export function reviewedAt(list: readonly Revision[], builtAt?: string): string | undefined {
+  for (const revision of [...list].reverse()) {
+    if (revision.stage !== 'ready') continue
+    if (revision.kind === 'review') {
+      const at = revision.finishedAt ?? revision.at
+      return !builtAt || Date.parse(at) >= Date.parse(builtAt) ? at : undefined
+    }
+    if (revision.kind === 'undo' || revision.edits) return undefined
+  }
+  return undefined
+}
+
 /** Точка у «Комментариев»: после последнего ревью были локальные правки. */
 export function reviewDue(list: readonly Revision[]): boolean {
   const lastReview = [...list].reverse().findIndex((r) => r.kind === 'review' && r.stage === 'ready')
