@@ -7,7 +7,7 @@ test('одна строка на заявку, скрытые исключены
   const funnel = { items: ['new','queued','queued','queued','queued','queued','queued','rejected'].map((s,i) => make(i+1,s)) }
   const cards = funnel.items.map(i => ({ id: i.manual.taskId, title: i.title, links: [] }))
   const boards = { requests: cards, bft: [{id:20, links:[cards[4]]}] }
-  const items = new Map([[3,'REQUEST_DONE'],[4,'FAST_DONE'],[5,'DEEP_DONE'],[6,'REVIEW_DONE'],[7,'PUBLISHED'],[8,'FAST_DONE']])
+  const items = new Map([[3,'REQUEST_DONE'],[4,'FAST_DONE'],[5,'DEEP_DONE'],[6,'REVIEW_DONE'],[7,'PUBLISHED'],[8,'FAST_DONE']].map(([id, stage]) => [id, { stage }]))
   assert.deepEqual([...requirementGroups(funnel,boards,items)].map(([s,rows]) => [s,rows.map(r=>r.taskId)]),
     [['NEW',[1]],['TO_WORK',[2]],['REQUEST_DONE',[3]],['FAST_DONE',[4]],['DEEP_DONE',[5]],['REVIEW_DONE',[6]],['PUBLISHED',[7]]])
 })
@@ -57,4 +57,14 @@ test('инициативу можно найти по коду, заголовк
     assert.deepEqual(matches.map(([stage, rows]) => [stage, rows.map(row => row.taskId)]), [['TO_WORK', [29]]])
   }
   assert.deepEqual(filterRequirementGroups(groups, 'INI-172 аэропорт'), [])
+})
+
+test('ссылки публикации следуют за заявкой, включая строку связанного БФТ', () => {
+  const publication = { documentUrl: 'https://wiki.example/pages/12', epicUrl: 'https://jira.example/browse/PO-18' }
+  const requests = [12, 18, 25].map(id => ({ id, title: 'Заявка ' + id, links: [] }))
+  const bft = [{ id: 40, links: [requests[1]], title: 'БФТ' }]
+  const funnel = { items: [{ key: '12', title: 'Заявка', manual: { taskId: 12 }, status: 'queued' }] }
+  const stages = new Map(requests.map(r => [r.id, { stage: 'PUBLISHED', publication: { ...publication, documentUrl: publication.documentUrl + '/' + r.id } }]))
+  const rows = requirementGroups(funnel, { requests, bft }, stages).get('PUBLISHED')
+  assert.deepEqual(rows.map(r => [r.taskId, r.publication]), [[12, stages.get(12).publication], [40, stages.get(18).publication], [25, stages.get(25).publication]])
 })

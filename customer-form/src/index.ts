@@ -55,7 +55,7 @@ import { PinnedStore, registerConfluencePinned } from './confluence-pinned.js'
 import { FunnelStore, InitiativeFunnel, registerInitiatives, registerManual, SOURCE_SESSION_PREFIX, SourcesStore } from './initiatives.js'
 import { JiraSettingsStore, jiraWorkflowId, readShipState, updateShipState } from './jira-ship.js'
 import { registerJiraShip, type JiraShipRequest } from './jira-ship-routes.js'
-import { infoJiraLink, linkShippedEpic } from './info-publish.js'
+import { epicKeyOf, epicLink, infoJiraLink, linkShippedEpic } from './info-publish.js'
 import { applyKeys, KeyStore } from './keys.js'
 import { checkGoogleKey, registerKeys } from './keys-routes.js'
 import { registeredEvent, sharedLifecycle } from './lifecycle.js'
@@ -1517,12 +1517,19 @@ export function apply(ctx: HarnessContext): void {
           ])
           const deep = fast?.approvedAt ? await readDeepState(deepFiles(files, slug)) : undefined
           const prior = deep && deep.stage !== 'ready' && await stat(deepFiles(files, slug).md).then(st => st.size > 0, () => false)
+          if (link?.url && ship?.shippedAt) {
+            const key = epicKeyOf(ship)
+            const base = portalJiraBase()
+            const epicUrl = key && epicLink(key, ship.links, base, ship.shippedAt).url
+            const linked = epicUrl ? null : await infoJiraLink(files.dir, base).catch(() => null)
+            if (epicUrl || linked) {
+              // Ссылка PO может вести на историю. Показываем её как эпик только при совпадении ключа.
+              const confirmedEpic = epicUrl || (key && linked?.key === key ? linked.url : undefined)
+              return { taskId: ticket.taskId, stage: 'PUBLISHED', publication: { documentUrl: link.url, epicUrl: confirmedEpic || undefined } }
+            }
+          }
           let stage: string | undefined
-          if (link?.url && ship?.shippedAt && (
-            ship.links?.some(entry => entry.key === ship.epicKey && entry.url) ||
-            await infoJiraLink(files.dir, portalJiraBase()).catch(() => null)
-          )) stage = 'PUBLISHED'
-          else if (await reviewedSinceBuild(files, deep)) stage = 'REVIEW_DONE'
+          if (await reviewedSinceBuild(files, deep)) stage = 'REVIEW_DONE'
           else if (deep?.stage === 'ready' || prior) stage = 'DEEP_DONE'
           else if (fast?.approvedAt && !await stillBuilding(fastProgress.get(sessionId), files)) stage = 'FAST_DONE'
           else if (fast) stage = 'REQUEST_DONE'

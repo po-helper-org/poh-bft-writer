@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { runProblem, type FunnelView, type InitiativeView } from '../model.js'
-import { filterRequirementGroups, requirementGroups, type RequirementCards, type Stage } from '../requirements.js'
+import { filterRequirementGroups, requirementGroups, type RequirementCards, type RequirementStage } from '../requirements.js'
 import { IconRefresh, IconSearch } from './icons.js'
 import type { Call } from './BftPage.js'
 import { request } from './Classify.js'
@@ -10,10 +10,10 @@ export function createRequirementCache(call: Call) {
   return requirementsCache(async () => {
     const [cards, docs] = await Promise.all([
       call<RequirementCards>('bft-manager.requirementCards'),
-      request<{ items: { taskId: number; stage: Stage }[] }>('customer-form.requirementStages'),
+      request<{ items: (RequirementStage & { taskId: number })[] }>('customer-form.requirementStages'),
     ])
     if (!cards.ok) throw Error(cards.message)
-    return { cards: cards.value, stages: new Map(docs.items.map(item => [item.taskId, item.stage])) }
+    return { cards: cards.value, stages: new Map(docs.items.map(item => [item.taskId, item])) }
   })
 }
 
@@ -109,6 +109,10 @@ export function RequirementsSidebar({ call, cache, onClose }: { call: Call; cach
       <details key={searching ? `search-${stage}` : stage} data-stage={stage} open><summary><i aria-hidden="true" /><span>{stage}</span><small className="bm-req-count">{rows.length}</small></summary>{rows.map(row =>
         <article key={row.key}>{row.href ? <a href={row.href}>{row.title}</a> : <span>{row.title}</span>}
           {(row.taskId || row.initiative?.ref) && <small>{[row.taskId && `#${row.taskId}`, row.initiative?.ref].filter(Boolean).join(' · ')}</small>}
+          {stage === 'PUBLISHED' && row.publication && <footer className="bm-req-publication">
+            <a href={row.publication.documentUrl} target="_blank" rel="noopener noreferrer" title="Открыть документ БФТ в Confluence">Документ</a>
+            {row.publication.epicUrl && <a href={row.publication.epicUrl} target="_blank" rel="noopener noreferrer" title="Открыть эпик в Jira">Эпик</a>}
+          </footer>}
           {stage === 'NEW' && row.initiative && <footer>
             <button disabled={busy || running} onClick={() => void decide(row.initiative!, 'queue')}>В команду</button>
             <button disabled={busy || running} onClick={() => void decide(row.initiative!, 'reject')}>Скрыть</button>

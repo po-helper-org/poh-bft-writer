@@ -37,6 +37,8 @@ export const CSS = `
 .bm-requirements article button { justify-self:start; padding:2px 8px; font-size:12px; line-height:18px; }
 .bm-requirements article > button,.bm-requirements footer { margin-top:3px; }
 .bm-requirements a { color:inherit; text-decoration:none; }
+.bm-requirements .bm-req-publication { gap:12px; }
+.bm-req-publication a { font-size:12px; color:var(--dsw-alias-label-primary); text-decoration:underline; text-underline-offset:2px; }
 .bm-requirements article a:hover { text-decoration:underline; }
 .bm-requirements button:hover:enabled,.bm-requirements > a:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .bm-requirements > a { padding:8px; text-align:center; }
