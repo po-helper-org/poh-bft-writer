@@ -3,18 +3,43 @@
  * доски poh-bft-plugin: светлая и тёмная темы приходят от оболочки.
  */
 export const CSS = `
-.bm-requirements { position:fixed; inset:0 0 0 auto; z-index:39; pointer-events:auto; width:min(420px,100vw); box-sizing:border-box; display:flex; flex-direction:column; gap:10px; padding:14px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); border-left:1px solid var(--dsw-alias-border-l2); font-size:14px; }
-.bm-requirements header,.bm-requirements footer { display:flex; align-items:center; gap:8px; }
-.bm-requirements strong { flex:1; }
-.bm-requirements button,.bm-requirements > a { cursor:pointer; border:1px solid var(--dsw-alias-border-l2); color:inherit; border-radius:8px; background:var(--dsw-alias-bg-layer-1); padding:5px 10px; font:inherit; }
+.bm-requirements {
+  --rq-line:var(--dsw-alias-border-l2); --rq-muted:var(--dsw-alias-label-secondary);
+  position:fixed; inset:0 0 0 auto; z-index:39; pointer-events:auto; width:min(420px,100vw); box-sizing:border-box;
+  display:flex; flex-direction:column; padding:12px; gap:9px; border-left:1px solid var(--rq-line);
+  color:var(--dsw-alias-label-primary); background:var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1)); font-size:13px;
+}
+.bm-requirements header,.bm-requirements footer,.bm-req-search,.bm-requirements summary { display:flex; align-items:center; gap:7px; }
+.bm-requirements header strong { flex:1; font-size:15px; font-weight:600; }
+.bm-requirements button,.bm-requirements > a { color:inherit; font:inherit; cursor:pointer; background:transparent; border:1px solid var(--rq-line); border-radius:8px; }
+.bm-requirements header button { display:grid; place-items:center; width:28px; height:28px; padding:0; font-size:19px; }
+.bm-requirements button:disabled { opacity:.55; cursor:default; }
+.bm-req-search { flex:none; height:32px; padding:0 10px; border-radius:9px; color:var(--rq-muted); background:var(--dsw-specific-selector,var(--dsw-alias-bg-layer-1)); }
+.bm-req-search input { flex:1; min-width:0; font:inherit; color:var(--dsw-alias-label-primary); background:transparent; border:0; outline:0; }
+.bm-req-search:focus-within,.bm-requirements :focus-visible:not(input) { outline:2px solid var(--dsw-alias-label-primary); outline-offset:-2px; }
 .bm-requirements nav { flex:1; overflow-y:auto; min-height:0; overscroll-behavior:contain; }
-.bm-requirements details { border:1px solid var(--dsw-alias-border-l2); border-radius:8px; margin-bottom:8px; overflow:hidden; }
-.bm-requirements summary { cursor:pointer; padding:9px; background:var(--dsw-alias-bg-layer-1); }
-.bm-requirements summary small { float:right; }
-.bm-requirements article { display:grid; gap:5px; padding:9px 12px; border-top:1px solid var(--dsw-alias-border-l2); overflow-wrap:anywhere; }
+.bm-requirements details { --tone:#9195a0; border:1px solid var(--rq-line); border-radius:12px; margin-bottom:9px; overflow:hidden; background:var(--dsw-alias-bg-base); }
+.bm-requirements [data-stage="TO_WORK"] { --tone:#6295de; }
+.bm-requirements [data-stage="REQUEST_DONE"] { --tone:#9d87cb; }
+.bm-requirements [data-stage="FAST_DONE"] { --tone:#52a3b2; }
+.bm-requirements [data-stage="DEEP_DONE"] { --tone:#4caa81; }
+.bm-requirements [data-stage="REVIEW_DONE"] { --tone:#d79e46; }
+.bm-requirements [data-stage="PUBLISHED"] { --tone:#64a954; }
+.bm-requirements summary { list-style:none; cursor:pointer; padding:9px 12px; font-weight:550; background:color-mix(in srgb,var(--dsw-alias-label-primary) 12%,var(--dsw-alias-bg-base)); }
+.bm-requirements summary::-webkit-details-marker { display:none; }
+.bm-requirements summary i { width:7px; height:7px; border-radius:50%; background:var(--tone); }
+.bm-requirements summary span { flex:1; }
+.bm-requirements summary::after { content:''; width:5px; height:5px; margin:0 3px; border:solid var(--rq-muted); border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); }
+.bm-requirements details[open] summary::after { transform:rotate(45deg); }
+.bm-req-count { min-width:26px; padding:2px 5px; border-radius:7px; background:var(--dsw-alias-bg-base); color:var(--rq-muted); text-align:center; font-weight:500; font-size:11px; line-height:16px; font-variant-numeric:tabular-nums; }
+.bm-requirements article { display:grid; gap:3px; padding:9px 12px; border-top:1px solid var(--rq-line); border-left:3px solid var(--tone); font-size:13px; line-height:1.45; overflow-wrap:anywhere; }
+.bm-requirements article small { color:var(--rq-muted); font-size:11px; }
+.bm-requirements article button { justify-self:start; padding:2px 8px; font-size:12px; line-height:18px; }
+.bm-requirements article > button,.bm-requirements footer { margin-top:3px; }
 .bm-requirements a { color:inherit; text-decoration:none; }
-.bm-requirements a:hover { text-decoration:underline; }
-.bm-requirements > a { text-align:center; }
+.bm-requirements article a:hover { text-decoration:underline; }
+.bm-requirements button:hover:enabled,.bm-requirements > a:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.bm-requirements > a { padding:8px; text-align:center; }
 .bm-trigger { position: fixed; top: 10px; left: 12px; z-index: 35; pointer-events: auto; }
 /* Администратор портала видит сайдбар dsh: его кнопка и логотип — в левом углу, «Меню» — справа. */
 html[data-portal-role="admin"] .bm-trigger { left: auto; right: 52px; }

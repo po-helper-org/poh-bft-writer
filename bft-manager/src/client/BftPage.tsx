@@ -1,4 +1,4 @@
-import { RequirementsSidebar } from './RequirementsSidebar.js'
+import { createRequirementCache, RequirementsSidebar } from './RequirementsSidebar.js'
 /**
  * «Управление БФТ» — страница PO (ADR-0009).
  *
@@ -49,6 +49,20 @@ function useRoute(): [Route | null, (route: Route | null, replace?: boolean) => 
 
 export function BftManager({ call }: { call: Call }): ReactElement {
   const [route, go] = useRoute()
+  const cache = useMemo(() => createRequirementCache(call), [call])
+  useEffect(() => {
+    // С доски можно перенести или отредактировать заявку. По возвращении нужен новый снимок.
+    if (route) { cache.clear(); return }
+    const warm = () => {
+      if (document.documentElement.dataset.portalRole !== 'admin') return
+      observer.disconnect()
+      void cache.read().catch(() => {}) // при открытии панель повторит запрос и покажет ошибку
+    }
+    const observer = new MutationObserver(warm)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-portal-role'] })
+    warm()
+    return () => observer.disconnect()
+  }, [cache, route])
   const [sidebar, setSidebar] = useState(false)
   useEffect(() => {
     const toggle = () => setSidebar(open => !open)
@@ -59,7 +73,7 @@ export function BftManager({ call }: { call: Call }): ReactElement {
   return (
     <>
       {route === null ? <BftMenu onOpen={() => setSidebar(true)} /> : null}
-      {sidebar && !route && <RequirementsSidebar call={call} onClose={() => setSidebar(false)} />}
+      {sidebar && !route && <RequirementsSidebar call={call} cache={cache} onClose={() => setSidebar(false)} />}
       {route !== null ? <BftPage call={call} route={route} go={go} /> : null}
     </>
   )

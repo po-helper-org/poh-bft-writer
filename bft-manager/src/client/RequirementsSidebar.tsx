@@ -1,27 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { runProblem, type FunnelView, type InitiativeView, type Overview } from '../model.js'
-import { requirementGroups } from '../requirements.js'
+import { runProblem, type FunnelView, type InitiativeView } from '../model.js'
+import { requirementGroups, type RequirementCards, type Stage } from '../requirements.js'
+import { IconRefresh, IconSearch } from './icons.js'
 import type { Call } from './BftPage.js'
 import { request } from './Classify.js'
-import { loadPortalItems } from './portalApi.js'
+import { requirementsCache } from '../requirements-cache.js'
 
-export function RequirementsSidebar({ call, onClose }: { call: Call; onClose(): void }) {
+export function createRequirementCache(call: Call) {
+  return requirementsCache(async () => {
+    const [cards, docs] = await Promise.all([
+      call<RequirementCards>('bft-manager.requirementCards'),
+      request<{ items: { taskId: number; stage: Stage }[] }>('customer-form.requirementStages'),
+    ])
+    if (!cards.ok) throw Error(cards.message)
+    return { cards: cards.value, stages: new Map(docs.items.map(item => [item.taskId, item.stage])) }
+  })
+}
+
+export function RequirementsSidebar({ call, cache, onClose }: { call: Call; cache: ReturnType<typeof createRequirementCache>; onClose(): void }) {
   const [groups, setGroups] = useState<ReturnType<typeof requirementGroups>>()
+  const [query, setQuery] = useState('')
   const [running, setRunning] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const revision = useRef(0)
   const report = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
-  const load = useCallback(async () => {
+  const load = useCallback(async (refresh = false) => {
     const version = ++revision.current
-    const [funnel, boards, items] = await Promise.all([request<FunnelView>('customer-form.initiatives'), call<Overview>('bft-manager.overview'), loadPortalItems()])
+    if (refresh) cache.clear()
+    const [funnel, snapshot] = await Promise.all([request<FunnelView>('customer-form.initiatives'), cache.read()])
     if (version !== revision.current) return
-    if (!boards.ok) throw Error(boards.message)
-    if (!items) throw Error('Не удалось загрузить статусы документов.')
-    setGroups(requirementGroups(funnel, boards.value, items))
+    setGroups(requirementGroups(funnel, snapshot.cards, snapshot.stages))
     setRunning(funnel.running)
     return funnel
-  }, [call])
+  }, [cache])
   useEffect(() => {
     void load().catch(report)
     return () => { revision.current++ }
@@ -29,7 +41,7 @@ export function RequirementsSidebar({ call, onClose }: { call: Call; onClose(): 
   useEffect(() => {
     if (!running || busy) return
     const timer = setTimeout(() => { void load().then(f => {
-      if (f && !f.running) setError(runProblem(f))
+      if (f && !f.running) { setError(runProblem(f)); return load(true) }
     }).catch(e => { setRunning(false); report(e) }) }, 2000)
     return () => clearTimeout(timer)
   }, [running, busy, groups, load])
@@ -51,25 +63,32 @@ export function RequirementsSidebar({ call, onClose }: { call: Call; onClose(): 
   const decide = (item: InitiativeView, decision: 'queue' | 'reject') => action(async () => {
     const next = await post('customer-form.initiativeDecide', { key: item.key, action: decision })
     const id = next.items.find(i => i.key === item.key)?.queued?.taskId
-    try { if (decision === 'queue' && id) await intake(id) } finally { await load() }
+    try { if (decision === 'queue' && id) await intake(id) } finally { await load(true) }
   })
+  const term = query.trim().toLocaleLowerCase('ru')
+  const entries = Array.from(groups ?? [])
+  const total = entries.reduce((n, [, rows]) => n + rows.length, 0)
+  const visible = term ? entries.map(([stage, rows]) => [stage, rows.filter(row =>
+    `${row.title} #${row.taskId ?? ''} ${stage}`.toLocaleLowerCase('ru').includes(term))] as const).filter(([, rows]) => rows.length) : entries
   return <aside className="bm-requirements" aria-label="Управление требованиями">
-    <header><strong>Требования</strong><button disabled={busy || running} onClick={() => void action(async () => {
+    <header><strong>Требования</strong>{groups && <span className="bm-req-count" aria-label={`Всего заявок: ${total}`}>{total}</span>}
+      <button type="button" aria-label="Обновить" title={running ? 'Загружаю…' : 'Обновить'} aria-busy={running} disabled={busy || running} onClick={() => void action(async () => {
       const next = await post('customer-form.initiativesSync', { mode: 'load' })
       setRunning(next.running)
-      const f = await load()
+      const f = await load(true)
       if (f && !f.running) setError(runProblem(f))
-    })}>{running ? 'Загружаю…' : 'Обновить'}</button><button aria-label="Закрыть" onClick={onClose}>×</button></header>
-    {error && <div role="alert">{error} <button onClick={() => void action(async () => { await load() })}>Повторить загрузку</button></div>}
-    <nav aria-label="Заявки по статусу">{!groups && !error && 'Загружаю заявки…'}{groups && [...groups].map(([stage, rows]) =>
-      <details key={stage} open><summary>{stage} <small>{rows.length}</small></summary>{rows.map(row =>
+    })}><IconRefresh size={16} /></button><button aria-label="Закрыть" title="Закрыть" onClick={onClose}>×</button></header>
+    <label className="bm-req-search"><IconSearch size={14} /><input type="search" aria-label="Поиск по требованиям" placeholder="Поиск по требованиям" value={query} onChange={e => setQuery(e.target.value)} /></label>
+    {error && <div role="alert">{error} <button onClick={() => void action(async () => { await load(true) })}>Повторить загрузку</button></div>}
+    <nav aria-label="Заявки по статусу">{!groups && !error && 'Загружаю заявки…'}{groups && term && !visible.length && <p>Ничего не найдено</p>}{visible.map(([stage, rows]) =>
+      <details key={stage} data-stage={stage} open><summary><i aria-hidden="true" /><span>{stage}</span><small className="bm-req-count">{rows.length}</small></summary>{rows.map(row =>
         <article key={row.key}>{row.href ? <a href={row.href}>{row.title}</a> : <span>{row.title}</span>}
           {row.taskId && <small>#{row.taskId}</small>}
           {stage === 'NEW' && row.initiative && <footer>
             <button disabled={busy || running} onClick={() => void decide(row.initiative!, 'queue')}>В команду</button>
             <button disabled={busy || running} onClick={() => void decide(row.initiative!, 'reject')}>Скрыть</button>
           </footer>}
-          {row.needsIntake && <button disabled={busy} onClick={() => void action(async () => { await intake(row.taskId!); await load() })}>Завести проработку БФТ</button>}
+          {row.needsIntake && <button disabled={busy} onClick={() => void action(async () => { await intake(row.taskId!); await load(true) })}>Завести проработку БФТ</button>}
         </article>)}</details>)}</nav>
     <a href="#bft/board">Открыть доску требований</a>
   </aside>

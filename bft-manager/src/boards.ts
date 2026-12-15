@@ -84,11 +84,22 @@ export class BftBoards {
     const ready = await this.setup()
     // Люди — до досок: отметки ролей сопоставляются с ними по логину.
     const people = await this.people(ready)
+    const [requests, bft] = await this.linkedBoards(ready, people)
+    return { requests: requests.board, bft: bft.board, people, trackerUrl: this.tracker.cfg.publicUrl, loadedAt: new Date().toISOString() }
+  }
+
+  async requirementCards() {
+    const [requests, bft] = await this.linkedBoards(await this.setup())
+    const rows = ({ board }: Loaded) => board.columns.flatMap(c => c.cards.map(({ id, title, status, links }) => ({ id, title, status, links })))
+    return { requests: rows(requests), bft: rows(bft) }
+  }
+
+  private async linkedBoards(ready: Ready, people?: readonly Person[]) {
     const [requests, bft] = await Promise.all([this.load(ready, 'requests', people), this.load(ready, 'bft', people)])
     // Перекрёстные ссылки: у запроса — его БФТ, у БФТ — прикреплённые запросы.
     link(requests, bft, 'subtask')
     link(bft, requests, 'parenttask')
-    return { requests: requests.board, bft: bft.board, people, trackerUrl: this.tracker.cfg.publicUrl, loadedAt: new Date().toISOString() }
+    return [requests, bft] as const
   }
 
   async setFunnelStage(taskId: number, stage: unknown): Promise<void> {
@@ -302,7 +313,7 @@ export class BftBoards {
     return first
   }
 
-  private async load(ready: Ready, kind: BoardKind, people: readonly Person[]): Promise<Loaded> {
+  private async load(ready: Ready, kind: BoardKind, people?: readonly Person[]): Promise<Loaded> {
     const view = ready.views[kind]
     const base = `/projects/${ready.projectId}/views/${view.id}/tasks`
     const buckets = await this.tracker.get<VkBucket[]>(`${base}?per_page=${PAGE}`)
@@ -324,7 +335,7 @@ export class BftBoards {
         tasks.set(task.id, task)
         const index = column.cards.length
         column.cards.push(this.card(task, bucket, { bucketId: bucket.id, since: task.created, exact: true }))
-        jobs.push(async () => { column.cards[index] = this.card(task, bucket, await this.sinceOf(task, bucket, view, people)) })
+        if (people) jobs.push(async () => { column.cards[index] = this.card(task, bucket, await this.sinceOf(task, bucket, view, people)) })
       }
       return column
     })

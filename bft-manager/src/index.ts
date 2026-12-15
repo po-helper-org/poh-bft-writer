@@ -121,6 +121,7 @@ export function apply(ctx: HarnessContext): void {
   ctx.inject(['connection'], (scoped) => {
     const register = (scoped.get('connection') as ConnectionLike).fetch?.register
     if (typeof register !== 'function') return
+    scoped.effect(() => register(rpcRoute('/api/bft-manager.requirementCards', () => boards.requirementCards())), 'bft-manager: карточки для списка требований')
     scoped.effect(() => register(rpcRoute('/api/bft-manager.overview', () => boards.overview())), 'bft-manager: /api/bft-manager.overview')
     scoped.effect(() => register(rpcRoute('/api/bft-manager.stage', async ({ taskId, stage }) => {
       if (typeof taskId !== 'number' || !Number.isSafeInteger(taskId) || taskId <= 0) throw new BadRequest('Нужен номер задачи')

@@ -758,6 +758,12 @@ export function apply(ctx: HarnessContext): void {
     const pretty = process.env.BFT_FORM_PUBLIC === '1' ? publicPortalUrl(`/form?id=${id}`) : undefined
     return pretty ?? portalUrl(`/api/customer-form.form?id=${encodeURIComponent(id)}`)
   }
+  const reviewedSinceBuild = async (files: FastFiles, deep?: DeepState) => {
+    if (deep?.stage !== 'ready') return false
+    const revisions = await readRevisions(files)
+    const lastEdit = revisions.filter(r => r.stage === 'ready' && (r.kind === 'review' || r.edits || r.kind === 'undo')).at(-1)
+    return lastEdit?.kind === 'review' && !!lastEdit.finishedAt && lastEdit.finishedAt >= deep.startedAt
+  }
   /**
    * Связанные документы заявки (request-docs.ts) — одни и те же для «Информации» чата
    * (sessionInfo.docs) и доски «Управление БФТ» (bftList[].docs, customer-form.requestDocs).
@@ -1471,9 +1477,7 @@ export function apply(ctx: HarnessContext): void {
           ...(form ? { form: { id: form.id, publishedAt: form.publishedAt, revokedAt: form.revokedAt, total: questions.length, answered: questions.filter((q) => form.answers[q.qid]?.status === 'answer').length } } : {}),
         }
         const docs = await requestDocsFor(item.taskId, item.sessionId).catch(() => undefined)
-        const revisions = deep?.stage === 'ready' ? await readRevisions(files) : []
-        const lastEdit = revisions.filter(r => r.stage === 'ready' && (r.kind === 'review' || r.edits || r.kind === 'undo')).at(-1)
-        const reviewed = !!deep && lastEdit?.kind === 'review' && !!lastEdit.finishedAt && lastEdit.finishedAt >= deep.startedAt
+        const reviewed = await reviewedSinceBuild(files, deep)
         return { reviewed, ...bftCard(item, state, { portal: portalUrl, form: formUrl, ticket: item.url && !isLoopbackUrl(item.url) ? item.url : undefined, lifecycle: lifecycle.enabled ? portalUrl(`/api/customer-form.lifecyclePage?session=${encodeURIComponent(item.sessionId)}`) : undefined }), ...(docs ? { docs } : {}) }
       }))
     }
@@ -1492,6 +1496,41 @@ export function apply(ctx: HarnessContext): void {
         return new Response(requestsList(cards, portalUrl('/')), { headers })
       },
     }), 'customer-form: все заявки')
+
+    // Для очереди нужны только стадии сохранённых документов. Трекер уже опрошен
+    // bft-manager, а хроника Temporal и файлы для скачивания в строку не входят.
+    scoped.effect(() => register({
+      path: '/api/customer-form.requirementStages', methods: ['GET'], requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        const headers = { 'cache-control': 'no-store' }
+        if (!isAdmin(request)) return Response.json({ error: 'Только администратор портала' }, { status: 403, headers })
+        const sessions = await backlog.sessionIds()
+        const items = await Promise.all(sessions.map(async sessionId => {
+          const ticket = await backlog.find(sessionId)
+          if (!ticket) return undefined
+          const slug = fastSlug(ticket.taskId)
+          const files = fastFiles(FAST_ROOT, slug)
+          const [fast, link, ship] = await Promise.all([
+            fastState(files),
+            readConfluenceLink(files.dir).catch(() => null),
+            readShipState(files.dir).catch(() => null),
+          ])
+          const deep = fast?.approvedAt ? await readDeepState(deepFiles(files, slug)) : undefined
+          const prior = deep && deep.stage !== 'ready' && await stat(deepFiles(files, slug).md).then(st => st.size > 0, () => false)
+          let stage: string | undefined
+          if (link?.url && ship?.shippedAt && (
+            ship.links?.some(entry => entry.key === ship.epicKey && entry.url) ||
+            await infoJiraLink(files.dir, portalJiraBase()).catch(() => null)
+          )) stage = 'PUBLISHED'
+          else if (await reviewedSinceBuild(files, deep)) stage = 'REVIEW_DONE'
+          else if (deep?.stage === 'ready' || prior) stage = 'DEEP_DONE'
+          else if (fast?.approvedAt && !await stillBuilding(fastProgress.get(sessionId), files)) stage = 'FAST_DONE'
+          else if (fast) stage = 'REQUEST_DONE'
+          return stage && { taskId: ticket.taskId, stage }
+        }))
+        return Response.json({ items: items.filter(Boolean) }, { headers })
+      },
+    }), 'customer-form: стадии документов для списка требований')
 
     // Список БФТ для Инбокса PO (ADR-0020): заявки, краткий статус и артефакты — JSON.
     // Читает его сервис Инбокса на этой же машине (127.0.0.1); снаружи — за Authentik, как «Все заявки».
