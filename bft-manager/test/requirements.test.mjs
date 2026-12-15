@@ -42,3 +42,19 @@ test('поиск по номеру оставляет точное совпад�
   assert.deepEqual(filterRequirementGroups(groups, '#4'), [])
   assert.deepEqual(filterRequirementGroups(groups, ''), [...groups])
 })
+
+test('инициативу можно найти по коду, заголовку, описанию, полям и всем фрагментам вместе', () => {
+  const initiative = {
+    key: 'sheet:INI-172', ref: 'INI-172', title: 'ЛК по Кино для ВТБ афиши',
+    text: 'Описание: Создание ЛК для ВТБ', fields: { Канал: 'Мобильное приложение' },
+    status: 'queued', queued: { taskId: 29 },
+  }
+  const cards = { requests: [{ id: 29, title: 'Карточка портала', description: 'Возврат билета', links: [] }], bft: [] }
+  const groups = requirementGroups({ items: [initiative] }, cards, new Map())
+  for (const query of ['ini-172', 'по Кино для ВТБ', 'Создание ЛК для ВТБ', 'мобильное прил', 'возврат билета',
+    '**INI-172**\n**ЛК по Кино для ВТБ афиши**\nСоздание ЛК для ВТБ']) {
+    const matches = filterRequirementGroups(groups, query)
+    assert.deepEqual(matches.map(([stage, rows]) => [stage, rows.map(row => row.taskId)]), [['TO_WORK', [29]]])
+  }
+  assert.deepEqual(filterRequirementGroups(groups, 'INI-172 аэропорт'), [])
+})

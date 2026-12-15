@@ -2,23 +2,26 @@ import { funnelLane, routeHash, type FunnelView, type InitiativeView, type Card 
 
 export const requirementStages = ['NEW', 'TO_WORK', 'REQUEST_DONE', 'FAST_DONE', 'DEEP_DONE', 'REVIEW_DONE', 'PUBLISHED'] as const
 export type Stage = typeof requirementStages[number]
-interface Row { key: string; title: string; href?: string; initiative?: InitiativeView; taskId?: number; needsIntake?: boolean }
+interface Row { searchText?: string; key: string; title: string; href?: string; initiative?: InitiativeView; taskId?: number; needsIntake?: boolean }
 
 /** Число (также с # или №) обозначает точный номер заявки. */
 export function filterRequirementGroups(groups: Map<Stage, Row[]>, query: string) {
-  const term = query.trim().toLocaleLowerCase('ru')
+  const term = query.replace(/\*\*/g, '').trim().toLocaleLowerCase('ru')
   if (!term) return [...groups]
   const number = /^[#№]?\s*([0-9]+)$/.exec(term)
   const taskId = number ? Number(number[1]) : undefined
+  const words = term.split(/\s+/)
   return [...groups].map(([stage, rows]) => {
-    const matches = rows.filter(row => taskId !== undefined
-      ? row.taskId === taskId
-      : `${row.title} ${stage}`.toLocaleLowerCase('ru').includes(term))
+    const matches = rows.filter(row => {
+      if (taskId !== undefined) return row.taskId === taskId
+      const text = `${row.title} ${stage} ${row.searchText ?? ''}`.toLocaleLowerCase('ru')
+      return words.every(word => text.includes(word))
+    })
     return [stage, matches] as const
   }).filter(([, rows]) => rows.length > 0)
 }
 
-type RequirementCard = Pick<Card, 'id' | 'title' | 'status' | 'links'>
+type RequirementCard = Pick<Card, 'id' | 'title' | 'status' | 'links' | 'description'>
 export interface RequirementCards { requests: RequirementCard[]; bft: RequirementCard[] }
 
 export function requirementGroups(funnel: FunnelView, { requests, bft: bfts }: RequirementCards, stages: ReadonlyMap<number, Stage>) {
@@ -33,7 +36,9 @@ export function requirementGroups(funnel: FunnelView, { requests, bft: bfts }: R
     if (lane === 'not_mine' || (taskId && (included.has(taskId) || hidden.has(taskId)))) continue
     if (taskId) included.add(taskId)
     const stage = (taskId ? stages.get(taskId) : undefined) ?? (lane === 'team' ? 'TO_WORK' : 'NEW')
-    groups.get(stage)!.push({ key: initiative.key, title: initiative.title, initiative, taskId,
+    const request = taskId ? byRequest.get(taskId) : undefined
+    const searchText = [initiative.ref, initiative.text, ...Object.values(initiative.fields ?? {}), request?.title, request?.description].join(' ')
+    groups.get(stage)!.push({ searchText, key: initiative.key, title: initiative.title, initiative, taskId,
       needsIntake: lane === 'team' && !!taskId && !byRequest.get(taskId)?.links.length,
       href: taskId ? routeHash({ tab: 'requests', taskId }) : undefined })
   }
@@ -42,11 +47,12 @@ export function requirementGroups(funnel: FunnelView, { requests, bft: bfts }: R
     if (card.status === 'Отменен' || (parent && (included.has(parent.id) || hidden.has(parent.id)))) continue
     if (parent) included.add(parent.id)
     const stage = stages.get(parent?.id ?? card.id) ?? (card.status === 'Первичный БФТ' ? 'REQUEST_DONE' : 'TO_WORK')
-    groups.get(stage)!.push({ key: 'bft-' + card.id, title: parent?.title ?? card.title, taskId: card.id, href: routeHash({ tab: 'board', taskId: card.id }) })
+    const searchText = [card.title, card.description, parent && byRequest.get(parent.id)?.description].join(' ')
+    groups.get(stage)!.push({ searchText, key: 'bft-' + card.id, title: parent?.title ?? card.title, taskId: card.id, href: routeHash({ tab: 'board', taskId: card.id }) })
   }
   for (const card of requests) {
     const stage = stages.get(card.id)
-    if (stage && !included.has(card.id) && !hidden.has(card.id)) groups.get(stage)!.push({ key: 'request-' + card.id, title: card.title, taskId: card.id, href: routeHash({ tab: 'requests', taskId: card.id }) })
+    if (stage && !included.has(card.id) && !hidden.has(card.id)) groups.get(stage)!.push({ searchText: card.description, key: 'request-' + card.id, title: card.title, taskId: card.id, href: routeHash({ tab: 'requests', taskId: card.id }) })
   }
   return groups
 }

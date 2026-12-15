@@ -13,7 +13,7 @@
  * обращении (идемпотентно) — сотрудники видят те же доски в UI Vikunja.
  */
 import {
-  BFT_STATUSES, currentRoles, escapeHtml, REQUEST_STATUSES, STATUS_IN_BFT, roleComment, rolesOfComments, STATUS_NEEDS_ASSIGNEE, statusComment, statusOfComment,
+  BFT_STATUSES, plainText, currentRoles, escapeHtml, REQUEST_STATUSES, STATUS_IN_BFT, roleComment, rolesOfComments, STATUS_NEEDS_ASSIGNEE, statusComment, statusOfComment,
   type Board, type BoardKind, type Card, type Column, type IntakeRequest, type IntakeResult, type LinkRef, type MoveRequest, type MoveResult, type Overview, type Person,
   type RoleMark, type RoleRequest,
 } from './model.js'
@@ -90,7 +90,9 @@ export class BftBoards {
 
   async requirementCards() {
     const [requests, bft] = await this.linkedBoards(await this.setup())
-    const rows = ({ board }: Loaded) => board.columns.flatMap(c => c.cards.map(({ id, title, status, links }) => ({ id, title, status, links })))
+    const rows = ({ board }: Loaded) => board.columns.flatMap(c => c.cards.map(({ id, title, status, links, description }) => ({
+      id, title, status, links, description: plainText(description),
+    })))
     return { requests: rows(requests), bft: rows(bft) }
   }
 

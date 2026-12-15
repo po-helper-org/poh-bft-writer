@@ -25,9 +25,21 @@ export function RequirementsSidebar({ call, cache, onClose }: { call: Call; cach
   const [error, setError] = useState('')
   const searchInput = useRef<HTMLInputElement>(null)
   useEffect(() => {
-    // Оболочка возвращает фокус в чат после выбора пункта левого меню.
-    const frame = requestAnimationFrame(() => searchInput.current?.focus())
-    return () => cancelAnimationFrame(frame)
+    // При возврате из левого меню оболочка асинхронно фокусирует редактор чата.
+    // После первого действия пользователя его выбор фокуса имеет приоритет.
+    const guard = new AbortController()
+    const options = { capture: true, signal: guard.signal }
+    const stop = () => guard.abort()
+    document.addEventListener('pointerdown', stop, options)
+    document.addEventListener('keydown', stop, options)
+    document.addEventListener('focusin', e => {
+      if (e.target instanceof Element && e.target.matches('[data-composer-input]')) {
+        stop()
+        searchInput.current?.focus()
+      }
+    }, options)
+    searchInput.current?.focus()
+    return stop
   }, [])
   const revision = useRef(0)
   const report = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
@@ -82,12 +94,20 @@ export function RequirementsSidebar({ call, cache, onClose }: { call: Call; cach
       const f = await load(true)
       if (f && !f.running) setError(runProblem(f))
     })}><IconRefresh size={16} /></button><button aria-label="Закрыть" title="Закрыть" onClick={onClose}>×</button></header>
-    <label className="bm-req-search"><IconSearch size={14} /><input type="search" ref={searchInput} aria-label="Поиск по номеру или названию заявки" placeholder="Номер или название заявки" value={query} onChange={e => setQuery(e.target.value)} /></label>
+    <label className="bm-req-search"><IconSearch size={14} /><input type="search" ref={searchInput} aria-label="Поиск по номеру, коду или тексту заявки" placeholder="Номер, код или текст заявки" value={query}
+      onPaste={e => {
+        const text = e.clipboardData.getData('text/plain')
+        if (!/[\r\n]/.test(text)) return
+        e.preventDefault()
+        const input = e.currentTarget
+        input.setRangeText(text.replace(/\s+/g, ' '), input.selectionStart ?? 0, input.selectionEnd ?? 0, 'end')
+        setQuery(input.value)
+      }} onChange={e => setQuery(e.target.value)} /></label>
     {error && <div role="alert">{error} <button onClick={() => void action(async () => { await load(true) })}>Повторить загрузку</button></div>}
     <nav aria-label="Заявки по статусу">{!groups && !error && 'Загружаю заявки…'}{groups && searching && !visible.length && <p role="status">Ничего не найдено</p>}{visible.map(([stage, rows]) =>
       <details key={searching ? `search-${stage}` : stage} data-stage={stage} open><summary><i aria-hidden="true" /><span>{stage}</span><small className="bm-req-count">{rows.length}</small></summary>{rows.map(row =>
         <article key={row.key}>{row.href ? <a href={row.href}>{row.title}</a> : <span>{row.title}</span>}
-          {row.taskId && <small>#{row.taskId}</small>}
+          {(row.taskId || row.initiative?.ref) && <small>{[row.taskId && `#${row.taskId}`, row.initiative?.ref].filter(Boolean).join(' · ')}</small>}
           {stage === 'NEW' && row.initiative && <footer>
             <button disabled={busy || running} onClick={() => void decide(row.initiative!, 'queue')}>В команду</button>
             <button disabled={busy || running} onClick={() => void decide(row.initiative!, 'reject')}>Скрыть</button>
