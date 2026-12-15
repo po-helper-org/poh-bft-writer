@@ -24,6 +24,10 @@ async function getJson<T>(path: string): Promise<T | undefined> {
   } catch { return undefined }
 }
 
+export async function portalAdmin(): Promise<boolean> {
+  return (await getJson<{ admin: boolean }>('api/customer-form.adminStatus'))?.admin === true
+}
+
 /** RPC портала (как у оболочки dsh): POST { rpcId, payload } → { result: { ok, value } }. */
 async function rpc(endpoint: string, payload: unknown): Promise<unknown> {
   try {

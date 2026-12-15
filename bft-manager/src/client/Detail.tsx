@@ -9,13 +9,14 @@ import {
   type BoardKind, type Section, type Card, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite,
 } from '../model.js'
 import { DocumentAgent } from './DocumentAgent.js'
+import { DeleteButton } from './DeleteButton.js'
 import { RequestLinks } from './RequestLinks.js'
 import { SessionChat, type GetChatSessions } from './SessionChat.js'
 import { AgentButton, BlueprintPage, BpxEmpty, IconButton, IconSend, Spark } from './chrome.js'
 import { IconBack, IconExternal } from './icons.js'
 import { moveChoices, type FunnelCard } from '../funnel.js'
 import { CardMenu, PersonPicker, StatusTag } from './parts.js'
-import { loadDeepStatus, loadRequestDocs, loadRequestInfo, portalHref, startDeep, type BuildStatus } from './portalApi.js'
+import { loadDeepStatus, loadRequestDocs, loadRequestInfo, portalAdmin, portalHref, startDeep, type BuildStatus } from './portalApi.js'
 
 /**
  * Сведения заявки из портала: «Информация» (sessionInfo), связанные документы и хроника.
@@ -133,7 +134,7 @@ const SECTION_TABS: readonly { value: Section; label: string }[] = [
   { value: 'plan', label: 'Планирование' },
 ]
 
-export function Detail({ getSessions, kind, card, funnelCard, onStage, data, portal, sessions, section, onSection, onBack, onOpenTask, onMove, onRole }: {
+export function Detail({ getSessions, kind, card, funnelCard, onStage, data, portal, sessions, section, onSection, onBack, onDeleted, onOpenTask, onMove, onRole }: {
   getSessions: GetChatSessions
   kind: BoardKind
   card: Card
@@ -142,6 +143,7 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
   sessions: ReadonlyMap<number, string>
   section: Section
   onSection(section: Section): void
+  onDeleted(): void
   onBack(): void
   onOpenTask(kind: BoardKind, id: number): void
   funnelCard: FunnelCard
@@ -149,6 +151,12 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
   onMove(status: string): void
   onRole(role: RoleKey, personId: number | null): void
 }): ReactElement {
+  const [canDelete, setCanDelete] = useState(false)
+  useEffect(() => {
+    let active = true
+    void portalAdmin().then(admin => { if (active) setCanDelete(admin) })
+    return () => { active = false }
+  }, [])
   const target = openTarget(card, sessions)
   const sessionId = portal?.sessionId ?? (target.kind === 'chat' ? target.sessionId : undefined)
   const hasChat = !!sessionId
@@ -271,6 +279,17 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
               {funnelCard.status === 'CANCELED' && funnelCard.funnelMark?.reason && <div className="bm-ref-row">
                 <span className="bm-ref-label">Причина отмены</span><span className="bm-cancel-reason">{funnelCard.funnelMark.reason}</span>
               </div>}
+              {canDelete && <DeleteButton label="Удалить карточку" title={`Удалить карточку #${card.id}?`}
+                detail={`«${card.title}» будет удалена из трекера. Связанные карточки сохранятся.`}
+                remove={async () => {
+                  const res = await fetch(portalHref('api/customer-form.deleteCard'), {
+                    method: 'POST', headers: { 'content-type': 'application/json', 'x-bft-request': '1' },
+                    body: JSON.stringify({ taskId: card.id, kind }),
+                  })
+                  const body = await res.json()
+                  if (!res.ok || body.deleted !== card.id) throw new Error(body.error || 'Портал не подтвердил удаление')
+                  onDeleted()
+                }} />}
               <RequestLinks taskId={requestId} card={requestCard} sessionId={sessionId} info={detail.info} />
               {docs?.target && <a className="bm-resource" href={portalPath(docs.target.url)} target="_blank" rel="noreferrer">Открыть целевой БФТ · черновик</a>}
               {approvedAt && <div className="bm-ref-row"><span className="bm-ref-label">Первичные требования согласованы</span><time dateTime={approvedAt}>{shortWhen(approvedAt)}</time></div>}

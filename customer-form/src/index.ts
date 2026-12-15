@@ -1789,7 +1789,13 @@ export function apply(ctx: HarnessContext): void {
         },
         log: (line) => console.error(`[customer-form] ${line}`),
       })
-      const offs = registerInitiatives(register, { funnel, isAdmin, who: (request) => whoIs(request, users, mode) })
+      const offs = registerInitiatives(register, {
+        funnel, isAdmin, who: (request) => whoIs(request, users, mode),
+        deleteCard: async (kind, id) => {
+          if (!assistantBoard) throw new Error('Доска недоступна')
+          await assistantBoard.deleteCard(kind, id)
+        },
+      })
       offs.push(register(assistantRoute({
         funnel, portal: bftCards, board: () => assistantBoard,
         model: () => deepRuntime && defaults ? dshModel(deepRuntime.llm, defaults.currentSelection(), 4000) : undefined,

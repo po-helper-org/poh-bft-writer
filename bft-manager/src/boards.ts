@@ -18,7 +18,7 @@ import {
   type RoleMark, type RoleRequest,
 } from './model.js'
 import { isManualStage, lastStageMark, stageComment, type FunnelMark } from './funnel.js'
-import type { Tracker } from './tracker.js'
+import { TrackerError, type Tracker } from './tracker.js'
 
 interface VkUser { id: number; username: string; name: string }
 interface VkLabel { id: number; title: string }
@@ -104,6 +104,21 @@ export class BftBoards {
     link(requests, bft, 'subtask')
     link(bft, requests, 'parenttask')
     return [requests, bft] as const
+  }
+
+  async deleteCard(kind: BoardKind, taskId: number): Promise<void> {
+    const ready = await this.setup()
+    try {
+      const task = await this.tracker.get<VkTask>(`/tasks/${taskId}`)
+      if (task.project_id !== ready.projectId || !task.labels?.some(label => label.id === ready.labels[kind])) {
+        throw new BadRequest(`Карточка #${taskId} не принадлежит выбранной доске`)
+      }
+      await this.tracker.delete(`/tasks/${taskId}`)
+    } catch (error) {
+      if (!(error instanceof TrackerError && error.status === 404)) throw error
+    }
+    this.marks.delete(taskId)
+    this.since.delete(taskId)
   }
 
   async setFunnelStage(taskId: number, stage: unknown, reason?: unknown): Promise<void> {

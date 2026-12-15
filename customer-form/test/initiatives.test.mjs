@@ -283,3 +283,38 @@ test('точечная классификация из диалога обраб
   assert.equal(items.find(i => i.key === other.key).status, 'new')
   assert.deepEqual(tickets, [])
 })
+
+test('удаление инициативы переживает загрузку таблицы и повторную регистрацию ручной заявки', async () => {
+  const { funnel } = funnelWith({})
+  await funnel.run('PO', 'load')
+  const store = funnel.deps.funnel
+  const item = store.read().items[0]
+  const manual = { taskId: 17, url: '', sessionId: 'test-17', text: 'Тестовая заявка', at: NOW }
+  registerManual(store, manual)
+  funnel.remove(item.key)
+  funnel.remove(item.key)
+  funnel.remove('manual:17')
+  await funnel.run('PO', 'load')
+  const reopened = new FunnelStore(store.file)
+  assert.equal(registerManual(reopened, manual), false)
+  assert.equal(reopened.read().items.length, 2)
+  assert.ok(reopened.read().items.every(row => row.key !== item.key))
+})
+
+test('удаление карточки требует прав, заголовка портала и корректного номера', async () => {
+  const { funnel } = funnelWith({})
+  const routes = new Map()
+  const deleted = []
+  registerInitiatives(route => { routes.set(route.path, route); return () => {} }, {
+    funnel, isAdmin: req => req.headers.has('x-test-admin'), deleteCard: async (kind, id) => { deleted.push([kind, id]) },
+  })
+  const remove = (headers, taskId = 17) => routes.get('/api/customer-form.deleteCard').fetch(new Request('http://portal/api/customer-form.deleteCard', {
+    method: 'POST', headers, body: JSON.stringify({ kind: 'requests', taskId }),
+  }))
+  assert.equal((await remove({ 'x-bft-request': '1' })).status, 403)
+  assert.equal((await remove({ 'x-test-admin': '1' })).status, 403)
+  const headers = { 'x-test-admin': '1', 'x-bft-request': '1' }
+  assert.equal((await remove(headers, -1)).status, 400)
+  assert.equal((await remove(headers)).status, 200)
+  assert.deepEqual(deleted, [['requests', 17]])
+})

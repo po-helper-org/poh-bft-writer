@@ -202,3 +202,16 @@ test('очередь использует вложенные комментар�
   assert.equal((await read()).stage, 'CANCELED')
   assert.equal(commentReads().length, 1)
 })
+
+test('удаление проверяет проект и тип карточки и затрагивает только выбранный номер', async () => {
+  const tracker = fakeTracker()
+  const boards = new BftBoards(tracker)
+  tracker.delete = async path => { tracker.calls.push(['DELETE', path]); return {} }
+  await assert.rejects(boards.deleteCard('bft', 5), BadRequest)
+  tracker.task.project_id = 2
+  await assert.rejects(boards.deleteCard('requests', 5), BadRequest)
+  assert.equal(writes(tracker).length, 0)
+  tracker.task.project_id = 1
+  await boards.deleteCard('requests', 5)
+  assert.deepEqual(writes(tracker), [['DELETE', '/tasks/5']])
+})

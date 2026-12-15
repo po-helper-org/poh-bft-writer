@@ -98,7 +98,7 @@ export interface Initiative {
   manual?: { taskId: number; url: string; sessionId: string }
 }
 
-export interface FunnelFile { items: Initiative[]; lastRun?: RunReport }
+export interface FunnelFile { items: Initiative[]; deletedKeys?: string[]; lastRun?: RunReport }
 
 export interface RunReport { at: string; finishedAt?: string; by?: string; fetched: number; added: number; changed: number; classified: number; errors: string[] }
 
@@ -264,7 +264,7 @@ export function registerManual(store: FunnelStore, req: { taskId: number; url: s
   if (req.sessionId.startsWith(SOURCE_SESSION_PREFIX)) return false
   const data = store.read()
   const key = `manual:${req.taskId}`
-  if (data.items.some((i) => i.key === key)) return false
+  if (data.deletedKeys?.includes(key) || data.items.some((i) => i.key === key)) return false
   const lines = req.text.trim().split('\n')
   const title = (lines[0] ?? '').trim().slice(0, 200) || `Заявка #${req.taskId}`
   const text = req.text.trim().slice(0, 6000) || title
@@ -306,7 +306,7 @@ export class FunnelStore {
   constructor(readonly file = join(process.env.DSH_HOME ?? '/data', 'initiatives', 'initiatives.json')) {}
   read(): FunnelFile {
     const d = readJson<Partial<FunnelFile>>(this.file, {})
-    return { items: Array.isArray(d.items) ? d.items : [], ...(d.lastRun ? { lastRun: d.lastRun } : {}) }
+    return { ...(Array.isArray(d.deletedKeys) ? { deletedKeys: d.deletedKeys } : {}), items: Array.isArray(d.items) ? d.items : [], ...(d.lastRun ? { lastRun: d.lastRun } : {}) }
   }
   write(data: FunnelFile): void { writeJson(this.file, data) }
 }
@@ -411,7 +411,7 @@ export class InitiativeFunnel {
           const fresh = rowsToInitiatives(rows, source.id, this.now())
           report.fetched += fresh.length
           const data = this.deps.funnel.read()
-          const merged = mergeInitiatives(data.items, fresh, source.id, this.now())
+          const merged = mergeInitiatives(data.items, fresh.filter(item => !data.deletedKeys?.includes(item.key)), source.id, this.now())
           report.added += merged.added
           report.changed += merged.changed
           this.deps.funnel.write({ ...data, items: merged.items })
@@ -467,7 +467,26 @@ export class InitiativeFunnel {
    * заметка PO — в историю заявки. Повтор — та же заявка (сессия по ключу). Саму проработку БФТ
    * на старте её воронки заводит «Управление БФТ» (bft-manager.intake) по номеру заявки.
    */
+  private readonly queuing = new Set<string>()
+
+  remove(key: string): void {
+    const data = this.deps.funnel.read()
+    if (data.deletedKeys?.includes(key)) return
+    if (this.queuing.has(key)) throw new Error('Инициатива переносится в команду. Дождитесь окончания переноса.')
+    if (!data.items.some(item => item.key === key)) throw new Error('Инициатива не найдена')
+    this.deps.funnel.write({
+      ...data, items: data.items.filter(item => item.key !== key), deletedKeys: [...(data.deletedKeys ?? []), key],
+    })
+  }
+
   async queue(key: string, by?: string, note?: string): Promise<Initiative> {
+    if (this.queuing.has(key)) throw new Error('Перенос инициативы уже выполняется')
+    this.queuing.add(key)
+    try { return await this.queueItem(key, by, note) }
+    finally { this.queuing.delete(key) }
+  }
+
+  private async queueItem(key: string, by?: string, note?: string): Promise<Initiative> {
     const item = this.deps.funnel.read().items.find((i) => i.key === key)
     if (!item) throw new Error('инициатива не найдена')
     if (item.queued) return item
@@ -519,6 +538,7 @@ export class InitiativeFunnel {
 export interface RoutesDeps {
   funnel: InitiativeFunnel
   isAdmin(request: Request): boolean
+  deleteCard?(kind: 'requests' | 'bft', id: number): Promise<void>
   who?(request: Request): string | undefined
   now?(): string
 }
@@ -543,6 +563,23 @@ export function registerInitiatives(register: Register, deps: RoutesDeps): Array
     }
   }
   return [
+    register({
+      path: '/api/customer-form.deleteCard', methods: ['POST'], requestBody: 'buffered',
+      fetch: async (request) => {
+        if (!deps.isAdmin(request) || request.headers.get('x-bft-request') !== '1') return json({ error: ADMIN_ONLY }, 403)
+        const body = await request.json().catch(() => null) as { kind?: unknown; taskId?: unknown } | null
+        if (!body || (body.kind !== 'requests' && body.kind !== 'bft') || typeof body.taskId !== 'number' || !Number.isSafeInteger(body.taskId) || body.taskId < 1) {
+          return json({ error: 'Нужны доска и номер карточки' }, 400)
+        }
+        if (!deps.deleteCard) return json({ error: 'Доска недоступна' }, 503)
+        try {
+          await deps.deleteCard(body.kind, body.taskId)
+          return json({ deleted: body.taskId })
+        } catch (error) {
+          return json({ error: error instanceof Error ? error.message : 'Не удалось удалить карточку' }, 409)
+        }
+      },
+    }),
     register({
       path: SOURCES_ROUTE, methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: async (request) => {
@@ -582,7 +619,10 @@ export function registerInitiatives(register: Register, deps: RoutesDeps): Array
         const by = deps.who?.(request)
         try {
           const note = typeof body.note === 'string' ? body.note : undefined
-          if (body.action === 'queue') await funnel.queue(key, by, note)
+          if (body.action === 'delete') {
+            if (request.headers.get('x-bft-request') !== '1') return json({ error: 'Запрос должен прийти со страницы портала' }, 403)
+            funnel.remove(key)
+          } else if (body.action === 'queue') await funnel.queue(key, by, note)
           else if (body.action === 'reject') await funnel.reject(key, by, note)
           else if (body.action === 'reclassify') { funnel.reclassify(key); if (!funnel.running) void funnel.run(by).catch(() => undefined) }
           else return json({ error: 'Действие: queue, reject или reclassify' }, 400)
