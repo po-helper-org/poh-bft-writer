@@ -148,6 +148,7 @@ export async function bftFastPage(url: URL, deps: BftFastDeps): Promise<Response
   const validDemo = demo && Array.isArray(demo.steps) ? demo : undefined
   if (demo && !validDemo) notes.push('Сценарий приёмки сохранён не полностью — How to demo показан списком.')
   const page = await layer(html, 'Слой заказчика', (base) => customerFastPage(base, {
+    embedded: params.get('embed') === '1',
     sessionId, slug, approveUrl: deps.href('/api/customer-form.bftFastApprove'),
     ...(state?.approvedAt ? { approvedAt: state.approvedAt } : {}),
     ...(validDemo ? { demo: validDemo } : {}),

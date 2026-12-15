@@ -102,6 +102,12 @@ test('?view=fast — первичные требования с зонами и 
   assert.match(html, /Аналитик А\./)
 })
 
+test('в карточке DSH скрыты кнопки содержания и уточнений первичных требований', async () => {
+  const hidden = /#navToggle, #uncToggle\{ display:none; \}/
+  assert.match((await open({}, '&view=fast&embed=1')).html, hidden)
+  assert.doesNotMatch((await open({}, '&view=fast')).html, hidden)
+})
+
 test('?full=1 — канонический документ как есть', async () => {
   const { status, html } = await open({}, '&full=1')
   assert.equal(status, 200)

@@ -21,6 +21,7 @@ import { questionsHtml, type OpenQuestion } from './questions.js'
 import { deepFormSidebar, FORM_STYLE, linkMarks, tagMarks, type DeepFormLayer } from './form-page.js'
 
 export interface CustomerLayer {
+  embedded?: boolean
   sessionId: string
   slug: string
   approveUrl: string
@@ -35,11 +36,12 @@ export interface CustomerLayer {
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
 
-const STYLE = `<style id="customer-layer-style">
+const customerStyle = (embedded: boolean) => `<style id="customer-layer-style">
+${embedded ? '#navToggle, #uncToggle{ display:none; }' : ''}
 #promptOut{ display:none !important; }
 .shipbtn.approved{ border-color:#2f6b2a; color:#2f6b2a; cursor:default; }
 /* Узкая правая панель портала: плавающие кнопки сверху и рейка слева не наезжают на текст. */
-@media (max-width:1100px){ .layout{ padding-top:5.5rem; padding-left:3rem; padding-right:1.25rem; } }
+@media (max-width:1100px){ .layout{ padding-top:5.5rem; padding-left:${embedded ? '1.25rem' : '3rem'}; padding-right:1.25rem; } }
 #panel h4 + #itemsList + h4{ display:none; }
 .panel{ width:min(360px, calc(100vw - 4rem)); box-sizing:border-box; }
 .shiphint{ max-width:min(340px, calc(100vw - 4rem)); }
@@ -321,7 +323,7 @@ export function customerFastPage(html: string, layer: CustomerLayer): string {
   if (sources) page = page.slice(0, sources.index) + page.slice(sources.index + sources[0].length)
   page = page.replace(/<a class="src-ref"[^>]*?title="([^"]*)"[^>]*>[^<]*<\/a>/g, '$1')
   const at = page.lastIndexOf('</body>')
-  const layerHtml = STYLE + script(layer)
+  const layerHtml = customerStyle(layer.embedded === true) + script(layer)
   return at < 0 ? page + layerHtml : page.slice(0, at) + layerHtml + page.slice(at)
 }
 
