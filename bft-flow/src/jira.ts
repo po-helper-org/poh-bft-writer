@@ -141,7 +141,7 @@ export function linksOf(vars: Record<string, string>): JiraLink[] {
   const base = (vars.jiraBrowse ?? '').replace(/\/+$/, '')
   const label: Record<string, string> = { epicKey: 'Эпик', storyKey: 'История' }
   return Object.entries(vars)
-    .filter(([name, value]) => /Key$/.test(name) && /^[A-Z][A-Z0-9_]+-\d+$/.test(value))
+    .filter(([name, value]) => /Key$/.test(name) && /^[A-Z][A-Z0-9_]*-\d+$/.test(value))
     .map(([name, key]) => ({ key, url: base ? `${base}/browse/${key}` : '', label: label[name] ?? name.replace(/Key$/, '') }))
 }
 
@@ -185,10 +185,15 @@ export async function JiraShip(req: JiraShipRequest): Promise<JiraProgress> {
       throw ApplicationFailure.nonRetryable(progress.error, REJECTED)
     }
   }
+  try {
+    await announce.jiraAnnounce(req, { vars: { ...vars }, links: progress.links })
+  } catch (e) {
+    progress.status = 'failed'
+    progress.error = 'Не подтверждена запись результата в портале: ' + causeOf(e)
+    progress.finishedAt = new Date().toISOString()
+    throw ApplicationFailure.nonRetryable(progress.error, REJECTED)
+  }
   progress.status = 'done'
   progress.finishedAt = new Date().toISOString()
-  await announce.jiraAnnounce(req, { vars: { ...vars }, links: progress.links }).catch(() => {
-    progress.warnings.push('Итог не записан в трекер — портал был недоступен')
-  })
   return progress
 }

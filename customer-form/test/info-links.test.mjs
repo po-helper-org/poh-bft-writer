@@ -114,7 +114,7 @@ test('доска: адрес карточки заявки разбирает pa
 test('sessionInfo: Confluence, Jira, доска — доска и правка только PO', () => {
   const route = index.slice(index.indexOf("path: '/api/customer-form.sessionInfo'"), index.indexOf("'customer-form: /api/customer-form.sessionInfo'"))
   assert.match(route, /const manage = isAdmin\(request\)/)
-  assert.match(route, /confluence: dir \? await readConfluenceLink\(dir\)/)
+  assert.match(route, /confluence: dir \? await linkedConfluence\(dir\)/)
   assert.match(route, /jira: dir \? await infoJiraLink\(dir, portalJiraBase\(\)\)/)
   assert.match(route, /board: ticket && manage \? \{ hash: requestBoardHash\(ticket\.taskId\) \}/)
   const save = index.slice(index.indexOf("path: '/api/customer-form.jiraLink'"), index.indexOf("'customer-form: /api/customer-form.jiraLink'"))

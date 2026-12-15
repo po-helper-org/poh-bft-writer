@@ -13,9 +13,8 @@
  * связывается с эпиком. Иначе страница показывает, чего не хватает, и кнопки «Соединить» нет.
  */
 import type { PublishFlow } from './confluence-publish-routes.js'
-import { readPublishState } from './confluence-publish.js'
-import { epicKeyOf, linkShippedEpic } from './info-publish.js'
-import { readJiraLink } from './request-links.js'
+import { linkedConfluence } from './request-references.js'
+import { epicKeyOf, infoJiraLink, linkShippedEpic } from './info-publish.js'
 import {
   defaultSettings, projectId, readShipState, resolveVars, updateShipState, validateSettings,
   type JiraProject, type JiraSettingsStore, type JiraShipState, type JiraStepSpec,
@@ -111,8 +110,8 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
           const req = await deps.request(sessionId)
           if (!req) return json({ error: 'Заявка не найдена' }, 404)
           const settings = deps.store.read()
-          const pub = await readPublishState(req.dir)
-          const published = !!(pub.url && pub.publishedAt)
+          const pub = await linkedConfluence(req.dir)
+          const published = !!pub?.url
           const state = await readShipState(req.dir)
           return json({
             admin: deps.isAdmin(request),
@@ -122,7 +121,7 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
             projects: settings.projects.map((p) => ({ id: projectId(p), key: p.key, name: p.name })),
             instruction: settings.instruction,
             steps: settings.steps.map((s) => s.title),
-            confluence: published ? { url: pub.url, title: pub.title ?? req.title } : null,
+            confluence: pub ? { url: pub.url, title: pub?.title ?? req.title } : null,
             shipped: state.shippedAt ? { at: state.shippedAt, project: state.project ?? null, links: state.links ?? [] } : null,
             project: state.project ?? null,
             progress: (await progressOf(state)) ?? null,
@@ -135,13 +134,11 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
         const once = body.once === true
         const req = await deps.request(sessionId)
         if (!req) return json({ error: 'Заявка не найдена' }, 404)
-        if (once) {
-          const linked = await readJiraLink(req.dir)
-          if (linked) return json({ already: true, jira: linked })
-        }
+        const linked = await infoJiraLink(req.dir, deps.jiraBase?.())
+        if (once && linked?.url) return json({ already: true, jira: linked })
         const settings = deps.store.read()
-        const pub = await readPublishState(req.dir)
-        const lack = missing(settings, !!(pub.url && pub.publishedAt))
+        const pub = await linkedConfluence(req.dir)
+        const lack = missing(settings, !!pub?.url)
         if (lack.length) return json({ error: `Заведение в JIRA не настроено: ${lack.join('; ')}.` }, 409)
         const state = await readShipState(req.dir)
         // Без проекта во «Информации» — прошлый проект заявки или единственный в настройках (по id: команды в одном проекте).
@@ -157,10 +154,17 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
         }
         const run = state.runs + 1
         const by = deps.who?.(request)
-        const resume = resumeOf(current, projectId(project))
+        let resume = resumeOf(current, projectId(project))
+        if (linked) {
+          if (!linked.key.startsWith(project.key.toUpperCase() + '-')) return json({ error: 'Выберите проект привязанного эпика.' }, 409)
+          if (resume?.vars.epicKey && resume.vars.epicKey !== linked.key) return json({ error: 'В прерванной отгрузке использован другой эпик. Проверьте привязку.' }, 409)
+          const createEpic = settings.steps.filter(step => step.tool === 'jira_create_issue' && step.save?.epicKey)
+          if (createEpic.length !== 1) return json({ error: 'В настройках укажите один шаг создания эпика с сохранением epicKey.' }, 409)
+          resume = { done: [...new Set([...(resume?.done ?? []), createEpic[0]!.id])], vars: { ...resume?.vars, epicKey: linked.key } }
+        }
         const ship: JiraShipRequest = {
           taskId: req.taskId, slug: req.slug, sessionId, run, project, steps: settings.steps,
-          vars: shipVars(settings.vars, { taskId: req.taskId, slug: req.slug, title: req.title, project, confluenceUrl: pub.url!, confluenceTitle: pub.title ?? req.title }),
+          vars: shipVars({ ...settings.vars, jiraBrowse: settings.vars.jiraBrowse || deps.jiraBase?.() || linked?.url.split('/browse/')[0] || '' }, { taskId: req.taskId, slug: req.slug, title: req.title, project, confluenceUrl: pub!.url, confluenceTitle: pub?.title ?? req.title }),
           ...(resume ? { resume } : {}),
           ...(by ? { by } : {}),
         }

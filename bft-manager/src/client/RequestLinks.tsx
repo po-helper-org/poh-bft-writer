@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
-import { plainText, portalPath, type RequestDocs, type SessionInfoLite, type Card } from '../model.js'
+import { plainText, portalPath, type SessionInfoLite, type Card } from '../model.js'
 
-type Field = 'jira' | 'confluence' | 'external'
-type References = Record<Field, string> & { customer: string; materials: string[] }
-const fields: Record<Field, string> = { jira: 'Jira', confluence: 'Confluence', external: 'Внешний ID' }
+type Field = 'jira' | 'confluence' | 'external' | 'customer' | 'google'
+type References = Record<Field, string> & { editable: boolean; materials: string[] }
+const fields: Record<Field, string> = { jira: 'Jira', confluence: 'Confluence', external: 'Внешний ID', google: 'Google Docs', customer: 'Заказчик' }
 
-async function references(taskId: number, change?: { field: Field; value: string }): Promise<References> {
+async function references(taskId: number, sessionId: string | undefined, change?: { field: Field; value: string }): Promise<References> {
   const res = await fetch(
-    portalPath('api/customer-form.requestReferences?task=' + taskId),
+    portalPath('api/customer-form.requestReferences?task=' + taskId + (sessionId ? '&session=' + encodeURIComponent(sessionId) : '')),
     change
       ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) }
       : { cache: 'no-store' },
@@ -20,12 +20,12 @@ async function references(taskId: number, change?: { field: Field; value: string
 export function RequestLinks({
   taskId,
   card,
-  docs,
+  sessionId,
   info,
 }: {
   taskId: number
   card: Card
-  docs: RequestDocs | undefined
+  sessionId: string | undefined
   info: SessionInfoLite | undefined
 }) {
   const [saved, setSaved] = useState<References>()
@@ -36,8 +36,7 @@ export function RequestLinks({
   const [attempt, retry] = useState(0)
   useEffect(() => {
     let alive = true
-    setError('')
-    references(taskId)
+    references(taskId, sessionId)
       .then((data) => {
         if (alive) setSaved(data)
       })
@@ -47,8 +46,16 @@ export function RequestLinks({
     return () => {
       alive = false
     }
-  }, [taskId, attempt])
+  }, [taskId, sessionId, attempt])
 
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) retry(n => n + 1) }
+    const changed = (event: StorageEvent) => { if (event.key === 'bft-reference-change') refresh() }
+    window.addEventListener('storage', changed)
+    window.addEventListener('focus', refresh)
+    const timer = window.setInterval(refresh, 5000)
+    return () => { window.removeEventListener('storage', changed); window.removeEventListener('focus', refresh); clearInterval(timer) }
+  }, [])
   const links = new Set<string>()
   const materials = [...(saved?.materials ?? []), ...(info?.files.map((f) => f.name) ?? []), card.description ?? '']
   for (const text of materials) {
@@ -67,27 +74,18 @@ export function RequestLinks({
   if (/^https?:\/\/(docs|drive)\.google\.com\//i.test(external)) links.add(external)
   const google = [...links].filter((href) => /^(docs|drive)\.google\.com$/.test(new URL(href).hostname))
   const found: Record<Field, string> = {
-    jira:
-      saved?.jira ||
-      docs?.jira?.epic?.url ||
-      docs?.jira?.url ||
-      info?.jira?.url ||
-      [...links].find((u) => /\/browse\/[a-z][\w]*-\d+/i.test(u)) ||
-      '',
-    confluence:
-      saved?.confluence ||
-      docs?.confluence?.url ||
-      info?.confluence?.url ||
-      [...links].find((u) => /\/(wiki\/|display\/|pages\/viewpage\.action)/.test(u)) ||
-      '',
-    external,
+    jira: saved?.jira || '',
+    confluence: saved?.confluence || '',
+    external, google: saved?.google || google[0] || '',
+    customer: saved?.customer || plainText(card.description).match(/(?:^|\n)\s*Заказчик:\s*([^\n]+)/i)?.[1] || '',
   }
-  const customer = saved?.customer || plainText(card.description).match(/(?:^|\n)\s*Заказчик:\s*([^\n]+)/i)?.[1]
   async function save(field: Field) {
     setWorking(true)
     setError('')
     try {
-      setSaved(await references(taskId, { field, value: draft }))
+      setSaved(await references(taskId, sessionId, { field, value: draft }))
+      try { localStorage.setItem('bft-reference-change', String(Date.now())) } catch { /* Polling also refreshes references. */ }
+      retry(n => n + 1)
       setEditing(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -101,15 +99,16 @@ export function RequestLinks({
         <small>Заявка #{taskId}</small>
         <h3>{card.title.replace(/^Проработка БФТ:\s*/, '')}</h3>
       </div>
+      {((saved && !saved.editable) || (!saved && error)) && <a href={portalPath('api/customer-form.admin?login=1')} target="_blank" rel="noopener noreferrer">Войти для редактирования</a>}
       {Object.entries(fields).map(([key, label]) => {
         const field = key as Field
         const value = found[field]
-        const href = field === 'external' ? undefined : value
+        const href = field === 'external' || field === 'customer' ? undefined : value
         return (
           <div className="bm-ref-row" key={field}>
             <div className="bm-ref-label">
               <span>{label}</span>
-              {editing !== field && saved && (
+              {editing !== field && saved?.editable && (
                 <button
                   type="button"
                   aria-label={`Изменить: ${label}`}
@@ -137,7 +136,7 @@ export function RequestLinks({
                   value={draft}
                   disabled={working}
                   onChange={(e) => setDraft(e.target.value)}
-                  placeholder={field === 'external' ? 'Например, INI-172' : 'https://…'}
+                  placeholder={field === 'external' ? 'Например, INI-172' : field === 'customer' ? 'Имя или контакт' : 'https://…'}
                 />
                 <button type="submit" className="bm-chip" disabled={working}>
                   Сохранить
@@ -174,22 +173,7 @@ export function RequestLinks({
           )}
         </p>
       )}
-      <div className="bm-ref-row">
-        <span className="bm-ref-label">Google Docs</span>
-        {google.length ? (
-          google.map((url) => (
-            <a href={url} target="_blank" rel="noopener noreferrer" key={url}>
-              {url} ↗
-            </a>
-          ))
-        ) : (
-          <span>Нет связанных документов</span>
-        )}
-      </div>
-      <div className="bm-ref-row">
-        <span className="bm-ref-label">Заказчик</span>
-        {customer || 'Не указан'}
-      </div>
+      {google.filter(url => url !== found.google).map(url => <a href={url} target="_blank" rel="noopener noreferrer" key={url}>Google Docs · {new URL(url).pathname} ↗</a>)}
     </>
   )
 }

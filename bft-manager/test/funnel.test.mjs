@@ -44,6 +44,7 @@ test('перенос фиксирует ручное ревью, новая сб
   const review = { stage: 'REVIEW_DONE', at: '2026-12-12' }
   const row = state({}, review)
   assert.equal(row.status, 'REVIEW_DONE')
-  assert.deepEqual(moveChoices(row), ['DEEP_DONE', 'REVIEW_DONE'])
+  assert.deepEqual(moveChoices(row), ['BACKLOG', 'REQUEST_DONE', 'DEEP_DONE', 'REVIEW_DONE', 'PUBLISHED'])
+  for (const stage of moveChoices(row)) assert.equal(state({}, { stage, at: '2026-12-20' }).status, stage)
   assert.equal(state({ deep: { ...docs.deep, at: '2026-12-14' } }, review).status, 'DEEP_DONE')
 })

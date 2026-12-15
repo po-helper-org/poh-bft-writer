@@ -55,7 +55,7 @@ import { PinnedStore, registerConfluencePinned } from './confluence-pinned.js'
 import { FunnelStore, InitiativeFunnel, registerInitiatives, registerManual, SOURCE_SESSION_PREFIX, SourcesStore } from './initiatives.js'
 import { JiraSettingsStore, jiraWorkflowId, readShipState, updateShipState } from './jira-ship.js'
 import { registerJiraShip, type JiraShipRequest } from './jira-ship-routes.js'
-import { epicKeyOf, epicLink, infoJiraLink, linkShippedEpic } from './info-publish.js'
+import { infoJiraLink, linkShippedEpic } from './info-publish.js'
 import { applyKeys, KeyStore } from './keys.js'
 import { checkGoogleKey, registerKeys } from './keys-routes.js'
 import { registeredEvent, sharedLifecycle } from './lifecycle.js'
@@ -76,7 +76,7 @@ import { formGonePage, formPage, previewPage, type DeepFormLayer } from './form-
 import { mirrorAll, mirrorRequest } from './workspace-mirror.js'
 import { approveFastRequest, portalHooks, releaseFastAsk } from './fast-approval.js'
 import { titleSession, useSessionTitles } from './session-title.js'
-import { savedReference, setReference } from './request-references.js'
+import { linkedConfluence, savedReference, setReference } from './request-references.js'
 import { jiraBase, parseJiraLink, readConfluenceLink, requestBoardHash, writeJiraLink } from './request-links.js'
 import { REQUEST_DOCS_ROUTE, requestDocs, type RequestDocs } from './request-docs.js'
 
@@ -778,7 +778,7 @@ export function apply(ctx: HarnessContext): void {
       fastState(files),
       stillBuilding(fastProgress.get(sessionId), files),
       formOfRequest(files.dir).catch(() => undefined),
-      readConfluenceLink(files.dir).catch(() => null),
+      linkedConfluence(files.dir).catch(() => null),
       infoJiraLink(files.dir, portalJiraBase()).catch(() => null),
       readShipState(files.dir).catch(() => null),
     ])
@@ -913,12 +913,12 @@ export function apply(ctx: HarnessContext): void {
   const jiraAnnounce = async (req: JiraShipRequest, result: { vars: Record<string, string>; links: Array<{ key: string; url: string; label: string }> }): Promise<void> => {
     const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
     const at = new Date().toISOString()
+    if (!result.vars.epicKey) throw new Error('JIRA не вернула ключ эпика для привязки к заявке.')
+    await linkShippedEpic(fastFiles(FAST_ROOT, req.slug).dir, result.vars.epicKey, result.links, portalJiraBase(), req.by)
     await updateShipState(fastFiles(FAST_ROOT, req.slug).dir, {
       shippedAt: at, project: req.project, links: result.links,
       ...(result.vars.epicKey ? { epicKey: result.vars.epicKey } : {}), ...(result.vars.storyKey ? { storyKey: result.vars.storyKey } : {}),
     })
-    // Эпик — в «Ссылку на JIRA» карточки «Обращение» («Информация»), если PO не поставил свою.
-    if (result.vars.epicKey) await linkShippedEpic(fastFiles(FAST_ROOT, req.slug).dir, result.vars.epicKey, result.links, portalJiraBase(), req.by)
     const list = result.links.map((l) => (l.url ? `${esc(l.label)} <a href="${esc(l.url)}">${esc(l.key)}</a>` : `${esc(l.label)} ${esc(l.key)}`)).join(', ')
     const ticket = await backlog.find(req.sessionId).catch(() => undefined)
     if (ticket) await backlog.comment(ticket, `<p><strong>🚀 Отгружено в JIRA</strong>, проект ${esc(req.project.key)}: ${list || 'задачи заведены'}; история закрыта (портал${req.by ? `, ${esc(req.by)}` : ''})</p>`)
@@ -1519,15 +1519,8 @@ export function apply(ctx: HarnessContext): void {
           const deep = fast?.approvedAt ? await readDeepState(deepFiles(files, slug)) : undefined
           const prior = deep && deep.stage !== 'ready' && await stat(deepFiles(files, slug).md).then(st => st.size > 0, () => false)
           if (link?.url && ship?.shippedAt) {
-            const key = epicKeyOf(ship)
-            const base = portalJiraBase()
-            const epicUrl = key && epicLink(key, ship.links, base, ship.shippedAt).url
-            const linked = epicUrl ? null : await infoJiraLink(files.dir, base).catch(() => null)
-            if (epicUrl || linked) {
-              // Ссылка PO может вести на историю. Показываем её как эпик только при совпадении ключа.
-              const confirmedEpic = epicUrl || (key && linked?.key === key ? linked.url : undefined)
-              return { taskId: ticket.taskId, stage: 'PUBLISHED', publication: { documentUrl: link.url, epicUrl: confirmedEpic || undefined } }
-            }
+            const [document, epic] = await Promise.all([linkedConfluence(files.dir), infoJiraLink(files.dir, portalJiraBase())])
+            if (document && epic?.url) return { taskId: ticket.taskId, stage: 'PUBLISHED', publication: { documentUrl: document.url, epicUrl: epic.url } }
           }
           let stage: string | undefined
           if (await reviewedSinceBuild(files, deep)) stage = 'REVIEW_DONE'
@@ -2287,7 +2280,7 @@ export function apply(ctx: HarnessContext): void {
             ? { url: fastPagePath(sessionId), rev: null, approvedAt: null, building: true }
             : fast ? { url: fastPagePath(sessionId), rev: fast.rev, approvedAt: fast.approvedAt ?? null, building: false } : null,
           bftDeep: deep ? { stage: deep.stage, startedAt: deep.startedAt, finishedAt: deep.finishedAt ?? null } : null,
-          confluence: dir ? await readConfluenceLink(dir) : null,
+          confluence: dir ? await linkedConfluence(dir) : null,
           jira: dir ? await infoJiraLink(dir, portalJiraBase()) : null,
           jiraBase: !!portalJiraBase(),
           manage,
@@ -2303,8 +2296,14 @@ export function apply(ctx: HarnessContext): void {
     scoped.effect(() => register({
       path: '/api/customer-form.requestReferences', methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: async (request: Request) => {
-        if (!isAdmin(request)) return Response.json({ error: 'Изменение связей доступно администратору портала.' }, { status: 403 })
-        const taskId = Number(new URL(request.url).searchParams.get('task'))
+        const params = new URL(request.url).searchParams
+        const session = params.get('session')
+        const ticket = session ? await backlog.find(session) : undefined
+        const taskId = params.has('task') ? Number(params.get('task')) : ticket?.taskId ?? 0
+        const editable = isAdmin(request)
+        if (!editable && (request.method === 'POST' || !ticket || ticket.taskId !== taskId)) {
+          return Response.json({ error: 'Для изменения связей войдите как администратор портала.' }, { status: 403 })
+        }
         if (!Number.isSafeInteger(taskId) || taskId < 1) return Response.json({ error: 'Некорректный номер заявки.' }, { status: 400 })
         const files = fastFiles(FAST_ROOT, fastSlug(taskId))
         if (request.method === 'POST') {
@@ -2315,16 +2314,16 @@ export function apply(ctx: HarnessContext): void {
             throw e
           }
         }
-        const [jira, published, wiki, external, intake] = await Promise.all([
-          infoJiraLink(files.dir, portalJiraBase()), readConfluenceLink(files.dir), savedReference(files.dir, 'confluence'),
-          savedReference(files.dir, 'external'), readIntake(files),
+        const [jira, wiki, external, intake, google, contact] = await Promise.all([
+          infoJiraLink(files.dir, portalJiraBase()), linkedConfluence(files.dir),
+          savedReference(files.dir, 'external'), readIntake(files), savedReference(files.dir, 'google'), savedReference(files.dir, 'customer'),
         ])
         const initiative = funnelStore.read().items.find(i => i.queued?.taskId === taskId || i.manual?.taskId === taskId)
         const source = initiative && new SourcesStore().read().sources.find(s => s.id === initiative.sourceId)
         const customer = [intake?.customerName, intake?.customerEmail].filter(v => typeof v === 'string' && v).join(' · ')
         return Response.json({
-          jira: jira?.url ?? '', confluence: wiki || published?.url || '', external: external || initiative?.ref || '',
-          customer: customer || Object.entries(initiative?.fields ?? {}).find(([k]) => /заказчик|инициатор/i.test(k))?.[1] || '',
+          editable, jira: jira?.url ?? '', confluence: wiki?.url ?? '', external: external || initiative?.ref || '',
+          google, customer: contact || customer || Object.entries(initiative?.fields ?? {}).find(([k]) => /заказчик|инициатор/i.test(k))?.[1] || '',
           materials: [source?.url, initiative?.link, ...(intake?.links ?? [])].filter(Boolean),
         }, { headers: { 'cache-control': 'no-store' } })
       },

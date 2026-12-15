@@ -27,17 +27,17 @@ export function epicLink(key: string, links: JiraShipState['links'], base: strin
   return { url, key, setAt: at, ...(by ? { by } : {}) }
 }
 
-/**
- * Эпик заведён — поставить его в «Ссылку на JIRA», если PO не поставил свою. Возвращает ссылку,
- * которая теперь у заявки (свою PO не перетираем).
- */
+/** Записать фактический результат отгрузки и проверить доступную порталу ссылку. */
 export async function linkShippedEpic(dir: string, key: string, links: JiraShipState['links'], base: string | undefined, by?: string): Promise<JiraLink> {
   const current = await readJiraLink(dir)
-  if (current) return current
+
   const link = epicLink(key, links, base, new Date().toISOString(), by)
-  // readJiraLink принимает только http(s): без адреса JIRA файл не пишем — ключ отдаст infoJiraLink.
-  if (link.url) await writeJiraLink(dir, link)
-  return link
+  if (!link.url && current?.key === key) link.url = current.url
+  if (!link.url) throw new Error('JIRA не вернула адрес эпика. Укажите базовый адрес JIRA и повторите сверку.')
+  if (current?.key !== key || current.url !== link.url) await writeJiraLink(dir, link)
+  const saved = await readJiraLink(dir)
+  if (saved?.url !== link.url || saved.key !== key) throw new Error('Ссылка на эпик JIRA не сохранилась в заявке.')
+  return saved
 }
 
 /** «Ссылка на JIRA» для «Информации»: поставленная PO, иначе эпик «Отгрузить в прод». */

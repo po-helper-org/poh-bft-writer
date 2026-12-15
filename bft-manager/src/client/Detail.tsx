@@ -239,7 +239,7 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
               </> : <p className="bm-muted">К этой задаче не привязана сессия DSH.</p>}
             </div>
             {side === 'info' && <div className="bm-request-info">
-              <RequestLinks taskId={requestId} card={requestCard} docs={docs} info={detail.info} />
+              <RequestLinks taskId={requestId} card={requestCard} sessionId={sessionId} info={detail.info} />
               <details><summary>Участники и связи</summary>
                 {ROLES.map(r => {
                   const person = r.key === 'analyst' ? card.assignee : card.roles[r.key]

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { parseJiraLink, writeJiraLink } from './request-links.js'
+import { parseJiraLink, readConfluenceLink, writeJiraLink } from './request-links.js'
 
-type Field = 'confluence' | 'external'
+type Field = 'confluence' | 'external' | 'google' | 'customer'
 
 export async function savedReference(dir: string, field: Field): Promise<string> {
   try {
@@ -24,7 +24,7 @@ export async function setReference(dir: string, field: unknown, input: unknown, 
     await writeJiraLink(dir, parsed ? { ...parsed, setAt: new Date().toISOString() } : null)
     return parsed?.url ?? ''
   }
-  if (field !== 'confluence' && field !== 'external') throw new RangeError('Неизвестное поле.')
+  if (field !== 'confluence' && field !== 'external' && field !== 'google' && field !== 'customer') throw new RangeError('Неизвестное поле.')
   if (field === 'confluence' && value) {
     let url: URL
     try {
@@ -35,6 +35,7 @@ export async function setReference(dir: string, field: unknown, input: unknown, 
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
       throw new RangeError('Нужна HTTP(S)-ссылка на страницу.')
   }
+  if (field === 'google' && value && !/^https?:\/\/(docs|drive)\.google\.com\//i.test(value)) throw new RangeError('Нужна ссылка на Google Docs или Google Drive.')
   if (field === 'external' && /\s|[<>]/u.test(value))
     throw new RangeError('Введите идентификатор без пробелов, например INI-172.')
   if (field === 'external' && value.includes('://') && !/^https?:\/\/(docs|drive)\.google\.com\//i.test(value)) {
@@ -46,4 +47,16 @@ export async function setReference(dir: string, field: unknown, input: unknown, 
   await writeFile(tmp, value, 'utf8')
   await rename(tmp, path)
   return value
+}
+
+export async function linkedConfluence(dir: string) {
+  const [url, published] = await Promise.all([savedReference(dir, 'confluence'), readConfluenceLink(dir)])
+  return url && url !== published?.url ? { url, title: null, publishedAt: null } : published
+}
+
+/** Complete a publication only after the same reference used by the portal reads back. */
+export async function recordConfluenceReference(dir: string, url: string): Promise<void> {
+  if (!url) throw new Error('Confluence не вернул ссылку на опубликованную страницу.')
+  await setReference(dir, 'confluence', url)
+  if (await savedReference(dir, 'confluence') !== url) throw new Error('Ссылка Confluence не сохранилась в заявке.')
 }

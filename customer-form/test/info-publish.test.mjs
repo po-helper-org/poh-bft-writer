@@ -163,13 +163,13 @@ test('JIRA: попытка упала до эпика — повтор заво�
   assert.equal(t.started.length, 2)
 })
 
-test('JIRA: своя ссылка PO не перетирается эпиком и не даёт завести эпик', async () => {
+test('JIRA: привязка предотвращает повторное создание, подтверждённая публикация синхронизирует ключ', async () => {
   const t = await setup()
   await writeJiraLink(t.dir, { url: 'https://jira.example.test/browse/OWN-1', key: 'OWN-1', setAt: '2026-12-01T00:00:00Z' })
   const got = await t.post({ session: 's1', once: true })
   assert.equal(got.body.jira.key, 'OWN-1')
   assert.equal(t.started.length, 0)
-  assert.equal((await linkShippedEpic(t.dir, 'DEMO-5', [], 'https://jira.example.test')).key, 'OWN-1')
+  assert.equal((await linkShippedEpic(t.dir, 'DEMO-5', [], 'https://jira.example.test')).key, 'DEMO-5')
 })
 
 test('«Информация» видит эпик и без jira-link.json; ключ эпика — из состояния или хода', async () => {
@@ -182,4 +182,14 @@ test('«Информация» видит эпик и без jira-link.json; к�
   assert.equal(epicKeyOf({ links: [{ key: 'Y-2', url: '', label: 'Эпик' }] }), 'Y-2')
   assert.equal(epicKeyOf({}, { vars: { epicKey: 'мусор' } }), undefined)
   assert.equal(await readFile(join(dir, 'jira-link.json'), 'utf8').catch(() => null), null, 'только чтение')
+})
+
+test('отгрузка использует текущую страницу и существующий эпик', async () => {
+  const { dir, post, started } = await setup()
+  const url = 'https://wiki.example.test/pages/viewpage.action?pageId=123'
+  await writeFile(join(dir, 'reference-confluence.txt'), url)
+  await writeJiraLink(dir, { key: 'DEMO-42', url: 'https://jira.example.test/browse/DEMO-42', setAt: '' })
+  assert.equal((await post({ session: 's1', project: 'DEMO' })).status, 200)
+  assert.equal(started[0].vars.confluenceUrl, url)
+  assert.deepEqual(started[0].resume, { done: ['epic'], vars: { epicKey: 'DEMO-42' } })
 })

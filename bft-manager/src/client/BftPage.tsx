@@ -24,7 +24,7 @@ import type { GetChatSessions } from './SessionChat.js'
 import { Detail } from './Detail.js'
 import { IconBoard, IconChat, IconLink, IconMenu } from './icons.js'
 import { AgentButton, FunnelDrawer, QuarterPlan } from './chrome.js'
-import { buildFunnel, moveChoices, type FunnelCard } from '../funnel.js'
+import { buildFunnel, type FunnelCard } from '../funnel.js'
 import { Kanban } from './Kanban.js'
 import { PersonPicker } from './parts.js'
 import { goPortal, loadPortalItems } from './portalApi.js'
@@ -185,10 +185,6 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
   const funnel = useMemo(() => data && buildFunnel(data, portal), [data, portal])
   const moveStage = async (card: FunnelCard, stage: string) => {
     if (stage === card.status) return
-    if (!moveChoices(card).some((s) => s === stage)) {
-      setBanner(stage === 'PUBLISHED' ? 'Для публикации нужны завершённые отгрузки в JIRA и Confluence.' : `Документы уже подтверждают этап ${card.documentStage}.`)
-      return
-    }
     const res = await call('bft-manager.stage', { taskId: card.id, stage })
     if (res.ok) await refresh()
     else setBanner(res.message)

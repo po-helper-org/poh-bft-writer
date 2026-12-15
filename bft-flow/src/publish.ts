@@ -20,7 +20,7 @@ export const CONFLUENCE_TASK_QUEUE = 'bft-confluence'
 export const publishWorkflowId = (taskId: number, run: number): string => `bft-${taskId}-confluence-${run}`
 
 export interface ParentRef { id: string; title: string; space?: string; url?: string }
-export interface PublishRequest { taskId: number; slug: string; sessionId: string; parent: ParentRef; by?: string; run: number }
+export interface PublishRequest { taskId: number; slug: string; sessionId: string; parent: ParentRef; boundUrl?: string; by?: string; run: number }
 export interface FileRef { path: string; sha256: string; name: string; contentType: string; size: number }
 export interface RenderResult { title: string; labels: string[]; body: FileRef; attachments: FileRef[]; warnings: string[] }
 export interface PageResult { pageId: string; url: string; version: number; mode: 'create' | 'update'; title: string }

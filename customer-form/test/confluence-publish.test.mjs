@@ -215,7 +215,7 @@ function fakeConfluence() {
       if (method === 'GET') return ok(view(p))
       const body = JSON.parse(init.body)
       assert.equal(body.version.number, p.version.number + 1)
-      Object.assign(p, { title: body.title, body: body.body.storage.value, version: { number: body.version.number }, ancestors: body.ancestors.map((a) => ({ id: a.id, title: pages.get(a.id)?.title })) })
+      Object.assign(p, { title: body.title, body: body.body.storage.value, version: { number: body.version.number }, ancestors: (body.ancestors ?? []).map((a) => ({ id: a.id, title: pages.get(a.id)?.title })) })
       return ok(view(p))
     }
     if (u.pathname === '/rest/api/content' && method === 'GET') {
@@ -358,4 +358,18 @@ test('страница БФТ: вкладка «Отгрузить в прод»
   assert.ok(withRail.indexOf('id="cs-cf-script"') < withRail.indexOf('</body>'))
   const noRail = withConfluence('<body><h1>T</h1><div class="cs-download" id="customer-download-deep"><span>Скачать:</span><a>docx</a></div><p>x</p></body>', 's')
   assert.match(noRail, /<a>docx<\/a><\/div><button type="button" class="cs-cf-btn" data-cs-cf>⇪ Отгрузить в прод<\/button><p>x<\/p>/)
+})
+
+test('привязанная страница обновляется на месте, итоговая ссылка сохранена в карточке', async () => {
+  const { dir, fake, acts, req } = await setup()
+  const boundUrl = 'https://wiki.example.test/pages/viewpage.action?pageId=100'
+  const request = { ...req(1), boundUrl, parent: { id: '', title: '' } }
+  const render = await acts.confluenceRender(request)
+  const page = await acts.confluenceUpsertPage(request, render)
+  const attach = await acts.confluenceAttach(request, render, page)
+  await acts.confluenceFinish(request, render, page, attach)
+  assert.equal(page.mode, 'update')
+  assert.equal(fake.pages.size, 1)
+  assert.equal(fake.pages.get('100').title, 'Раздел БФТ')
+  assert.equal(await readFile(join(dir, 'reference-confluence.txt'), 'utf8'), boundUrl)
 })

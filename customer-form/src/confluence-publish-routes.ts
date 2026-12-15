@@ -14,6 +14,7 @@
  * активностях workflow (ключ публикации). Ход отправки живёт в Temporal, номер прогона —
  * в confluence-publish.json заявки: перезагрузка страницы продолжает показывать тот же ход.
  */
+import { linkedConfluence } from './request-references.js'
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from '@temporalio/client'
@@ -283,13 +284,16 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
       path: '/api/customer-form.confluencePublish', methods: ['POST'], requestBody: 'buffered',
       fetch: async (request) => {
         if (!deps.isAdmin(request)) return json({ error: FORBIDDEN }, 403)
-        const body = (await request.json().catch(() => ({}))) as { session?: unknown; attempt?: unknown; parent?: { id?: unknown; title?: unknown; space?: unknown; url?: unknown } }
+        const body = (await request.json().catch(() => ({}))) as { session?: unknown; boundUrl?: unknown; attempt?: unknown; parent?: { id?: unknown; title?: unknown; space?: unknown; url?: unknown } }
         const sessionId = typeof body.session === 'string' ? body.session : ''
         const req = await deps.request(sessionId)
         if (!req) return json({ error: 'Заявка не найдена' }, 404)
         if (!req.ready) return json({ error: 'Полный БФТ ещё не собран — отправлять нечего.' }, 409)
+        const linked = (await linkedConfluence(req.dir))?.url ?? ''
+        const boundUrl = typeof body.boundUrl === 'string' ? body.boundUrl : ''
+        if (Object.hasOwn(body, 'boundUrl') && linked !== boundUrl) return json({ error: 'Привязка изменилась. Проверьте страницу перед отправкой.' }, 409)
         const id = String(body.parent?.id ?? '')
-        if (!/^\d{1,20}$/.test(id)) return json({ error: 'Выберите родительскую страницу.' }, 400)
+        if (!linked && !/^\d{1,20}$/.test(id)) return json({ error: 'Выберите родительскую страницу.' }, 400)
         if (!deps.configured()) return json({ error: 'Публикация в Confluence не настроена: администратору — задать адрес CONFLUENCE_PUBLISH_URL и ключ CONFLUENCE_PUBLISH_TOKEN.' }, 409)
         if (!deps.flow.enabled) return json({ error: 'Отправка идёт через Temporal, а он не настроен (TEMPORAL_ADDRESS).' }, 409)
         const state = await readPublishState(req.dir)
@@ -303,7 +307,7 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
         const parent: ParentRef = { id, title: str(body.parent?.title) ?? `страница ${id}`, ...(str(body.parent?.space) ? { space: str(body.parent?.space)! } : {}), ...(str(body.parent?.url) ? { url: str(body.parent?.url)! } : {}) }
         const run = state.runs + 1
         const by = deps.who?.(request)
-        const publish: PublishRequest = { taskId: req.taskId, slug: req.slug, sessionId, parent, run, ...(by ? { by } : {}) }
+        const publish: PublishRequest = { taskId: req.taskId, slug: req.slug, sessionId, parent, run, ...(linked ? { boundUrl: linked } : {}), ...(by ? { by } : {}) }
         try {
           const workflowId = await deps.flow.start(publish)
           await updatePublishState(req.dir, { runs: run, workflowId, ...(attempt ? { attempt } : {}) })

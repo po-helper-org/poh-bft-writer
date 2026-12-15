@@ -9,7 +9,8 @@
  *   вести на него, и можно ввести просто ключ `KEY-123`.
  * - Доска — адрес детальной страницы заявки в bft-manager (`#bft/requests/<номер>`, parseRoute).
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 // ── Confluence ───────────────────────────────────────────────────────────
@@ -85,7 +86,10 @@ export async function readJiraLink(dir: string): Promise<JiraLink | null> {
 /** Записать ссылку (null — убрать). */
 export async function writeJiraLink(dir: string, link: JiraLink | null): Promise<void> {
   await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, JIRA_FILE), JSON.stringify(link ?? {}, null, 2), 'utf8')
+  const path = join(dir, JIRA_FILE)
+  const tmp = path + '.' + randomUUID()
+  await writeFile(tmp, JSON.stringify(link ?? {}, null, 2), 'utf8')
+  await rename(tmp, path)
 }
 
 // ── Доска «Управление БФТ» ───────────────────────────────────────────────

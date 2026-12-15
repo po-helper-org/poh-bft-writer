@@ -9,6 +9,7 @@
  * хранение, заявка в трекере, форма вопросов, выгрузка. Модель портала в
  * цикле MCP не вызывается. В Confluence публикует сам агент своим Atlassian MCP.
  */
+import { linkedConfluence, recordConfluenceReference } from './request-references.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -454,7 +455,8 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
             : 'После публикации добавь этот текст комментарием к странице; доска не сохранялась — вложений нет.',
           '', confluenceComment(plan, title, board ? { zip: `${slug}-planirovanie.zip`, ...(plan.meta.pdf ? { pdf: `${slug}-doska.pdf` } : {}) } : {}),
         ] : []
-        return [`Название страницы: ${title}`, 'Формат: markdown. Опубликуй своим инструментом Confluence; ссылку — в bft_record_publication.', '', '--- Содержимое ---', body, ...planPart].join('\n')
+        const target = await linkedConfluence(files.dir)
+        return [`Название страницы: ${title}`, ...(target ? [`Обнови существующую страницу: ${target.url}`] : []), 'Формат: markdown. Опубликуй своим инструментом Confluence; ссылку — в bft_record_publication.', '', '--- Содержимое ---', body, ...planPart].join('\n')
       },
     },
     {
@@ -482,6 +484,7 @@ export function bftMcp(deps: BftMcpDeps): { tools: McpTool[]; prompts: McpPrompt
         const url = str(args.url).trim()
         if (!/^https?:\/\//.test(url)) throw new Error('url — адрес страницы http(s).')
         await writeFile(join(files.dir, 'confluence.json'), JSON.stringify({ url, at: new Date().toISOString(), by: caller.user }), 'utf8')
+        await recordConfluenceReference(files.dir, url)
         const safe = url.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
         await backlog.comment(ticket, `<p><strong>📘 БФТ опубликован в Confluence</strong>: <a href="${safe}">${safe}</a> (${caller.user}, через MCP)</p>`)
         return `Ссылка записана в заявку #${ticket.taskId}.`

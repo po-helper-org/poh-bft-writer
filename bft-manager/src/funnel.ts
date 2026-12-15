@@ -20,8 +20,8 @@ export interface FunnelCard extends Card {
 
 export interface FunnelMark { stage: FunnelStage; at: string }
 
-export function isManualStage(value: unknown): value is Exclude<FunnelStage, 'PUBLISHED'> {
-  return value !== 'PUBLISHED' && FUNNEL_STAGES.some((s) => s === value)
+export function isManualStage(value: unknown): value is FunnelStage {
+  return FUNNEL_STAGES.some((s) => s === value)
 }
 
 export function stageComment(stage: FunnelStage): string {
@@ -60,8 +60,8 @@ function legacyStage(statuses: readonly (string | undefined)[]): FunnelStage {
   return 'BACKLOG'
 }
 
-export function moveChoices(card: FunnelCard): readonly FunnelStage[] {
-  return FUNNEL_STAGES.filter((s, i) => (s !== 'PUBLISHED' || card.status === s) && i >= FUNNEL_STAGES.indexOf(card.documentStage))
+export function moveChoices(_card: FunnelCard): readonly FunnelStage[] {
+  return FUNNEL_STAGES
 }
 
 /** Одна карточка на запрос. Связанные проработки доступны из карточки, самостоятельные — прямо на доске. */
@@ -85,10 +85,12 @@ export function buildFunnel(data: Pick<Overview, 'requests' | 'bft'>, portal: Re
     const item = portal.get(card.id)
     const confirmed = documentStage(item)
     const mark = card.funnelMark
-    const newerDocument = mark?.stage === 'REVIEW_DONE' && item?.docs?.deep.stage === 'ready'
-      && item.docs.deep.at && Date.parse(item.docs.deep.at) > Date.parse(mark.at)
-    const tracked = newerDocument ? confirmed : mark?.stage ?? legacy
-    const status = FUNNEL_STAGES.indexOf(confirmed) >= FUNNEL_STAGES.indexOf(tracked) ? confirmed : tracked
+    const docs = item?.docs
+    const confirmedAt = confirmed === 'PUBLISHED'
+      ? Math.max(Date.parse(docs?.jira?.shippedAt ?? ''), Date.parse(docs?.confluence?.publishedAt ?? ''))
+      : Date.parse((confirmed === 'REVIEW_DONE' ? docs?.reviewedAt : confirmed === 'DEEP_DONE' ? docs?.deep.at : docs?.fast.at) ?? '')
+    const automatic = FUNNEL_STAGES.indexOf(confirmed) >= FUNNEL_STAGES.indexOf(legacy) ? confirmed : legacy
+    const status = mark && !(confirmedAt > Date.parse(mark.at)) ? mark.stage : automatic
     let stageSince = card.funnelMark?.stage === status ? card.funnelMark.at : undefined
     if (!stageSince) {
       const docs = item?.docs

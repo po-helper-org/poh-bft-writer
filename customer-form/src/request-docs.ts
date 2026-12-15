@@ -140,7 +140,7 @@ export function requestDocs(input: RequestDocsInput): RequestDocs {
   const shippedKey = ship ? (epic?.key ?? story?.key ?? ship.epicKey) : undefined
   const bft: RequestDocs['bft'] = shippedKey
     ? { state: 'shipped', tone: 'ok', label: `${hasDeep ? 'Полный БФТ готов' : 'БФТ'} · отгружен в JIRA ${shippedKey}`, hasDocument: true }
-    : confluence
+    : confluence?.publishedAt
       ? { state: 'published', tone: 'ok', label: `${hasDeep ? 'Полный БФТ готов' : 'БФТ'} · опубликован в Confluence`, hasDocument: true }
       : hasDeep
         ? { state: 'ready', tone: stage === 'ready' ? 'ok' : stage === 'failed' ? 'error' : 'progress', label: stage === 'ready' ? 'Полный БФТ готов' : `Полный БФТ готов · ${deep.label.replace(/^Готов · /, '')}`, hasDocument: true }

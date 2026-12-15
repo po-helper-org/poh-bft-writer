@@ -15,6 +15,7 @@
  * Ключ и адрес — только из окружения (`CONFLUENCE_PUBLISH_URL`, `CONFLUENCE_PUBLISH_TOKEN`,
  * для Cloud ещё `CONFLUENCE_PUBLISH_USER`); в журнал, ответы и историю Temporal не попадают.
  */
+import { recordConfluenceReference } from './request-references.js'
 import { createHash } from 'node:crypto'
 import { explainNetError } from './net-error.js'
 import { execFile } from 'node:child_process'
@@ -143,7 +144,7 @@ export class ConfluenceWriter {
 
   async updatePage(p: { id: string; version: number; spaceKey: string; parentId: string; title: string; body: string }): Promise<PageInfo> {
     return this.page(await this.call<RawContent>('PUT', `/rest/api/content/${p.id}?expand=space,version,ancestors`, 'обновление страницы', {
-      id: p.id, type: 'page', title: p.title, space: { key: p.spaceKey }, ancestors: [{ id: p.parentId }],
+      id: p.id, type: 'page', title: p.title, space: { key: p.spaceKey }, ...(p.parentId ? { ancestors: [{ id: p.parentId }] } : {}),
       version: { number: p.version + 1, message: 'Портал БФТ: повторная отправка' },
       body: { storage: { value: p.body, representation: 'storage' } },
     }))
@@ -337,7 +338,7 @@ export const publishWorkflowId = (taskId: number, run: number): string => `bft-$
 // ── Активности ConfluencePublish ─────────────────────────────────────────
 
 /** Копия bft-flow/src/publish.ts. */
-export interface PublishRequest { taskId: number; slug: string; sessionId: string; parent: ParentRef; by?: string; run: number }
+export interface PublishRequest { taskId: number; slug: string; sessionId: string; parent: ParentRef; boundUrl?: string; by?: string; run: number }
 export interface FileRef { path: string; sha256: string; name: string; contentType: string; size: number }
 export interface RenderResult { title: string; labels: string[]; body: FileRef; attachments: FileRef[]; warnings: string[] }
 export interface PageResult { pageId: string; url: string; version: number; mode: 'create' | 'update'; title: string }
@@ -460,6 +461,18 @@ export function publishActivities(deps: PublishDeps): PublishActivities {
         const { dir } = deps.files(req.slug)
         const body = await readFile(render.body.path, 'utf8')
         if (sha256(body) !== render.body.sha256) return fail('Документ изменился во время отправки — отправьте ещё раз.', false)
+        if (req.boundUrl) {
+          if (new URL(req.boundUrl).origin !== new URL(client.config.baseUrl).origin) return fail('Привязанная страница находится в другом Confluence.', false)
+          const ref = parsePageRef(req.boundUrl)
+          const target = ref && ('pageId' in ref ? await client.getPage(ref.pageId) : 'space' in ref ? await client.findByTitle(ref.space, ref.title) : undefined)
+          if (!target) return fail('Не удалось найти привязанную страницу. Укажите полный адрес страницы с pageId или пространством и названием.', false)
+          const parentId = target.ancestors.at(-1)?.id
+          const updated = await client.updatePage({ id: target.id, version: target.version, spaceKey: target.space.key, parentId: parentId ?? '', title: target.title, body })
+          await client.addLabels(updated.id, render.labels)
+          const prior = await readPublishState(dir)
+          await updatePublishState(dir, { ...(prior.pageId === updated.id ? {} : { attachments: {}, publishedAt: undefined }), pageId: updated.id, url: updated.url, title: updated.title, version: updated.version })
+          return { pageId: updated.id, url: updated.url, version: updated.version, mode: 'update' as const, title: updated.title }
+        }
         const parent = await client.getPage(req.parent.id)
         if (!parent) return fail(`Родительская страница «${req.parent.title}» не найдена или к ней нет доступа у ключа публикации. Выберите другую.`, false)
         const state = await readPublishState(dir)
@@ -529,10 +542,11 @@ export function publishActivities(deps: PublishDeps): PublishActivities {
           const current = await client.getPage(page.pageId)
           if (!current) return fail('Страница пропала из Confluence во время отправки — отправьте ещё раз.', false)
           const parentId = current.ancestors[current.ancestors.length - 1]?.id ?? req.parent.id
-          const updated = await client.updatePage({ id: page.pageId, version: current.version, spaceKey: current.space.key, parentId, title: render.title, body })
+          const updated = await client.updatePage({ id: page.pageId, version: current.version, spaceKey: current.space.key, parentId, title: req.boundUrl ? current.title : render.title, body })
           final = { ...page, version: updated.version, url: updated.url }
         }
         const at = now()
+        await recordConfluenceReference(dir, final.url)
         await updatePublishState(dir, { publishedAt: at, version: final.version, url: final.url })
         // Тот же файл, что пишет MCP bft_record_publication: список БФТ и агенты видят ссылку.
         await writeFile(join(dir, 'confluence.json'), JSON.stringify({ url: final.url, at, by: req.by ?? 'портал', pageId: final.pageId }), 'utf8')
