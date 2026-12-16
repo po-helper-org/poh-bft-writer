@@ -166,6 +166,7 @@ services:
     restart: unless-stopped
     entrypoint: ["node", "/app/node_modules/customer-form/lib/confluence-worker.js"]
     environment:
+      BFT_PORTAL_INTERNAL_URL: http://customer-web:3080
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_NAMESPACE: bft
       DSH_HOME: /data

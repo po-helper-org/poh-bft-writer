@@ -370,7 +370,7 @@ export interface PublishDeps {
   files(slug: string): { dir: string; md: string }
   writer(): ConfluenceWriter | undefined
   /** Выгрузка .docx/.pdf (export.ts) — путь к готовому файлу. */
-  exportDoc(slug: string, md: string, format: 'docx' | 'pdf'): Promise<string>
+  exportDoc(slug: string, md: string, format: 'docx' | 'pdf', sessionId: string): Promise<string>
   /** Схема PlantUML → PNG; не вышло — undefined (тогда схема кодом с пометкой). */
   renderPng?(source: string, outPng: string): Promise<boolean>
   now?(): string
@@ -444,7 +444,7 @@ export function publishActivities(deps: PublishDeps): PublishActivities {
         await writeFile(bodyPath, page.body, 'utf8')
         for (const format of ['docx', 'pdf'] as const) {
           try {
-            const path = await deps.exportDoc(req.slug, md, format)
+            const path = await deps.exportDoc(req.slug, md, format, req.sessionId)
             const contentType = format === 'docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'application/pdf'
             attachments.push(await fileRef(path, `${req.slug}.${format}`, contentType))
           } catch (e) {

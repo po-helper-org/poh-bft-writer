@@ -14,7 +14,7 @@
 import { rmSync, writeFileSync } from 'node:fs'
 import { NativeConnection, Worker } from '@temporalio/worker'
 import { FAST_ROOT, fastFiles } from './bft-fast.js'
-import { deepFiles, readDeepState } from './bft-deep.js'
+import { deepFiles } from './bft-deep.js'
 import { exportDocument } from './export.js'
 import { ConfluenceWriter, plantumlPng, publishActivities, publishConfigFromEnv } from './confluence-publish.js'
 import { KeyStore } from './keys.js'
@@ -62,7 +62,7 @@ async function main(): Promise<void> {
     ...publishActivities({
     files: (slug) => { const f = fastFiles(FAST_ROOT, slug); return { dir: f.dir, md: deepFiles(f, slug).md } },
     writer,
-    exportDoc: async (slug, md, format) => exportDocument(md, format, (await readDeepState(deepFiles(fastFiles(FAST_ROOT, slug), slug)))?.questions),
+    exportDoc: (_slug, md, format, sessionId) => exportDocument(md, format, sessionId, 'deep'),
     renderPng: plantumlPng,
   }),
   }

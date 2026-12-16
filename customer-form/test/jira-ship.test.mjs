@@ -331,3 +331,24 @@ test('закрытие истории с валидатором чек-лист�
   assert.ok(!no.calls.includes('jira_update_issue'), 'без настройки чек-лист не трогается')
   assert.ok(JIRA_TOOLS.includes('jira_update_issue'))
 })
+
+test('Smart Checklist через API отмечает поздно появившиеся пункты и повторяет переход один раз', async () => {
+  let checked = 0, transitions = 0, status = 'Готово к установке'
+  const call = async (tool, args) => {
+    if (tool === 'jira_get_issue') return JSON.stringify({ status: { name: status } })
+    if (tool === 'jira_get_transitions') return JSON.stringify([{ id: 1, name: 'Done' }])
+    if (tool === 'jira_complete_smart_checklist') {
+      assert.deepEqual(args, { issue_key: 'TLND-1', done_id: 4 })
+      return JSON.stringify({ checked: checked++ === 0 ? 0 : 2 })
+    }
+    assert.equal(tool, 'jira_transition_issue')
+    if (!transitions++) throw new Error('All checklist items must be checked')
+    status = 'Закрыт'
+    return '{}'
+  }
+  const result = await jiraActivities({ call: () => call, reject: m => new Error(m) }).jiraStep({}, DEFAULT_STEPS.at(-1), {
+    ...DEFAULT_VARS, storyKey: 'TLND-1', smartChecklistDoneId: '4',
+  })
+  assert.equal(transitions, 2)
+  assert.match(result.detail, /Закрыт · чек-лист: отмечено 2/)
+})
