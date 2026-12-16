@@ -396,3 +396,29 @@ def test_jira_write_profile_unit():
     finally:
         g.set_profile("read")
     assert g.is_allowed_tool("jira_search") and not g.is_allowed_tool("jira_create_issue")
+
+
+def test_complete_smart_checklist_only_updates_open_items():
+    sys.path.insert(0, str(GATEWAY.parent))
+    import bft_sources_gateway as gateway
+    changes = []
+
+    def handle(request):
+        if request.method == "PUT":
+            assert request.url.path == "/checklist/7"
+            changes.extend(json.loads(request.content))
+            return httpx.Response(200, json={})
+        assert request.url.params["issueKey"] == "TLND-1"
+        state = "CHECKED" if changes else "UNCHECKED"
+        return httpx.Response(200, json={"checklists": [{"checklistId": 7, "items": [
+            {"type": "header"}, {"id": 1, "type": "item", "status": {"statusState": "CHECKED"}},
+            {"id": 2, "type": "item", "status": {"statusState": state}},
+        ]}]})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url="https://jira.test") as client:
+            assert await gateway.complete_smart_checklist(client, "TLND-1", 4) == 1
+            assert await gateway.complete_smart_checklist(client, "TLND-1", 4) == 0
+
+    asyncio.run(run())
+    assert changes == [{"id": 2, "status": {"id": 4}}]

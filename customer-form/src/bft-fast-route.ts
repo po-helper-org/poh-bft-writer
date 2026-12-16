@@ -104,6 +104,7 @@ export async function bftFastPage(url: URL, deps: BftFastDeps): Promise<Response
     try { return await apply(page) } catch (e) { log(name, e); notes.push(`${name}: не удалось показать (${e instanceof Error ? e.message : String(e)}).`); return page }
   }
   const params = url.searchParams
+  const snapshot = params.get('snapshot')
   const sessionId = params.get('session') ?? ''
   const ticket = sessionId ? await deps.ticket(sessionId).catch(() => undefined) : undefined
   if (!ticket) return notBuilt()
@@ -111,7 +112,7 @@ export async function bftFastPage(url: URL, deps: BftFastDeps): Promise<Response
   const files = fastFiles(deps.root, slug)
   // Идёт сборка (rev16) — экран ожидания; он сам перезагрузится в документ.
   const progress = deps.progress(sessionId)
-  if (progress && await stillBuilding(progress, files).catch(() => false)) {
+  if (!snapshot && progress && await stillBuilding(progress, files).catch(() => false)) {
     return new Response(waitingPage(sessionId, progress, deps.href('/api/customer-form.bftFastStatus')), { headers: HTML })
   }
   const html = await readFile(files.html, 'utf8').catch(() => undefined)
@@ -138,12 +139,13 @@ export async function bftFastPage(url: URL, deps: BftFastDeps): Promise<Response
       if (!deepHtml) notes.push('Полный БФТ отмечен собранным, но его страницы нет на диске — показаны первичные требования.')
       else {
         const page = await deepPage(deepHtml, deep, { sessionId, slug, fastUrl, embedded, deps, log, notes, layer })
-        if (page) return new Response(page, { headers: HTML })
+        if (page) return new Response(page, { headers: { ...HTML, 'x-bft-document': 'deep' } })
       }
     }
   }
 
   // Заказчику (rev21) — тот же документ: How to demo таблицей, зоны и контакты, без полей для PO.
+  if (snapshot === 'deep') return notBuilt()
   const primary = await readPrimary(files.primary)
   if (primary === 'broken') notes.push('Первичные данные заявки (primary.json) не читаются — без зон и контактов.')
   const demo = deps.demo(sessionId)
@@ -156,7 +158,7 @@ export async function bftFastPage(url: URL, deps: BftFastDeps): Promise<Response
     ...(validDemo ? { demo: validDemo } : {}),
     ...(primary && primary !== 'broken' ? primary : {}),
   }))
-  return new Response(withNotes(page, notes), { headers: HTML })
+  return new Response(withNotes(page, notes), { headers: { ...HTML, 'x-bft-document': 'fast' } })
 }
 
 interface DeepCtx {

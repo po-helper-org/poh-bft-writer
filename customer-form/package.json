@@ -23,6 +23,7 @@
   },
   "files": [
     "lib",
+    "scripts/export-document.mjs",
     "cordis.patch.yml"
   ],
   "dsh": {

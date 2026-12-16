@@ -23,6 +23,7 @@ RUN cd plugin && pnpm install --frozen-lockfile && pnpm build
 # customer-form (ADR-0007): npm ci по lock-файлу
 COPY customer-form/package.json customer-form/package-lock.json customer-form/tsconfig*.json customer-form/tsdown.config.ts ./customer-form/
 COPY customer-form/src ./customer-form/src
+COPY customer-form/scripts/export-document.mjs ./customer-form/scripts/
 COPY customer-form/cordis.patch.yml ./customer-form/
 RUN cd customer-form && npm ci --no-audit --no-fund && npm run build
 # Доска «Планирования» (ADR-0025): Excalidraw одним бандлом board.js/board.css, без CDN; node_modules не берём дальше.
@@ -47,6 +48,10 @@ COPY speech-ru/test ./speech-ru/test
 RUN cd speech-ru && npm install --no-audit --no-fund && npm test
 
 # Профиль собирается из шаблона package.json.in — lock-файла нет, npm 11 из базы.
+FROM npm11 AS diagram-library
+WORKDIR /mermaid
+RUN npm pack mermaid@10.9.1 --silent && tar -xzf mermaid-10.9.1.tgz package/dist/mermaid.min.js
+
 FROM npm11 AS profile
 ARG DSH_VERSION=0.2.2-rc.1
 WORKDIR /seed
@@ -87,9 +92,11 @@ ENV NODE_ENV=production DSH_HOME=/data
 # pandoc + weasyprint: выгрузка документа БФТ в .docx и .pdf (ADR-0012);
 # fonts-dejavu — кириллица в PDF. plantuml (Debian, с JRE) — схема сценария приёмки
 # картинкой в .pdf/.docx; рендер локальный, текст требований наружу не уходит.
-RUN apt-get update && apt-get install -y --no-install-recommends socat python3 pandoc weasyprint fonts-dejavu-core plantuml \
+RUN apt-get update && apt-get install -y --no-install-recommends socat python3 pandoc weasyprint chromium-headless-shell fonts-dejavu-core plantuml \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
+COPY --from=plugins /src/customer-form/node_modules/playwright-core /opt/bft-render/node_modules/playwright-core
+COPY --from=diagram-library /mermaid/package/dist/mermaid.min.js /opt/bft-render/mermaid.min.js
 # dsh-CLI из профиля: один пин на весь набор @deepseek-ai/dsh-* (ADR-0002).
 COPY --from=profile /seed/node_modules ./node_modules
 # Открытый доступ (без кода/токена, rev5): isAuthenticated всегда true.

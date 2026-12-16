@@ -68,6 +68,7 @@ services:
     network_mode: host
     depends_on: !reset {}
     environment:
+      BFT_PORTAL_INTERNAL_URL: http://127.0.0.1:3082
       TEMPORAL_ADDRESS: ${SHARED_TEMPORAL_HOST_ADDRESS:-127.0.0.1:7233}
       POH_TEMPORAL_KEY: ${POH_TEMPORAL_KEY_BFT:?нет ключа пространства bft в .env — harness/deploy/migrate-shared-temporal.sh}
       POH_TEMPORAL_ENCRYPT: "1"

@@ -80,7 +80,7 @@ if [ "$JIRA_WRITE" = 1 ]; then
   HASH_FILE=$GW_CONF/jira-write.token.sha256
   GW_ENV=$GW_CONF/jira-write.env
   UNIT=bft-jira-gateway.service
-  WANT="jira_get_all_projects jira_get_issue jira_create_issue jira_create_remote_issue_link jira_link_to_epic jira_get_transitions jira_transition_issue jira_update_issue"
+  WANT="jira_get_all_projects jira_get_issue jira_create_issue jira_create_remote_issue_link jira_link_to_epic jira_get_transitions jira_transition_issue jira_update_issue jira_complete_smart_checklist"
 fi
 URL=http://127.0.0.1:$GW_PORT$GW_PATH
 

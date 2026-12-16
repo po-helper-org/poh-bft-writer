@@ -11,7 +11,6 @@ import { CANON_SECTIONS, continueBlock, deepHead, splitCanon, statusLine, stripO
 import { isLoopbackUrl, isoToday, openFieldPrompt, publicPortalUrl, requestRef } from '../lib-test/bft-fast.js'
 import { check, checkContext, LEAKS } from '../lib-test/canon-check.js'
 import { canonQuestions, collectQuestions, groupQuestions, QUESTIONS_MAX, questionsHtml, questionsMarkdown, realQuestion, UNASSIGNED } from '../lib-test/questions.js'
-import { customerMarkdown } from '../lib-test/export.js'
 import { canonOf, qualityMetrics } from '../lib-test/quality-metrics.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -212,12 +211,6 @@ test('блок «Что нужно для согласования»: групп
   assert.match(questionsMarkdown([]), /Открытых вопросов нет/)
   assert.match(questionsHtml([]), /Открытых вопросов нет/)
   assert.doesNotMatch(questionsHtml([{ text: '<b>x</b>', addressee: 'PO', refs: [] }]), /<b>x/)
-  const doc = `---\nstage: deep\n---\n\n# [БФТ] lib-1\n\n## Шапка\n\nтекст\n\n${CANON}\n${continueBlock('заявка #7', '2026-11-17')}\n`
-  const out = customerMarkdown(doc, list)
-  assert.ok(out.indexOf('## Что нужно для согласования') < out.indexOf('## Проблема которую решаем'))
-  assert.ok(out.indexOf('## Шапка') < out.indexOf('## Что нужно для согласования'))
-  assert.doesNotMatch(out, /Продолжить \/ уточнить/)
-  assert.doesNotMatch(customerMarkdown(doc), /Что нужно для согласования/)
 })
 
 test('открытое поле fast в портале: путь навыка PO, без /opt/bft-skills и «в чат»', { skip: !existsSync(OPEN_FIELD) }, () => {

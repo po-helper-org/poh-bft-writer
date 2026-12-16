@@ -301,7 +301,7 @@ function renderJiraProgress(j){
   } else if(p.status==="failed" || p.status==="unknown"){
     var err=el("div","cs-cf-err", p.error||"Заведение не удалось."); err.id="csJiraErr"; body.appendChild(err);
     if(p.links && p.links.length){ body.appendChild(el("p","cs-cf-note","Уже создано:")); body.appendChild(linkList(p.links)); }
-    var retry=el("button","cs-cf-main","Повторить"); retry.type="button"; retry.id="csJiraRetry"; retry.addEventListener("click", connect); foot.appendChild(retry);
+    var retry=el("button","cs-cf-main","Повторить"); retry.type="button"; retry.id="csJiraRetry"; retry.addEventListener("click", function(){ project=pr.id||pr.key; connect(); }); foot.appendChild(retry);
     var other=el("button","cs-cf-alt","Выбрать другой проект"); other.type="button"; other.addEventListener("click", function(){ jira(true); }); foot.appendChild(other);
   } else foot.appendChild(el("p","cs-cf-note","Можно закрыть панель или перезагрузить страницу — заведение продолжится, ход сохранится."));
 }

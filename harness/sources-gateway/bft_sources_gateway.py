@@ -34,11 +34,14 @@ import hashlib
 import hmac
 import logging
 import os
+import re
+import ssl
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
 import mcp.types as mt
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StdioTransport
@@ -63,13 +66,14 @@ PROFILES: dict[str, frozenset[str]] = {
             "jira_get_transitions",
             "jira_transition_issue",
             "jira_update_issue",
+            "jira_complete_smart_checklist",
         }
     ),
 }
 PROFILE = "read"
 # Единственные инструменты, которые шлюз вообще способен вызвать (по профилю; по умолчанию — чтение).
 ALLOWED_TOOLS: frozenset[str] = PROFILES[PROFILE]
-ALLOWED_TOOLS_CSV = ",".join(sorted(ALLOWED_TOOLS))
+ALLOWED_TOOLS_CSV = ",".join(sorted(ALLOWED_TOOLS - {"jira_complete_smart_checklist"}))
 
 
 def set_profile(name: str) -> None:
@@ -79,7 +83,7 @@ def set_profile(name: str) -> None:
         raise ValueError(f"неизвестный профиль шлюза: {name}")
     PROFILE = name
     ALLOWED_TOOLS = PROFILES[name]
-    ALLOWED_TOOLS_CSV = ",".join(sorted(ALLOWED_TOOLS))
+    ALLOWED_TOOLS_CSV = ",".join(sorted(ALLOWED_TOOLS - {"jira_complete_smart_checklist"}))
 
 
 def read_only() -> bool:
@@ -337,6 +341,30 @@ def child_env(source: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
+async def complete_smart_checklist(client: httpx.AsyncClient, issue_key: str, done_id: int) -> int:
+    response = await client.get("checklist", params={"issueKey": issue_key})
+    response.raise_for_status()
+    changed = 0
+    for checklist in response.json()["checklists"]:
+        updates = [
+            {"id": item["id"], "status": {"id": done_id}}
+            for item in checklist["items"]
+            if item.get("type") == "item" and item["status"]["statusState"] != "CHECKED"
+        ]
+        if updates:
+            checklist_id = int(checklist["checklistId"])
+            result = await client.put(f"checklist/{checklist_id}", json=updates)
+            result.raise_for_status()
+            changed += len(updates)
+    if changed:
+        verify = await client.get("checklist", params={"issueKey": issue_key})
+        verify.raise_for_status()
+        if any(item["status"]["statusState"] != "CHECKED" for c in verify.json()["checklists"]
+               for item in c["items"] if item.get("type") == "item"):
+            raise ValueError("Smart Checklist: остались незавершённые пункты. Проверьте ID статуса DONE.")
+    return changed
+
+
 def build_server(
     *,
     token_sha256: str | None = None,
@@ -370,6 +398,25 @@ def build_server(
         auth=Sha256TokenVerifier(token_sha256, hash_file=token_sha256_file),
         middleware=[AllowlistMiddleware()],
     )
+    if not read_only():
+        env = os.environ if env_source is None else env_source
+
+        @server.tool(name="jira_complete_smart_checklist")
+        async def check_items(issue_key: str, done_id: int) -> dict[str, int]:
+            """Mark existing Smart Checklist items as done for one Jira issue."""
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*", issue_key) or done_id < 1:
+                raise ValueError("Недопустимый ключ задачи или статус Smart Checklist")
+            allowed = {p.strip().upper() for p in env.get("JIRA_PROJECTS_FILTER", "").split(",") if p.strip()}
+            if allowed and issue_key.split("-")[0] not in allowed:
+                raise ValueError("Проект вне фильтра JIRA_PROJECTS_FILTER")
+            url = env["JIRA_URL"].rstrip("/") + "/rest/railsware/1.0/"
+            pat = env.get("JIRA_PERSONAL_TOKEN")
+            auth = None if pat else httpx.BasicAuth(env["JIRA_USERNAME"], env["JIRA_API_TOKEN"])
+            headers = {"Authorization": "Bearer " + pat} if pat else {}
+            async with httpx.AsyncClient(base_url=url, headers=headers, auth=auth,
+                                         verify=ssl.create_default_context(), timeout=15) as client:
+                return {"checked": await complete_smart_checklist(client, issue_key, done_id)}
+
     server.add_provider(ReadOnlyAtlassianProvider(client_factory))
 
     handlers = server._mcp_server.request_handlers

@@ -24,7 +24,7 @@ import { join } from 'node:path'
 /** Инструменты, которые портал вообще готов вызвать в JIRA (совпадает с профилем jira-write шлюза). */
 export const JIRA_TOOLS = [
   'jira_get_all_projects', 'jira_get_issue', 'jira_create_issue', 'jira_create_remote_issue_link',
-  'jira_link_to_epic', 'jira_get_transitions', 'jira_transition_issue', 'jira_update_issue',
+  'jira_link_to_epic', 'jira_get_transitions', 'jira_transition_issue', 'jira_update_issue', 'jira_complete_smart_checklist',
 ] as const
 export type JiraTool = typeof JIRA_TOOLS[number]
 export const isJiraTool = (name: unknown): name is JiraTool => typeof name === 'string' && (JIRA_TOOLS as readonly string[]).includes(name)
@@ -472,7 +472,9 @@ async function checkChecklist(
   if (!raw) return ''
   const { text, checked } = checkAllItems(raw)
   if (!checked) return ''
-  await run('jira_update_issue', { issue_key: issueKey, fields: JSON.stringify({ [field]: text }) })
+  const updated = parseAnswer(await run('jira_update_issue', { issue_key: issueKey, fields: JSON.stringify({ [field]: text }) }))
+  const failed = at(updated, 'operations_failed')
+  if (Array.isArray(failed) && failed.length) throw new JiraTemplateError(failed.join(', '))
   return `чек-лист: отмечено ${checked}`
 }
 
@@ -482,6 +484,7 @@ async function walkIssue(
   run: (tool: JiraTool, args: Record<string, unknown>) => Promise<string>,
   reject: (message: string) => Error,
   checklistField = '',
+  smartChecklistDoneId = '',
 ): Promise<{ vars: Record<string, string>; detail: string }> {
   const until = names(walk.until), prefer = names(walk.prefer), avoid = names(walk.avoid)
   const statusOf = async (): Promise<string> => {
@@ -494,7 +497,15 @@ async function walkIssue(
   const seen = new Map<string, number>()
   let status = await statusOf()
   // Чек-лист — до первого перехода: валидатор «All checklist items must be checked» стоит на закрытии.
-  const note = checklistField && !until.some((u) => same(u, status)) ? await checkChecklist(walk.issue, checklistField, run) : ''
+  const completeChecklist = async (): Promise<string> => {
+    if (!smartChecklistDoneId) return checklistField ? checkChecklist(walk.issue, checklistField, run) : ''
+    if (!/^[1-9]\d*$/.test(smartChecklistDoneId)) throw reject('smartChecklistDoneId должен быть положительным ID статуса DONE')
+    const answer = parseAnswer(await run('jira_complete_smart_checklist', { issue_key: walk.issue, done_id: Number(smartChecklistDoneId) }))
+    const count = at(answer, 'checked')
+    if (typeof count !== 'number') throw reject('Smart Checklist не подтвердил результат')
+    return count ? `чек-лист: отмечено ${count}` : ''
+  }
+  let note = !until.some((u) => same(u, status)) ? await completeChecklist() : ''
   for (let i = 0; i <= (walk.max ?? 25); i++) {
     path.push(status)
     if (until.some((u) => same(u, status))) return { vars: {}, detail: path.join(' → ') + (note ? ` · ${note}` : '') }
@@ -508,8 +519,14 @@ async function walkIssue(
       await run('jira_transition_issue', { issue_key: walk.issue, transition_id: t.id })
     } catch (e) {
       const message = (e as Error).message
-      if (/checklist/i.test(message) && !checklistField) throw reject(`${message}. Переход требует отмеченного чек-листа: задайте поле чек-листа (checklistField, например customfield_…) в «Настройки → Интеграции → Публикация в JIRA» — портал отметит пункты перед закрытием.`)
-      throw e
+      if (/All checklist items must be checked/i.test(message) && (checklistField || smartChecklistDoneId)) {
+        // Шаблон DOD может добавиться уже после начала переходов.
+        const late = await completeChecklist()
+        if (!late) throw e
+        note = [note, late].filter(Boolean).join(', ')
+        await run('jira_transition_issue', { issue_key: walk.issue, transition_id: t.id })
+      } else if (/checklist/i.test(message) && !checklistField) throw reject(`${message}. Переход требует отмеченного чек-листа: задайте поле чек-листа (checklistField, например customfield_…) в «Настройки → Интеграции → Публикация в JIRA» — портал отметит пункты перед закрытием.`)
+      else throw e
     }
     status = await statusOf()
   }
@@ -522,12 +539,28 @@ export function jiraActivities(deps: JiraActivityDeps) {
     if (!call) throw deps.reject('Подключение к JIRA MCP не настроено: «Настройки → Интеграции → Публикация в JIRA» — JIRA_MCP_URL и JIRA_MCP_TOKEN.')
     return call
   }
+  const visibleProjects = async (): Promise<JiraProject[]> => {
+    const answer = parseAnswer(await client()('jira_get_all_projects', {}))
+    if (at(answer, 'success') === false) throw new Error(String(at(answer, 'error') ?? 'JIRA не вернула проекты').slice(0, 300))
+    const list = listOf(answer)
+    if (!list) throw new Error('В ответе JIRA нет списка проектов')
+    return list
+      .map((p) => ({ key: scalar(at(p, 'key')) ?? '', name: scalar(at(p, 'name')) ?? '' }))
+      .filter((p) => /^[A-Z][A-Z0-9_]+$/.test(p.key))
+  }
+  const accessHint = 'Проверьте токен учётной записи Jira на шлюзе записи и её права в проекте.'
   const run = async (tool: JiraTool, args: Record<string, unknown>): Promise<string> => {
     try {
       return await client()(tool, args)
     } catch (e) {
       const message = (e as Error).message
       if (retryable(message)) throw e
+      if (tool === 'jira_create_issue' && typeof args.project_key === 'string' && /Field 'summary' cannot be set/i.test(message)) {
+        const projects = await visibleProjects().catch(() => undefined)
+        if (projects && !projects.some((p) => same(p.key, String(args.project_key)))) {
+          throw deps.reject(`Проект ${args.project_key} не виден шлюзу записи JIRA. ${accessHint} Ответ Jira: ${message}`)
+        }
+      }
       throw deps.reject(message)
     }
   }
@@ -537,7 +570,7 @@ export function jiraActivities(deps: JiraActivityDeps) {
       if (step.walk) {
         let walk: NonNullable<JiraStepSpec['walk']>
         try { walk = fill(step.walk, vars, `«${step.title}»`) as typeof walk } catch (e) { throw deps.reject((e as Error).message) }
-        return walkIssue(walk, run, deps.reject, (vars.checklistField ?? '').trim())
+        return walkIssue(walk, run, deps.reject, (vars.checklistField ?? '').trim(), (vars.smartChecklistDoneId ?? '').trim())
       }
       let args: Record<string, unknown>
       try {
@@ -556,19 +589,19 @@ export function jiraActivities(deps: JiraActivityDeps) {
     },
     /** Проекты, видные подключению: для выбора в настройках. */
     async jiraProjects(): Promise<JiraProject[]> {
-      const answer = parseAnswer(await run('jira_get_all_projects', {}))
-      const list = Array.isArray(answer) ? answer : (listOf(answer) ?? [])
-      return list
-        .map((p) => ({ key: scalar(at(p, 'key')) ?? '', name: scalar(at(p, 'name')) ?? '' }))
-        .filter((p) => /^[A-Z][A-Z0-9_]+$/.test(p.key))
-        .slice(0, 500)
+      try {
+        return (await visibleProjects()).slice(0, 500)
+      } catch (e) {
+        if (retryable((e as Error).message)) throw e
+        throw deps.reject((e as Error).message)
+      }
     },
     /** Проверка связи для «Ключи и доступы»: подключение отвечает и видит проекты. */
     async jiraWhoAmI(): Promise<{ ok: boolean; text: string }> {
       try {
-        const answer = parseAnswer(await client()('jira_get_all_projects', {}))
-        const list = Array.isArray(answer) ? answer : (listOf(answer) ?? [])
-        return { ok: true, text: `JIRA MCP отвечает: проектов видно — ${list.length}` }
+        const projects = await visibleProjects()
+        if (!projects.length) return { ok: false, text: `Шлюз записи JIRA не видит ни одного проекта. ${accessHint}` }
+        return { ok: true, text: `JIRA MCP отвечает: проектов видно — ${projects.length}` }
       } catch (e) {
         return { ok: false, text: `JIRA MCP: ${(e as Error).message.slice(0, 200)}` }
       }

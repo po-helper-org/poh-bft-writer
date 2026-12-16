@@ -2327,7 +2327,7 @@ export function apply(ctx: HarnessContext): void {
         const deepState = doc === 'deep' ? await readDeepState(deepFiles(files, slug)) : undefined
         if (doc === 'deep' && deepState?.stage !== 'ready') return new Response('полный БФТ ещё не собран', { status: 404 })
         try {
-          const path = await exportDocument(md, format, deepState?.questions)
+          const path = await exportDocument(md, format, sessionId, doc)
           const name = `${doc === 'deep' ? slug : `${slug}-fast`}.${format}`
           return new Response(await readFile(path), { headers: { 'content-type': EXPORT_TYPES[format], 'content-disposition': `attachment; filename="${name}"`, 'cache-control': 'no-store' } })
         } catch (e) {
