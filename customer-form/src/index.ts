@@ -46,7 +46,8 @@ import { isMcpSession } from './request-flow.js'
 import { authMode, McpTokens, SESSION_COOKIE, sessionCookie, Users, whoIs } from './access.js'
 import { accessPage, freshTokenBlock, loginPage, usersPage } from './access-page.js'
 import { mcpHandler } from './mcp-server.js'
-import { acceptTarget, latestTarget, targetPrompt, targetRevision, targetUrl, writeTarget } from './target-draft.js'
+import { prepareTargetBrief } from './target-brief.js'
+import { acceptTarget, readTarget, latestTarget, targetPrompt, targetRevision, targetUrl, writeTarget } from './target-draft.js'
 import { isBalanceError, balanceMessage } from './provider-health.js'
 import { clientGenerationActivities } from './mcp-client-build.js'
 import { bftMcp, type BftMcpDeps, MCP_INSTRUCTIONS } from './mcp-bft.js'
@@ -590,6 +591,9 @@ export function apply(ctx: HarnessContext): void {
     // Слова заказчика (план C1) — первым блоком: primary.json и intake.json рядом с документом;
     // старая заявка без intake.json — только primary.json.
     const primary = await readFile(fast.primary, 'utf8').then((t) => JSON.parse(t) as PrimaryDoc, () => undefined)
+    const briefMd = await readFile(fast.md, 'utf8')
+    const pin = /^\* \[Исходная редакция БФТ\]\([^\n]*[?]task=(\d+)&revision=(target-[a-f0-9]{32})\)$/m.exec(briefMd)
+    const draft = pin && fastSlug(Number(pin[1])) === slug ? await readTarget(Number(pin[1]), pin[2]!) : undefined
     const words = customerWordsContext(primary, await readIntake(fast))
     // Ответы из формы вопросов (ADR-0018) — рядом со словами заказчика: они закрывают свои [УТОЧНИТЬ].
     const answers = answersContext(await formOfRequest(fast.dir))
@@ -600,6 +604,7 @@ export function apply(ctx: HarnessContext): void {
       skillsPath: SKILLS_PATH, fast, slug, request, sources: sourcesStatus,
       context: [
         words,
+        draft ? `Материалы исходной редакции БФТ (предложения и открытые вопросы сохраняют свой статус):\n${draft}` : '',
         answers,
         revisions,
         context ? `Карта контекста (память организации — указатель, не фактбаза):\n${context}` : '',
@@ -1959,6 +1964,31 @@ export function apply(ctx: HarnessContext): void {
         })
       },
     })
+    scoped.effect(() => register({
+      path: '/api/customer-form.prepareBft', methods: ['POST'], requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        const user = whoIs(request, users, mode)
+        if (!user) return Response.json({ error: 'Войдите в портал.' }, { status: 401 })
+        const body = await postBody(request)
+        if (!body) return Response.json({ error: 'Некорректный запрос.' }, { status: 400 })
+        const taskId = Number(body.taskId)
+        try {
+          const call = (name: string, args: Record<string, unknown>) => mcp.tools.find(t => t.name === name)!.call({ ...args, request_id: String(taskId) }, { user })
+          let revision = body.revision
+          if (!revision) {
+            const raw = body.key ? await call('bft_generation_status', { key: body.key })
+              : await call('bft_generate', { target: true, request_key: body.attempt || 'portal-brief' })
+            const status = JSON.parse(raw)
+            if (status.stage === 'failed') throw new Error(status.error || status.detail || 'Не удалось подготовить редакцию.')
+            if (status.stage !== 'ready') return Response.json({ stage: 'building', key: status.key })
+            revision = targetRevision(status.key) ?? ''
+          }
+          await call('bft_read_target', { key: revision })
+          await prepareTargetBrief(taskId, revision)
+          return Response.json({ stage: 'ready' })
+        } catch (e) { return Response.json({ error: e instanceof Error ? e.message : 'Не удалось подготовить требования.' }, { status: 422 }) }
+      },
+    }), 'customer-form: подготовка первичных требований из заявки')
     scoped.effect(() => register({
       path: '/api/customer-form.targetBft', methods: ['GET'], requestBody: 'buffered',
       fetch: async (request: Request) => {

@@ -35,6 +35,7 @@ export interface FastContext {
   /** Откуда взят текст запроса — строка «Источник Summary» открытого поля. */
   source: string
   skillsPath: string
+  draftSource?: boolean
   date?: string
 }
 
@@ -221,11 +222,12 @@ export function fastDocument(input: FastInput, ctx: FastContext, prompt: string)
     ...(input.asis?.trim() ? [`ASIS (со слов заказчика): «${input.asis.replace(/\s+/g, ' ').trim().replace(/^«|»$/g, '')}»`, ''] : []),
     '### How to demo',
     '',
+    ...(ctx.draftSource ? ['Предлагаемый сценарий для согласования.', ''] : []),
     ...ctx.howToDemo.map((step, i) => `${i + 1}. ${step.replace(/\s+/g, ' ').trim()}`),
     '',
     '### Ограничения и договоренности',
     '',
-    ...(input.boundaries?.length ? input.boundaries : [`Границы запроса заказчик не называл ${UNKNOWN}`]).map((b) => `* ${b.replace(/\s+/g, ' ').trim()}`),
+    ...(input.boundaries?.length ? input.boundaries : [(ctx.draftSource ? 'Границы требуют уточнения ' : 'Границы запроса заказчик не называл ') + UNKNOWN]).map((b) => `* ${b.replace(/\s+/g, ' ').trim()}`),
     '',
   ]
   const docs = (input.documentation ?? []).map((d) => d.trim()).filter(Boolean)
@@ -247,7 +249,7 @@ export function fastDocument(input: FastInput, ctx: FastContext, prompt: string)
     '|---|---|---|---|---|',
     ...rows.map((r) => `| ${r.id} | ${cell(r.asis, '[ASIS не озвучен]')} | ${cell(r.tobe)} | ${relatedOf(r).join(', ')} | ${cell(r.source)} |`),
     '',
-    'Только зафиксированное в диалоге с заказчиком. ASIS без реплики — [ASIS не озвучен]. Обогащение — на этапе глубокой проработки.',
+    ctx.draftSource ? 'Требования перенесены из исходной редакции, указанной в документации.' : 'Только зафиксированное в диалоге с заказчиком. ASIS без реплики — [ASIS не озвучен]. Обогащение — на этапе глубокой проработки.',
     '',
     '### Общая информация',
     '',

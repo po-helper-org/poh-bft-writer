@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import {
-  ACCESS_PATH, linkedBftNote, openTarget, plainText, portalPath, shortWhen, REQUEST_REFRESH_MS, ROLES, STATUS_NEEDS_ASSIGNEE,
+  linkedBftNote, openTarget, plainText, portalPath, shortWhen, REQUEST_REFRESH_MS, ROLES, STATUS_NEEDS_ASSIGNEE,
   type BoardKind, type Section, type Card, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite,
 } from '../model.js'
 import { DocumentAgent } from './DocumentAgent.js'
@@ -106,6 +106,54 @@ function useGeneration(sessionId: string | undefined) {
   return { status, starting, error, disconnected, write }
 }
 
+function PrepareBrief({ taskId, revision, onReady }: { taskId: number; revision?: string | undefined; onReady(): void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const abort = useRef<AbortController>()
+  const storage = 'bft-prepare-' + taskId
+  const done = useRef(onReady)
+  done.current = onReady
+  async function prepare() {
+    if (abort.current) return
+    const controller = new AbortController()
+    abort.current = controller
+    setBusy(true)
+    setError('')
+    try {
+      let key = sessionStorage.getItem(storage)
+      // Храним запуск для возврата на вкладку во время подготовки.
+      const attempt = crypto.randomUUID()
+      while (!controller.signal.aborted) {
+        const response = await fetch(portalHref('api/customer-form.prepareBft'), {
+          method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json', 'x-bft-request': '1' },
+          body: JSON.stringify({ taskId, revision, key, attempt }),
+        })
+        const result = await response.json()
+        if (!response.ok) {
+          if (response.status === 422) sessionStorage.removeItem(storage)
+          throw new Error(result.error || 'Не удалось подготовить требования.')
+        }
+        if (result.stage === 'ready') { sessionStorage.removeItem(storage); done.current(); break }
+        if (!result.key) throw new Error('Портал не вернул номер сборки.')
+        key = String(result.key)
+        sessionStorage.setItem(storage, key)
+        await new Promise(resolve => setTimeout(resolve, 2500))
+      }
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Сервис недоступен.')
+    } finally {
+      if (!controller.signal.aborted) { abort.current = undefined; setBusy(false) }
+    }
+  }
+  useEffect(() => {
+    if (sessionStorage.getItem(storage)) void prepare()
+    return () => { abort.current?.abort(); abort.current = undefined }
+  }, [storage])
+  return <div><button type="button" className="bm-hbtn" disabled={busy} onClick={() => void prepare()}>
+    {busy ? 'Готовим требования…' : 'Подготовить первичные требования'}</button>
+    {error && <p className="bm-err" role="alert">{error}</p>}</div>
+}
+
 function ApproveBrief({ sessionId, onApproved }: { sessionId: string; onApproved(): void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -123,7 +171,7 @@ function ApproveBrief({ sessionId, onApproved }: { sessionId: string; onApproved
       setError(e instanceof Error ? e.message : 'Не удалось согласовать требования')
     } finally { setBusy(false) }
   }
-  return <div><button className="bm-chip" type="button" disabled={busy} onClick={approve}>Согласовать первичные требования</button>
+  return <div><button className="bm-chip" type="button" disabled={busy} onClick={approve}>{busy ? 'Запускаем сборку…' : 'Согласовать и собрать полный БФТ'}</button>
     {error && <p role="alert">{error}</p>}</div>
 }
 
@@ -210,7 +258,11 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
           </nav>
         )}
         <span className="bm-spacer" />
-        {section === 'bft' && docs?.target && sessionId && !running && !showDoc &&
+        {section === 'bft' && sessionId && !running && !showDoc && docs?.fast.tone === 'wait' &&
+          <ApproveBrief sessionId={sessionId} onApproved={() => setBriefVersion(v => v + 1)} />}
+        {section === 'bft' && sessionId && !running && !showDoc && docs?.target && docs.fast.tone === 'idle' &&
+          <PrepareBrief key={requestId} taskId={requestId} revision={docs.target.revision} onReady={() => setBriefVersion(v => v + 1)} />}
+        {section === 'bft' && docs?.fast.tone === 'ok' && sessionId && !running && !showDoc &&
           <button type="button" className="bm-hbtn" onClick={writeFull}>{stage === 'failed' ? 'Повторить сборку полного БФТ' : 'Собрать полный БФТ'}</button>}
         {showDoc ? (
           <IconButton label={formTotals?.total ? `Вопросы по БФТ: отвечено ${formTotals.answered} из ${formTotals.total}` : 'Вопросы по БФТ'} active={bridge.state.panel === 'questions'} badge={openQuestions || undefined} onClick={() => bridge.toggle('questions')}>
@@ -259,14 +311,26 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
             )
             : running && sessionId
               ? <BftRunning status={generation.starting ? undefined : generation.status} starting={generation.starting} hidden={agentHidden} disconnected={generation.disconnected} />
+              : docs?.fast.tone === 'wait' && docs.fast.url
+                ? <iframe className="bm-docframe" src={withEmbed(portalPath(docs.fast.url))} title={`Первичные требования для согласования · №${requestId}`} />
               : docs?.target
-                ? <>
+                ? <div className="bm-draft-preview">
                   {(generation.error || generation.status?.error) && <p className="bm-err" role="alert">{generation.error || generation.status?.error}</p>}
                   <iframe className="bm-docframe" src={portalPath(docs.target.url)} title={`Целевой БФТ · черновик — заявка #${requestId}`} />
-                </>
+                </div>
                 : !portalLoaded || (sessionId && !docs && !deep && (detail.loading || !generation.status))
                   ? <p className="bm-muted" role="status">Проверяем доступность БФТ…</p>
-                  : <BftEmpty card={card} sessionId={sessionId} failed={stage === 'failed'} error={generation.error || generation.status?.error} onWrite={writeFull} />)}
+                  : <div className="bm-bftempty">
+                    {docs?.fast.tone === 'progress' ? <h2>Готовим первичные требования…</h2> : docs?.fast.tone === 'ok' ? <>
+                      <h2>{stage === 'failed' ? 'Сборка полного БФТ прервалась' : 'Первичные требования согласованы'}</h2>
+                      {(generation.error || generation.status?.error) && <p className="bm-err" role="alert">{generation.error || generation.status?.error}</p>}
+                    </> : <>
+                      <h2>Первичные требования</h2>
+                      <p>Портал подготовит требования по материалам заявки. После проверки можно запустить сборку полного БФТ.</p>
+                      {sessionId ? <PrepareBrief key={requestId} taskId={requestId} onReady={() => setBriefVersion(v => v + 1)} />
+                        : <p className="bm-muted">У заявки нет связанной сессии портала.</p>}
+                    </>}
+                  </div>)}
           </div>
           <aside className="bm-split-side bm-detail-drawer" aria-label={side === 'info' ? 'Информация о заявке' : 'Чат заявки'} hidden={!side}>
             {side === 'info' && <header className="bm-drawer-head"><strong>Информация</strong>
@@ -332,36 +396,6 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
             : <div className="bm-empty"><b>Планирования нет</b><span>Задачу завели не через диалог заказчика — заметки и доски декомпозиции у неё нет.</span></div>}
         </div>
       ) : null}
-    </div>
-  )
-}
-
-/** Полного БФТ ещё нет: три способа написать его своим агентом и кнопка «Написать БФТ» (модель портала). */
-function BftEmpty({ card, sessionId, failed, error, onWrite }: { card: Card; sessionId: string | undefined; failed: boolean; error: string | undefined; onWrite(): void }): ReactElement {
-  const prompt = `Напиши полный БФТ по заявке #${card.id}`
-  return (
-    <div className="bm-bftempty">
-      <h2>{failed ? 'Сборка полного БФТ не удалась' : 'Требований ещё нет'}</h2>
-      <p className="bm-muted">{failed ? 'Запустите сборку ещё раз или напишите БФТ своим ИИ-агентом.' : 'Напишите полный БФТ своим ИИ-агентом через MCP портала — или запустите ИИ-агента портала.'}</p>
-      <div className="bm-howto">
-        <section>
-          <b>Claude Code</b>
-          <span>Подключите MCP портала (адрес и токен — в «Доступе для ИИ-агентов») и попросите:</span>
-          <code>{prompt}</code>
-        </section>
-        <section>
-          <b>Codex</b>
-          <span>Добавьте MCP портала в настройки Codex с тем же токеном и попросите:</span>
-          <code>{prompt}</code>
-        </section>
-        <section>
-          <b>Подключить через MCP</b>
-          <span>Любой агент с MCP: инструменты <code>bft_prepare_full_bft</code> → <code>bft_submit_full_bft</code>.</span>
-          <a className="bm-linkbtn" href={portalHref(ACCESS_PATH)}>Доступ для ИИ-агентов ↗</a>
-        </section>
-      </div>
-      {sessionId ? <button type="button" className="bm-bigbtn bm-bigbtn--accent" onClick={onWrite}><Spark />{failed ? 'Написать БФТ заново' : 'Написать БФТ'}</button> : <p className="bm-muted">Задачу завели не через диалог заказчика — написать БФТ моделью портала нельзя.</p>}
-      {error ? <p className="bm-err" role="alert">Не получилось: {error}</p> : null}
     </div>
   )
 }

@@ -252,13 +252,11 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-kicker { font-size: 13px; color: #7a7a82; }
 /* «БФТ»: пустое состояние и работа агента. */
 .bm-bftempty { max-width: 960px; margin: 0 auto; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+.bm-draft-preview { display:flex; flex-direction:column; width:100%; height:100%; min-height:0; }
+.bm-draft-preview iframe { flex:1; min-height:0; }
 .bm-bftempty h2 { margin: 0; font-size: 24px; }
-.bm-howto { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; width: 100%; margin: 12px 0 8px; text-align: left; }
-.bm-howto section { display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 14px; background: var(--dsw-alias-bg-layer-1); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l1); font-size: 13px; }
-.bm-howto b { font-size: 15px; }
-.bm-howto code { padding: 6px 8px; border-radius: 8px; background: var(--dsw-alias-bg-layer-3); font-size: 12px; overflow-wrap: anywhere; }
 .bm-err { color: var(--dsw-alias-state-error-primary); font-size: 13px; margin: 0; }
-@media (max-width: 860px) { .bm-howto { grid-template-columns: 1fr; } .bm-split { flex-direction: column; overflow-y: auto !important; } .bm-split-side { flex: none; } .bm-split-main { min-height: 70vh; } }
+@media (max-width: 860px) { .bm-split { flex-direction: column; overflow-y: auto !important; } .bm-split-side { flex: none; } .bm-split-main { min-height: 70vh; } }
 .bm-running { display: flex; flex: 1; min-width: 0; height: 100%; gap: 12px; padding: 0 16px 16px; box-sizing: border-box; }
 .bm-running-main { flex: 1; position: relative; border-radius: 16px; background: var(--dsw-alias-bg-layer-1); overflow: hidden; }
 .bm-running-veil { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--dsw-alias-label-secondary);
