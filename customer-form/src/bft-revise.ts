@@ -123,7 +123,7 @@ export function bodyOf(doc: string): string {
   return fm ? doc.slice(fm[0].length) : doc
 }
 
-export function revisePrompt(doc: string, remarks: readonly Remark[], retry?: { failed: string[]; errors: string[] }): { system: string; user: string } {
+export function revisePrompt(doc: string, remarks: readonly Remark[], retry?: RetryFeedback): { system: string; user: string } {
   const list = remarks.map((r, i) => `${i + 1}. [${r.section}]${r.quote ? ` (по фрагменту: «${r.quote}»)` : ''} ${r.text}`).join('\n')
   const parts = [`Замечания PO (номер — для отчёта):\n${list}`, `Документ (текущая версия):\n\n${bodyOf(doc)}`]
   if (retry) parts.push(retryText(retry))
@@ -204,7 +204,7 @@ function quotedTableRow(doc: string, remark: Remark, sections: readonly MdSectio
 const LOCAL_HINT = 'Тебе дан не весь документ, а только раздел(ы), к которым относится замечание. Правь только их: фрагмент «найти» бери из показанного текста, он должен встречаться в нём ровно один раз. Нужна правка в другом разделе — не делай её, а напиши об этом в note. Исключение — ссылки на удалённое требование: их в других разделах агент убирает сам, об этом в note не пиши.'
 
 /** Локальная правка: одно замечание, на входе — только его раздел(ы) и оглавление. */
-export function localPrompt(doc: string, remark: Remark, scope: readonly MdSection[], retry?: { failed: string[]; errors: string[] }): { system: string; user: string } {
+export function localPrompt(doc: string, remark: Remark, scope: readonly MdSection[], retry?: RetryFeedback): { system: string; user: string } {
   if (!scope.length) return revisePrompt(doc, [remark], retry)
   const title = /^# (.+)$/m.exec(bodyOf(doc))?.[1] ?? ''
   const toc = mdSections(doc).filter((s) => s.title).map((s) => `- ${s.title}`).join('\n')
@@ -217,9 +217,13 @@ export function localPrompt(doc: string, remark: Remark, scope: readonly MdSecti
   return { system: `${REVISE_SYSTEM}\n\n${LOCAL_HINT}`, user: parts.join('\n\n') }
 }
 
-function retryText(retry: { failed: string[]; errors: string[] }): string {
+/** Обратная связь круга для следующего промта: неудачи, новые ошибки, ответ не в формате. */
+interface RetryFeedback { failed: string[]; errors: string[]; bare?: boolean }
+
+function retryText(retry: RetryFeedback): string {
   return [
     'Прошлые правки уже применены там, где фрагмент нашёлся; текст выше — с ними. Дай ДОПОЛНИТЕЛЬНЫЕ правки к нему и полный отчёт по всем замечаниям.',
+    retry.bare ? 'Прошлый ответ не содержал ни одного блока «@@@ ПРАВКА» и отчёта «@@@ ОТЧЁТ». Ответь строго форматом из системного сообщения: блоки правок «найти → заменить» и отчёт по каждому замечанию (status applied/already/question/skipped).' : '',
     retry.failed.length ? `Не применились (фрагмент не найден или встречается не один раз — возьми другой, точный и уникальный):\n${retry.failed.join('\n')}` : '',
     retry.errors.length ? `Проверка шаблона нашла новые ошибки — исправь их правками:\n${retry.errors.join('\n')}` : '',
   ].filter(Boolean).join('\n\n')
@@ -238,7 +242,7 @@ const REVIEW_SYSTEM = `${REVISE_SYSTEM}
 Отчёт — по каждой найденной и исправленной несогласованности: [{"n": 1, "status": "applied", "note": "что согласовал, где"}, …]; несогласованность без источника для исправления — status "question" с маркером [УТОЧНИТЬ] в документе; всё согласовано — [{"n": 1, "status": "already", "note": "документ согласован"}].`
 
 /** Полное ревью: весь документ + локальные правки с прошлого ревью. */
-export function reviewPrompt(doc: string, since: readonly Revision[], retry?: { failed: string[]; errors: string[] }): { system: string; user: string } {
+export function reviewPrompt(doc: string, since: readonly Revision[], retry?: RetryFeedback): { system: string; user: string } {
   const lines = since.flatMap((r) => r.remarks.map((m) => {
     const res = r.results?.[0]
     return `- [${m.section}] ${m.text}${res ? ` → ${res.note || res.status}` : ''}`
@@ -708,7 +712,7 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
   let lastFailed: string[] = []
   const cascaded: string[] = []
   let opened: string[] = []
-  let retry: { failed: string[]; errors: string[] } | undefined
+  let retry: RetryFeedback | undefined
   const max = input.rounds ?? 2
   const row = !review && remark ? quotedTableRow(original, remark, scopeFor(original, remark)) : undefined
   let rowText = row && original.slice(row.start, row.end)
@@ -749,6 +753,8 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
       text = await ask(model)
     }
     const parsed = parseEdits(text)
+    // Ответ не в формате — проза без блоков и отчёта: не молчаливое «не отчитался», а круг с требованием формата.
+    const bare = !parsed.edits.length && !parsed.results.length
     rounds.push(parsed.results)
     const pre = doc
     let applied = applyScoped(pre, scope, parsed.edits)
@@ -782,12 +788,13 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
     opened = branches.map((f) => /ветка «([^»]+)»/.exec(f.message)?.[1] ?? f.message.slice(0, 80))
     fresh = fresh.filter((f) => !branches.includes(f))
     const strayErrors = stray.length ? [`ERROR удалены ${stray.join(', ')} — замечание о них не говорит: верни их строки как были`] : []
-    if (!fresh.length && !strayErrors.length && !applied.failed.length) break
+    if (!bare && !fresh.length && !strayErrors.length && !applied.failed.length) break
     if (round === max) {
+      if (bare) throw new Error('модель ответила не в формате правок (нет блоков «@@@ ПРАВКА» и «@@@ ОТЧЁТ») — отправьте замечание ещё раз')
       if (fresh.length || strayErrors.length) throw new Error(`правки не прошли проверку шаблона:\n${[...strayErrors, ...fresh.slice(0, 8).map(formatFinding)].join('\n')}`)
       break // ненайденные фрагменты на последнем круге — отчёт скажет, что не внесено
     }
-    retry = { failed: applied.failed, errors: [...strayErrors, ...fresh.map(formatFinding)] }
+    retry = { failed: applied.failed, errors: [...strayErrors, ...fresh.map(formatFinding)], ...(bare ? { bare: true } : {}) }
   }
   let results = review ? ([...rounds].reverse().find((r) => r.length) ?? []) : mergeResults(revision.remarks.length, rounds)
   if (!review && remark) {

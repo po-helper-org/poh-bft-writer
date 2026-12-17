@@ -136,6 +136,24 @@ test('ненайденный фрагмент — второй круг; пра�
   assert.notEqual(after, before)
 })
 
+test('проза без блоков и отчёта — второй круг требует формат, правка вносится', { skip: !existsSync(GOLDEN) }, async () => {
+  const fast = await request()
+  const two = fakeLlm(['Посмотрел раздел: замечание уже учтено, менять ничего не нужно.', `${edit(RISK_ROW, `${RISK_ROW}\n${NEW_RISK}`)}\n@@@ ОТЧЁТ\n[{"n":1,"status":"applied","note":"со второго круга"}]`])
+  const ok = await reviseDeep({ model: dshModel(two, { provider: 'x', model: 'y' }), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([{ section: 'Риски', text: 'фичефриз' }]), onProgress: async () => {} })
+  assert.equal(ok.stage, 'ready', ok.error)
+  assert.equal(ok.edits, 1)
+  assert.equal(two.calls.length, 2)
+  assert.match(two.calls[1], /не содержал ни одного блока/)
+})
+
+test('проза оба круга — честная ошибка «не в формате», документ не тронут', { skip: !existsSync(GOLDEN) }, async () => {
+  const fast = await request()
+  const before = await readFile(join(fast.dir, 'golden.md'), 'utf8')
+  const prose = fakeLlm(['Посмотрел документ: замечание уже учтено, менять ничего не нужно.'])
+  await assert.rejects(reviseDeep({ model: dshModel(prose, { provider: 'x', model: 'y' }), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([{ section: 'Риски', text: 'фичефриз' }]), onProgress: async () => {} }), /не в формате правок/)
+  assert.equal(await readFile(join(fast.dir, 'golden.md'), 'utf8'), before)
+})
+
 test('колонка агента: перед </body>, адреса и ключ замечаний, конфиг не ломает скрипт', () => {
   const page = withAgent('<html><body><main>док</main></body></html>', { sessionId: 's</script><b>', store: 'bft-comments-zayavka-1', reviseUrl: 'customer-form.bftRevise', statusUrl: 'customer-form.bftReviseStatus', undoUrl: 'customer-form.bftReviseUndo', sectionUrl: 'customer-form.bftReviseSection', reviewUrl: 'customer-form.bftReview', settingsUrl: 'customer-form.admin?to=settings', deepAt: null })
   assert.ok(page.indexOf('id="bftAgentBtn"') < page.indexOf('</body>'))

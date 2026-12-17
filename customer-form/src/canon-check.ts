@@ -1244,11 +1244,29 @@ function assignBranches(fts: readonly FtRow[], branches: readonly AltBranch[], c
   return out
 }
 
-/** Альтернативные ветки без ФТ. */
-export function uncoveredElse(parsed: ParsedCanon, fastMd = ''): string[] {
+/**
+ * Ветка продиктована PO (слова замечания): сценарий приёмки PO может
+ * перерисовать сам — подпись ветки и её стрелки названы в замечании.
+ * Источник есть, требовать отдельный ФТ кодом (CV005) нельзя — в локальной
+ * правке модель видит только раздел замечания и не может добавить ФТ.
+ */
+function poSaid(branch: AltBranch, po: readonly string[]): boolean {
+  if (!po.length) return false
+  const own = contentStems(branchText(branch).replace(MARKER, ''))
+  if (!own.size) return false
+  return po.some((s) => {
+    const said = contentStems(s.replace(MARKER, ''))
+    if (!said.size) return false
+    const share = shareIn(own, said)
+    return own.size <= 2 ? share === 1 : share >= 0.5
+  })
+}
+
+/** Альтернативные ветки без ФТ; продиктованные PO (po — слова замечаний) — не непокрытые. */
+export function uncoveredElse(parsed: ParsedCanon, fastMd = '', po: readonly string[] = []): string[] {
   const fts = ftRows(parsed)
   const common = commonStems(parsed, fastMd)
-  return alternativeBranches(parsed, fastMd).filter((b) => !fts.some((f) => covers(f, b, common))).map((b) => b.label)
+  return alternativeBranches(parsed, fastMd).filter((b) => !poSaid(b, po) && !fts.some((f) => covers(f, b, common))).map((b) => b.label)
 }
 
 /** Шаги How to demo: действие (до «→») и результат (после). */
@@ -2272,13 +2290,14 @@ const demoCoverageRule: Rule = {
 /**
  * CV005 (ERROR с раунда 6, мягкая на последней попытке): альтернативная ветка
  * alt/else сценария приёмки не закрыта ни одним ФТ. Код ФТ не пишет — модель
- * на повторе по этой строке.
+ * на повторе по этой строке. Ветка, продиктованная PO замечанием, — источник
+ * есть, не ошибка (локальная правка не может добавить ФТ в другой раздел).
  */
 const branchCoverageRule: Rule = {
   code: 'CV005', level: 'ERROR',
   run(doc, ctx) {
     const plan = sectionLike(canonSections(doc), /^План демонстрации/)
-    return uncoveredElse(doc, ctx.fastMd).map((label) => ({ message: `ветка «${label.slice(0, 80)}» сценария приёмки не закрыта ни одним ФТ — добавь ФТ «Поведение при {этом отказе}»; описание — только то, что о нём сказали заказчик, How to demo или находка, иначе описание целиком: [УТОЧНИТЬ у {адресат}: что видит {актор} и что происходит с данными?]. Поведение не придумывай`, ...(plan ? { section: plan.title } : {}) }))
+    return uncoveredElse(doc, ctx.fastMd, ctx.po ?? []).map((label) => ({ message: `ветка «${label.slice(0, 80)}» сценария приёмки не закрыта ни одним ФТ — добавь ФТ с поведением ветки; описание — только то, что о нём сказали заказчик, How to demo или находка, иначе описание целиком: [УТОЧНИТЬ у {адресат}: что видит {актор} и что происходит с данными?]. Поведение не придумывай`, ...(plan ? { section: plan.title } : {}) }))
   },
 }
 

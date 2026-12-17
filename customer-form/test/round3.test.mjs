@@ -255,6 +255,14 @@ test('ветки: happy path узнаётся по How to demo, а не по м�
   assert.ok(check(CANON, ctx).warnings.some((w) => w.code === 'CV004' && w.message.includes('Велосипед принят стойкой')))
 })
 
+test('ветка из слов PO: сценарий диктует замечание — CV005 молчит (локальная правка не может добавить ФТ в другой раздел)', () => {
+  const parsed = parseCanon(CANON)
+  const po = ['Переделай сценарий приёмки: стойка отклонила возврат — велосипед не принят, возврат не оформляется']
+  assert.deepEqual(uncoveredElse(parsed, FAST, po), [], 'ветка названа PO — не непокрытая')
+  assert.deepEqual(uncoveredElse(parsed, FAST, ['Другое замечание про оплату и статусы']), ['Стойка отклонила возврат'], 'ветка, не названная PO, — как было')
+  assert.deepEqual(check(CANON, ctxOf({ po })).errors.filter((e) => e.code === 'CV005'), [], 'CV005 не падает, когда ветка из замечания PO')
+})
+
 test('«Пересечение с решением» (раунд 6): код не сочиняет и не сводит строки — чистит ссылки; пропуск решения того же действия — CT004 модели', () => {
   const ctx = ctxOf()
   const fixed = autoFix(CANON, ctx, [risksFix])
