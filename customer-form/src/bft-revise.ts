@@ -442,12 +442,13 @@ export function removalRequest(remark: Remark): string[] {
  * изменений документа и «убери ФТ-5», когда ФТ-5 на месте, — «не внесено»
  * с причиной; ветка сценария, которую закрывало удалённое требование, — открытый вопрос.
  */
-export function settleResult(result: RemarkResult, facts: { changed: boolean; failed: readonly string[]; stillThere: readonly string[]; cascaded: readonly string[]; opened: readonly string[] }): RemarkResult {
+export function settleResult(result: RemarkResult, facts: { changed: boolean; failed: readonly string[]; stillThere: readonly string[]; cascaded: readonly string[]; opened: readonly string[]; skeleton?: readonly string[] }): RemarkResult {
   const why = facts.failed.length ? ` (${facts.failed[0]})` : ''
   if (facts.stillThere.length) return { ...result, status: 'skipped', note: `${facts.stillThere.join(', ')} остал${facts.stillThere.length > 1 ? 'ись' : 'ся'} в документе — правка не внесена${why}` }
   if (!facts.changed && result.status === 'applied') return { ...result, status: 'skipped', note: `агент отчитался «внесено», но документ не изменился${why}` }
   const extra = [
     facts.cascaded.length ? `ссылки на ${facts.cascaded.join(', ')} в других разделах убраны` : '',
+    facts.skeleton?.length ? `${facts.skeleton.join(', ')} — скелет «Критичных требований», удалён${facts.skeleton.length > 1 ? 'ы' : ''} по распоряжению PO` : '',
     facts.opened.length ? `открыто: ${facts.opened.map((b) => `ветка «${b}»`).join(', ')} сценария приёмки осталась без ФТ — уберите её из сценария или опишите поведение` : '',
   ].filter(Boolean)
   if (!extra.length) return result
@@ -709,8 +710,12 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
   if (health?.isExhausted(model.provider)) throw new Error(balanceMessage(model.provider!))
   let scopeLabel = 'весь документ'
   const about = remark && !review ? remarkIds(remark) : new Set<string>()
+  // ID, которые замечание прямо велит удалить («удали ПТ-2», «убери ФТ-5 и ФТ-7»).
+  const removal = remark && !review ? removalRequest(remark) : []
   let lastFailed: string[] = []
   const cascaded: string[] = []
+  /** Скелетные ID, удалённые по распоряжению PO, — подпись в итоговом note. */
+  const skelGone: string[] = []
   let opened: string[] = []
   let retry: RetryFeedback | undefined
   const max = input.rounds ?? 2
@@ -787,6 +792,11 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
     const branches = !review && removed.length && !stray.length ? fresh.filter((f) => f.code === 'CV005') : []
     opened = branches.map((f) => /ветка «([^»]+)»/.exec(f.message)?.[1] ?? f.message.slice(0, 80))
     fresh = fresh.filter((f) => !branches.includes(f))
+    // Скелет «Критичных требований» — охрана ID от дрейфа модели, а не от PO:
+    // SK001 для ID, который замечание велит удалить, круг не валяет — удаление устоит.
+    const skeleton = removal.length ? fresh.filter((f) => f.code === 'SK001' && idsOf(f.message).some((id) => removal.includes(id))) : []
+    fresh = fresh.filter((f) => !skeleton.includes(f))
+    for (const f of skeleton) for (const id of idsOf(f.message)) if (removal.includes(id) && !skelGone.includes(id)) skelGone.push(id)
     const strayErrors = stray.length ? [`ERROR удалены ${stray.join(', ')} — замечание о них не говорит: верни их строки как были`] : []
     if (!bare && !fresh.length && !strayErrors.length && !applied.failed.length) break
     if (round === max) {
@@ -799,7 +809,7 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
   let results = review ? ([...rounds].reverse().find((r) => r.length) ?? []) : mergeResults(revision.remarks.length, rounds)
   if (!review && remark) {
     const left = definedIds(doc)
-    const facts = { changed: doc !== original, failed: lastFailed, stillThere: removalRequest(remark).filter((id) => left.has(id)), cascaded, opened }
+    const facts = { changed: doc !== original, failed: lastFailed, stillThere: removal.filter((id) => left.has(id)), cascaded, opened, skeleton: skelGone }
     results = results.map((r) => (r.n === 1 ? settleResult(r, facts) : r))
   }
   const done = { ...revision, model: model.label, scope: scopeLabel, results, ...(notice ? { notice } : {}) }

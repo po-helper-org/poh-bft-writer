@@ -403,6 +403,48 @@ test('ложного «без правок ✓» нет: агент отчита
   assert.match(done.results[0].note, /^ФТ-3 остался в документе — правка не внесена \(не найден/)
 })
 
+// ── Удаление требования из скелета «Критичных требований» (заявка #32: «удали ПТ-2» — SK001 возвращал строку) ──
+
+const PT2 = '| ПТ-2 | Просмотр вопросов на сайте | **Когда** я (посетитель сайта) открываю страницу события, площадки или персоны **Я хочу** видеть опубликованные вопросы и не видеть скрытые **Чтобы** получить ответ на вопрос сразу на странице | Если вопросов нет — блока на странице нет, остальное работает как обычно (Summary) | БТ-1 |'
+/** Скелет «Критичных требований» в fast-копии — как в брифе bft-fast (заявка #32). */
+async function requestWithSkeleton() {
+  const fast = await request()
+  const skeleton = ['### Критичные требования (скелет на цитатах)', '', '| ID | ASIS (сейчас) | TOBE (после) | Связанные | Источник (цитата) |', '|---|---|---|---|---|',
+    '| БТ-1 | [ASIS не озвучен] | Контент-менеджер управляет вопросами без релиза |  | Заказчик: «добавлять, редактировать, переставлять порядок и скрыть вопрос» |',
+    '| ПТ-2 | [ASIS не озвучен] | Посетитель сайта видит опубликованные вопросы на странице события | БТ-1 | Заказчик: «видеть опубликованные вопросы» |', ''].join('\n')
+  await writeFile(fast.md, `${(await readFile(fast.md, 'utf8')).trimEnd()}\n\n${skeleton}`)
+  return fast
+}
+
+test('«удали ПТ-2» из скелета «Критичных требований»: SK001 не валяет круг, удаление устоит, note — про скелет', { skip: !existsSync(GOLDEN) }, async () => {
+  const fast = await requestWithSkeleton()
+  const llm = fakeLlm([`${edit(PT2, '')}\n@@@ ОТЧЁТ\n[{"n":1,"status":"applied","note":"ПТ-2 удалён"}]`])
+  const done = await reviseDeep({ model: dshModel(llm, { provider: 'x', model: 'y' }), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([{ section: 'Пользовательские требования* · ПТ-2', text: 'удали ПТ-2 требования' }]), onProgress: async () => {} })
+  assert.equal(done.stage, 'ready', done.error)
+  assert.equal(llm.calls.length, 1, 'SK001 не гоняет второй круг — ID назван в замечании')
+  assert.equal(done.results[0].status, 'applied')
+  assert.ok((done.edits ?? 0) >= 1)
+  assert.match(done.results[0].note, /скелет «Критичных требований», удалён по распоряжению PO/)
+  const md = await readFile(join(fast.dir, 'golden.md'), 'utf8')
+  assert.ok(!/ПТ-2(?!\d)/.test(md), 'ни строки, ни ссылок')
+  assert.ok(md.includes('| ПТ-1, ФТ-1, ФТ-2, ФТ-3, ФТ-4 |'), 'БТ-1 «Связанные» без ПТ-2')
+})
+
+test('замечание называет ПТ-2, но удаления не просит: SK001 охраняет скелет как раньше', { skip: !existsSync(GOLDEN) }, async () => {
+  const fast = await requestWithSkeleton()
+  const PT1 = '| ПТ-1 | Управление вопросами на карточке | **Когда** я (контент-менеджер Direct) работаю с карточкой события, площадки или персоны **Я хочу** добавить, отредактировать, переставить порядок и скрыть вопрос **Чтобы** публиковать актуальные ответы без обращения к разработке | Изменение применяется на сайте в течение суток (НФТ-1) | БТ-1 |'
+  const two = fakeLlm([
+    `${edit(`${PT1}\n${PT2}`, PT1)}\n@@@ ОТЧЁТ\n[{"n":1,"status":"applied","note":"ПТ-2 удалён"}]`,
+    `${edit(PT1, PT1)}\n@@@ ОТЧЁТ\n[]`,
+  ])
+  await assert.rejects(
+    reviseDeep({ model: dshModel(two, { provider: 'x', model: 'y' }), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([{ section: 'Пользовательские требования* · ПТ-2', text: 'ПТ-2 сформулируй иначе' }]), onProgress: async () => {} }),
+    /правки не прошли проверку шаблона[\s\S]*SK001/,
+  )
+  assert.match(two.calls[1], /SK001/, 'второй круг требует вернуть скелетный ID')
+  assert.ok((await readFile(join(fast.dir, 'golden.md'), 'utf8')).includes(PT2), 'документ не тронут')
+})
+
 test('очередь: то же замечание не ставится второй раз; дважды не вышедшее на этой версии — отказ с причиной', async () => {
   const remark = { section: 'Функциональные требования* · ФТ-5', text: 'убери ФТ-5' }
   const same = { ...remark, text: '  Убери  ФТ-5 ' }
