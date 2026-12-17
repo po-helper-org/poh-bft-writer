@@ -5,7 +5,7 @@
  * фиксация обращения задачей с лейблом «запрос» и связь «сессия → задача»
  * (файл в DSH_HOME — том контейнера переживает рестарты).
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 export interface Cfg {
@@ -195,7 +195,12 @@ export class Backlog {
     const all = await this.tickets
     all[sessionId] = ticket
     await mkdir(dirname(this.cfg.ticketsFile), { recursive: true })
-    await writeFile(this.cfg.ticketsFile, JSON.stringify(all, undefined, 1), 'utf8')
+    // Атомарно — временный файл и rename: прерванная writeFile обнуляла реестр
+    // «сессия → заявка», и следующий рестарт узла терял все заявки разом
+    // (инцидент 17.12.2026 — реестр 46 заявок пришлось собирать заново).
+    const tmp = `${this.cfg.ticketsFile}.tmp`
+    await writeFile(tmp, JSON.stringify(all, undefined, 1), 'utf8')
+    await rename(tmp, this.cfg.ticketsFile)
   }
 
   /**
