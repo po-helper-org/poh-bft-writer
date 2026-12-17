@@ -31,3 +31,8 @@ test('заявку MCP (ADR-0023) внешний агент ведёт — ча�
   assert.match(chat, /sessionId\.startsWith\('mcp-'\)/)
   assert.match(chat, /Заявку ведёт внешний агент через MCP/)
 })
+
+test('служебные инъекции (runtime-context) не показываются сообщением заказчика', () => {
+  assert.match(chat, /event\.data\.source\?\.kind !== undefined && event\.data\.source\.kind !== 'user'/)
+  assert.match(chat, /Портальные[\s\S]*📌[\s\S]*kind: 'user', portal-note\.ts/)
+})

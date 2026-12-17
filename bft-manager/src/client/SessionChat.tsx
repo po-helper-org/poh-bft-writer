@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { releaseBriefQuestion } from './portalApi.js'
 
 type Store<T> = { getSnapshot(): T; subscribe(listener: () => void): () => void }
-type Content = { content?: { type: string; text?: string }[] }
+type Content = { content?: { type: string; text?: string }[]; source?: { kind?: string } }
 interface Entry {
   event: { seq: number; type: string; data: Content & { message?: Content } }
 }
@@ -155,6 +155,10 @@ export function SessionChat({
   }, [binding, frame, sessionId, onCompose])
   const messages = entries.flatMap(({ event }) => {
     if (event.type !== 'assistant/message' && event.type !== 'user/message') return []
+    // Служебные инъекции (runtime-context, «Текущий контекст…») чат dsh прячет —
+    // здесь так же: показываем только сообщения настоящего автора. Портальные
+    // «📌 …» остаются (их источник намеренно kind: 'user', portal-note.ts).
+    if (event.type === 'user/message' && event.data.source?.kind !== undefined && event.data.source.kind !== 'user') return []
     const fromUser = event.type === 'user/message'
     const content = fromUser ? event.data.content : event.data.message?.content
     const text = content
