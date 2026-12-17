@@ -16,6 +16,8 @@ interface Binding {
 export interface ChatSessions {
   list: Store<{ phase: 'pending' | 'ready'; byId: Record<string, unknown> }>
   retain(id: string, options: { source: string }): { ready: Promise<Binding>; release(): void }
+  /** session/create оболочки: под незанятым идентификатором хост заводит новую сессию с тем же id. */
+  create(opts?: { sessionId?: string }): Promise<{ ok: boolean; value?: { sessionId?: string }; error?: { message?: string } }>
 }
 export type GetChatSessions = () => ChatSessions
 
@@ -49,11 +51,36 @@ export function SessionChat({
     let release: (() => void) | undefined
     const sessions = getSessions()
     let acquiring = false
+    // Заявка без чата в DSH — сессия src-… из воронки (ADR-0033): чата у неё никогда не было.
+    // Каталог готов, а сессии нет — заводим её под тем же идентификатором, чтобы чат заявки
+    // работал; портал узнает заявку по этому id (backlog.find). Заявки MCP (ADR-0023) ведёт
+    // внешний агент — чат портала для них не создаем.
+    let ensured = false
+    const ensureSession = () => {
+      if (ensured) return
+      ensured = true
+      void sessions.create({ sessionId })
+        .then((result) => {
+          if (!alive) return
+          if (!result.ok) throw new Error(result.error?.message || 'DSH не смог завести чат заявки')
+          if (result.value?.sessionId !== sessionId) throw new Error('DSH завёл чат под другим идентификатором')
+          connect()
+        })
+        .catch((e: Error) => {
+          ensured = false
+          if (alive) setError(`Связанная сессия недоступна в DSH: ${e.message}`)
+        })
+    }
     const connect = () => {
       if (acquiring) return
       const catalog = sessions.list.getSnapshot()
       if (!catalog.byId[sessionId]) {
-        if (catalog.phase === 'ready') setError('Связанная сессия недоступна в DSH.')
+        if (catalog.phase !== 'ready') return
+        if (sessionId.startsWith('mcp-')) {
+          setError('Заявку ведёт внешний агент через MCP — чат портала недоступен.')
+          return
+        }
+        ensureSession()
         return
       }
       acquiring = true
