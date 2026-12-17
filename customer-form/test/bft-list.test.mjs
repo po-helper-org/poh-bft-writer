@@ -1,7 +1,7 @@
 // Список БФТ для Инбокса PO (ADR-0020): краткий статус и артефакты заявки.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { bftCard, bftStage } from '../lib-test/bft-list.js'
+import { STAGE_SHORT, STAGE_SORT_RANK, bftCard, bftStage } from '../lib-test/bft-list.js'
 
 const item = { sessionId: 'sess-1', taskId: 7, url: 'http://127.0.0.1:3456/tasks/7', title: 'Отчёт по возвратам', created: '2026-11-20T10:00:00Z', status: 'Проработка БФТ', demoApproved: true }
 const urls = { portal: (p) => `https://portal.example/bft${p}`, form: (id) => `https://portal.example/bft/form?id=${id}` }
@@ -64,4 +64,23 @@ test('стадия — из цикла заявки, если он есть (ADR
   assert.equal(agreement.stageLabel, 'Согласование — ждём заказчика, Платёжки')
   // Цикла нет — как раньше, из файлов.
   assert.equal(bftCard(item, files, urls).stageLabel, 'Полный БФТ готов')
+})
+
+test('микростатус сессий: короткая подпись и ранг есть у каждой стадии воронки', () => {
+  const stages = ['dialog', 'demo', 'fast-review', 'fast-approved', 'deep-building', 'deep-ready', 'deep-failed']
+  for (const stage of stages) {
+    assert.ok(STAGE_SHORT[stage], `подпись ${stage}`)
+    assert.ok(STAGE_SHORT[stage].length <= 12, `подпись ${stage} помещается в пилюлю строки`)
+    assert.ok(Number.isInteger(STAGE_SORT_RANK[stage]), `ранг ${stage}`)
+  }
+  // Ранги уникальны: сортировка не даёт ничьих между разными стадиями.
+  assert.equal(new Set(Object.values(STAGE_SORT_RANK)).size, stages.length)
+})
+
+test('сортировка сессий: требует внимания PO — сверху, остальное по ходу воронки', () => {
+  const byRank = (a, b) => STAGE_SORT_RANK[a] - STAGE_SORT_RANK[b]
+  assert.deepEqual(
+    ['deep-ready', 'dialog', 'fast-review', 'fast-approved', 'deep-failed', 'demo', 'deep-building'].sort(byRank),
+    ['fast-review', 'deep-ready', 'deep-failed', 'dialog', 'demo', 'deep-building', 'fast-approved'],
+  )
 })

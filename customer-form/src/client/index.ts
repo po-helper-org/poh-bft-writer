@@ -28,6 +28,7 @@ import { portalHref } from './url.js'
 import { ArchivedChat, hideArchivedChat, showArchivedChat } from './archived.js'
 import { linkedSessionOf, planLinkedChat } from '../archived.js'
 import { NOTE_CSS, PORTAL_NOTE_RULE, PortalNoteMark } from './note.js'
+import { SessionStageHover, SessionStagePill, startSessionStagePolling } from './session-status.js'
 import { INFO_KIND, INFO_TAB, InfoGlyph, InfoTitle, REQUESTS_KIND, REQUESTS_TAB, RequestsGlyph, RequestsGuideEntry, RequestsTab, RequestsTitle } from './guide.js'
 
 /** Вход и статус администратора портала (узел customer-form, admin.ts). */
@@ -258,6 +259,18 @@ export function apply(ctx: ClientContext): void {
           view.component,
         ))
       }
+      // Микростатус воронки в «Сессиях» (session-status.tsx): пилюля стадии у строк
+      // заявок, полный статус в hover-карточке и сортировка списка по воронке.
+      // Только администратору — заказчику сайдбар скрыт, опрос списка ему не нужен.
+      sectionSlots.inject('sidebar.session.row.trailing', () => sectionSlots.register(
+        { name: 'sidebar.session.row.trailing', id: 'customer-form-stage-pill' },
+        SessionStagePill as ComponentType<never>,
+      ))
+      sectionSlots.inject('sidebar.session.row.hover', () => sectionSlots.register(
+        { name: 'sidebar.session.row.hover', id: 'customer-form-stage-hover' },
+        SessionStageHover as ComponentType<never>,
+      ))
+      ctx.effect(() => startSessionStagePolling(), 'customer-form: микростатус воронки в «Сессиях»')
       openPortalSettingsFromLink()
     })
     .catch(() => { /* портал без статуса — режим заказчика */ })

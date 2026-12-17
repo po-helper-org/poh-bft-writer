@@ -70,6 +70,37 @@ const STAGE_LABEL: Record<BftStage, string> = {
   'deep-failed': 'Полный БФТ не собран',
 }
 
+/**
+ * Микростатус строки сессии в сайдбаре портала: та же воронка, что в STAGE_LABEL,
+ * но одной-двумя строками пикселей рядом со временем — «Диалог», «На проверке».
+ * Полная формулировка остаётся в подсказке (hover-карточка строки).
+ */
+export const STAGE_SHORT: Record<BftStage, string> = {
+  dialog: 'Диалог',
+  demo: 'Сценарий',
+  'fast-review': 'На проверке',
+  'fast-approved': 'Согласовано',
+  'deep-building': 'Сборка',
+  'deep-ready': 'Готов',
+  'deep-failed': 'Сбой',
+}
+
+/**
+ * Порядок воронки для сортировки списка сессий администратора: сверху — что
+ * ждёт действия PO («Первичные требования на проверке», «Полный БФТ готов»,
+ * «не собран»), затем остальное по ходу воронки. Меньше число — выше строка;
+ * внутри одной стадии порядок ядра (свежесть) сохраняется.
+ */
+export const STAGE_SORT_RANK: Record<BftStage, number> = {
+  'fast-review': 1,
+  'deep-ready': 2,
+  'deep-failed': 3,
+  dialog: 4,
+  demo: 5,
+  'deep-building': 6,
+  'fast-approved': 7,
+}
+
 /** Стадия цикла → стадия списка (значения прежние: витрины их уже знают). */
 function lifecycleStage(state: BftState): BftStage | undefined {
   switch (state.lifecycle?.stage) {
