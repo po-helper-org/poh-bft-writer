@@ -249,6 +249,28 @@ test('замечание к строке SMART: модель видит выбр
   assert.equal(undated(await readFile(path, 'utf8')), undated(before.replace(quote, text)))
 })
 
+// ── Цитата-якорь запер скоуп в одну строку (заявка #32: «перемести покупателя…», а цитата — строка «Акторов») ──
+
+test('цитата-строка, а правка в другом месте раздела: круг 2 видит весь раздел, якорь снят', { skip: !existsSync(GOLDEN) }, async () => {
+  const fast = await request()
+  const revision = newRevision([{ section: 'План демонстрации', quote: 'Посетитель сайта', text: 'перемести посетителя в крайнюю левую часть, с него начинается действие', ref: 'c-1' }])
+  // Круг 1: модель видит только строку «Акторов» и честно отказывается — plantuml не показан.
+  // Круг 2: весь раздел «План демонстрации» — посетитель объявлен первым участником.
+  const two = fakeLlm([
+    '@@@ ОТЧЁТ\n[{"n":1,"status":"skipped","note":"правка — позиция участника на диаграмме plantuml, а показана только строка таблицы акторов"}]',
+    `${edit('actor "Контент-менеджер" as CM\nparticipant "Карточка в Direct" as Direct\nparticipant "Страница на сайте" as Site\nactor "Посетитель сайта" as Visitor', 'actor "Посетитель сайта" as Visitor\nactor "Контент-менеджер" as CM\nparticipant "Карточка в Direct" as Direct\nparticipant "Страница на сайте" as Site')}\n@@@ ОТЧЁТ\n[{"n":1,"status":"applied","note":"Посетитель объявлен первым слева"}]`,
+  ])
+  const done = await reviseDeep({ model: dshModel(two, { provider: 'x', model: 'y' }), skillsPath: SKILLS, fast, slug: 'golden', revision, onProgress: async () => {} })
+  assert.equal(done.stage, 'ready', done.error)
+  assert.equal(two.calls.length, 2, 'первый круг без правок — второй с полного раздела')
+  assert.ok(!two.calls[0].includes('@startuml'), 'круг 1 — только строка таблицы с цитатой')
+  assert.match(two.calls[1], /@startuml/, 'круг 2 — весь раздел, plantuml показан')
+  assert.equal(done.results[0].status, 'applied')
+  assert.ok((done.edits ?? 0) >= 1)
+  const md = await readFile(join(fast.dir, 'golden.md'), 'utf8')
+  assert.ok(md.includes('actor "Посетитель сайта" as Visitor\nactor "Контент-менеджер" as CM'), 'посетитель — первый участник слева')
+})
+
 test('модель не ответила — правит запасная', { skip: !existsSync(GOLDEN) }, async () => {
   const fast = await request()
   const broken = { label: 'haiku', complete: async () => { throw new Error('нет ключа') } }

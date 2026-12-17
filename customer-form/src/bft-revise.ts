@@ -719,12 +719,14 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
   let opened: string[] = []
   let retry: RetryFeedback | undefined
   const max = input.rounds ?? 2
-  const row = !review && remark ? quotedTableRow(original, remark, scopeFor(original, remark)) : undefined
+  let row = !review && remark ? quotedTableRow(original, remark, scopeFor(original, remark)) : undefined
   let rowText = row && original.slice(row.start, row.end)
+  /** Скоуп после снятия цитаты-якоря: весь раздел, в котором лежала строка. */
+  let wide: MdSection | undefined
   for (let round = 1; round <= max; round++) {
     if (row && doc.slice(row.start, row.end) !== rowText) throw new Error('Строка с цитатой изменилась. Выделите её ещё раз.')
     const wholeDocument = review || !remark || (revision.mode === 'deep' && !remark.ref && remark.section === 'Документ')
-    const scope = row ? [row] : wholeDocument ? [] : scopeFor(doc, remark)
+    const scope = row ? [row] : wide ? [wide] : wholeDocument ? [] : scopeFor(doc, remark)
     if (round === 1) scopeLabel = scope.length ? scope.map((s) => s.title).join(', ') : 'весь документ'
     const prompt = review ? reviewPrompt(doc, input.since ?? [], retry) : remark ? localPrompt(doc, remark, scope, retry) : revisePrompt(doc, revision.remarks, retry)
     await input.onProgress({ stage: 'writing', model: model.label, scope: scopeLabel, progress: { chars: 0, round } })
@@ -798,7 +800,20 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
     fresh = fresh.filter((f) => !skeleton.includes(f))
     for (const f of skeleton) for (const id of idsOf(f.message)) if (removal.includes(id) && !skelGone.includes(id)) skelGone.push(id)
     const strayErrors = stray.length ? [`ERROR удалены ${stray.join(', ')} — замечание о них не говорит: верни их строки как были`] : []
-    if (!bare && !fresh.length && !strayErrors.length && !applied.failed.length) break
+    if (!bare && !fresh.length && !strayErrors.length && !applied.failed.length) {
+      // Цитата-якорь заперла правку в одну строку таблицы, а внесённого нет —
+      // замечание может быть о другом месте раздела (например, о plantuml, а
+      // цитата — строка «Акторов»): последний круг — весь раздел со строкой.
+      // Якорь снимается: правка до/после строки сдвинет её границы, и страж
+      // «строка изменилась» уронил бы круг.
+      if (row && !applied.applied && round < max) {
+        const at = row.start
+        wide = scopeFor(doc, remark).find((s) => s.start <= at && at < s.end)
+        row = undefined
+        continue
+      }
+      break
+    }
     if (round === max) {
       if (bare) throw new Error('модель ответила не в формате правок (нет блоков «@@@ ПРАВКА» и «@@@ ОТЧЁТ») — отправьте замечание ещё раз')
       if (fresh.length || strayErrors.length) throw new Error(`правки не прошли проверку шаблона:\n${[...strayErrors, ...fresh.slice(0, 8).map(formatFinding)].join('\n')}`)
