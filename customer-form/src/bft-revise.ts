@@ -217,13 +217,14 @@ export function localPrompt(doc: string, remark: Remark, scope: readonly MdSecti
   return { system: `${REVISE_SYSTEM}\n\n${LOCAL_HINT}`, user: parts.join('\n\n') }
 }
 
-/** Обратная связь круга для следующего промта: неудачи, новые ошибки, ответ не в формате. */
-interface RetryFeedback { failed: string[]; errors: string[]; bare?: boolean }
+/** Обратная связь круга для следующего промта: неудачи, новые ошибки, ответ без отчёта или не в формате. */
+interface RetryFeedback { failed: string[]; errors: string[]; bare?: boolean; noReport?: boolean }
 
 function retryText(retry: RetryFeedback): string {
   return [
     'Прошлые правки уже применены там, где фрагмент нашёлся; текст выше — с ними. Дай ДОПОЛНИТЕЛЬНЫЕ правки к нему и полный отчёт по всем замечаниям.',
     retry.bare ? 'Прошлый ответ не содержал ни одного блока «@@@ ПРАВКА» и отчёта «@@@ ОТЧЁТ». Ответь строго форматом из системного сообщения: блоки правок «найти → заменить» и отчёт по каждому замечанию (status applied/already/question/skipped).' : '',
+    retry.noReport && !retry.bare ? 'В прошлом ответе не было блока «@@@ ОТЧЁТ» — закончи ответ отчётом по каждому замечанию: [{"n": 1, "status": "applied", "note": "что сделано, коротко"}] (status applied/already/question/skipped).' : '',
     retry.failed.length ? `Не применились (фрагмент не найден или встречается не один раз — возьми другой, точный и уникальный):\n${retry.failed.join('\n')}` : '',
     retry.errors.length ? `Проверка шаблона нашла новые ошибки — исправь их правками:\n${retry.errors.join('\n')}` : '',
   ].filter(Boolean).join('\n\n')
@@ -257,22 +258,32 @@ export function reviewPrompt(doc: string, since: readonly Revision[], retry?: Re
 
 const STATUSES: ReadonlySet<string> = new Set(['applied', 'already', 'question', 'skipped'])
 
-/** Ответ модели → правки и отчёт; кривой отчёт — пустой список (правки всё равно идут). */
+/** Ответ модели → правки и отчёт; отчёт с кривым JSON — объекты вытаскиваются по одному (правки идут всё равно). */
 export function parseEdits(text: string): { edits: Edit[]; results: RemarkResult[] } {
   const edits: Edit[] = []
   const re = /@@@ ПРАВКА\s*\n<<<\n([\s\S]*?)\n===\n([\s\S]*?)\n?>>>/g
   for (let m = re.exec(text); m; m = re.exec(text)) edits.push({ find: m[1]!, replace: m[2]! })
   let results: RemarkResult[] = []
-  const report = text.lastIndexOf('@@@ ОТЧЁТ')
-  if (report >= 0) {
-    const raw = text.slice(report + '@@@ ОТЧЁТ'.length).replace(/```(?:json)?/g, '')
+  // Маркер отчёта — с Ё и без, в любом регистре; действует последний.
+  const mark = /@@@ ОТЧ[ЕЁ]Т/giu
+  let report: RegExpExecArray | undefined
+  for (let m = mark.exec(text); m; m = mark.exec(text)) report = m
+  if (report) {
+    const raw = text.slice(report.index + report[0].length).replace(/```(?:json)?/g, '')
     const start = raw.indexOf('[')
     const end = raw.lastIndexOf(']')
+    const body = raw.slice(start, end + 1)
+    const ofRow = (r: { n?: unknown; status?: unknown; note?: unknown }) => typeof r?.n === 'number' && typeof r.status === 'string' && STATUSES.has(r.status)
+      ? [{ n: r.n, status: r.status as RemarkStatus, note: typeof r.note === 'string' ? r.note.slice(0, 400) : '' }] : []
     try {
-      const parsed = JSON.parse(raw.slice(start, end + 1)) as Array<{ n?: unknown; status?: unknown; note?: unknown }>
-      results = parsed.flatMap((r) => typeof r?.n === 'number' && typeof r.status === 'string' && STATUSES.has(r.status)
-        ? [{ n: r.n, status: r.status as RemarkStatus, note: typeof r.note === 'string' ? r.note.slice(0, 400) : '' }] : [])
-    } catch { /* отчёт не разобрался — останется без него */ }
+      results = (JSON.parse(body) as Array<{ n?: unknown; status?: unknown; note?: unknown }>).flatMap(ofRow)
+    } catch {
+      // JSON не собрался — перевод строки или незэкейпленная кавычка в note валяет
+      // весь отчёт: вытаскиваем объекты по одному, note — до первой незэкейпленной кавычки.
+      for (const m of body.matchAll(/"n"\s*:\s*(\d+)[^{}]*?"status"\s*:\s*"(applied|already|question|skipped)"[^{}]*?"note"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) {
+        results.push({ n: Number(m[1]), status: m[2] as RemarkStatus, note: m[3]!.replace(/\\n/g, '\n').replace(/\\"/g, '"').slice(0, 400) })
+      }
+    }
   }
   return { edits, results }
 }
@@ -341,6 +352,10 @@ export function mergeResults(count: number, rounds: RemarkResult[][]): RemarkRes
     return { n: i + 1, status: 'skipped' as const, note: 'агент не отчитался по этому замечанию' }
   })
 }
+
+/** «1 правка», «2 правки», «5 правок» — пометка итога, когда модель не дала отчёта. */
+const editWord = (n: number) => n % 10 === 1 && n % 100 !== 11 ? 'правка'
+  : n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14) ? 'правки' : 'правок'
 
 const idsOf = (text: string): string[] => text.match(new RegExp(ID_RE.source, 'g')) ?? []
 
@@ -760,8 +775,11 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
       text = await ask(model)
     }
     const parsed = parseEdits(text)
-    // Ответ не в формате — проза без блоков и отчёта: не молчаливое «не отчитался», а круг с требованием формата.
-    const bare = !parsed.edits.length && !parsed.results.length
+    // Отчёта нет — круг с требованием отчёта: слово модели нужно, даже когда правки
+    // уже легли (правка внесена, отчёта не было — колонка говорила «не отчитался»).
+    // Проза без блоков и отчёта — то же плюс требование формата целиком.
+    const noReport = !parsed.results.length
+    const bare = !parsed.edits.length && noReport
     rounds.push(parsed.results)
     const pre = doc
     let applied = applyScoped(pre, scope, parsed.edits)
@@ -800,31 +818,38 @@ export async function reviseDeep(input: ReviseInput): Promise<Revision> {
     fresh = fresh.filter((f) => !skeleton.includes(f))
     for (const f of skeleton) for (const id of idsOf(f.message)) if (removal.includes(id) && !skelGone.includes(id)) skelGone.push(id)
     const strayErrors = stray.length ? [`ERROR удалены ${stray.join(', ')} — замечание о них не говорит: верни их строки как были`] : []
-    if (!bare && !fresh.length && !strayErrors.length && !applied.failed.length) {
-      // Цитата-якорь заперла правку в одну строку таблицы, а внесённого нет —
-      // замечание может быть о другом месте раздела (например, о plantuml, а
-      // цитата — строка «Акторов»): последний круг — весь раздел со строкой.
-      // Якорь снимается: правка до/после строки сдвинет её границы, и страж
-      // «строка изменилась» уронил бы круг.
-      if (row && !applied.applied && round < max) {
-        const at = row.start
-        wide = scopeFor(doc, remark).find((s) => s.start <= at && at < s.end)
-        row = undefined
-        continue
-      }
-      break
+    // Цитата-якорь заперла правку в одну строку таблицы, а внесённого нет —
+    // замечание может быть о другом месте раздела (например, о plantuml, а
+    // цитата — строка «Акторов»): следующий круг — весь раздел со строкой.
+    // Якорь снимается: правка до/после строки сдвинет её границы, и страж
+    // «строка изменилась» уронил бы круг.
+    const widen = round < max && !!row && !applied.applied
+    if (widen && row) {
+      const at = row.start
+      wide = scopeFor(doc, remark).find((s) => s.start <= at && at < s.end)
+      row = undefined
     }
+    if (!widen && !bare && !noReport && !fresh.length && !strayErrors.length && !applied.failed.length) break
     if (round === max) {
       if (bare) throw new Error('модель ответила не в формате правок (нет блоков «@@@ ПРАВКА» и «@@@ ОТЧЁТ») — отправьте замечание ещё раз')
       if (fresh.length || strayErrors.length) throw new Error(`правки не прошли проверку шаблона:\n${[...strayErrors, ...fresh.slice(0, 8).map(formatFinding)].join('\n')}`)
-      break // ненайденные фрагменты на последнем круге — отчёт скажет, что не внесено
+      break // ненайденные фрагменты — отчёт скажет, что не внесено; без отчёта — итог по фактам документа (ниже)
     }
-    retry = { failed: applied.failed, errors: [...strayErrors, ...fresh.map(formatFinding)], ...(bare ? { bare: true } : {}) }
+    // Ретрай-текст — только когда есть что сказать: чистое расширение скоупа — свежий промт.
+    retry = noReport || applied.failed.length || fresh.length || strayErrors.length
+      ? { failed: applied.failed, errors: [...strayErrors, ...fresh.map(formatFinding)], ...(noReport ? { noReport: true } : {}), ...(bare ? { bare: true } : {}) }
+      : undefined
   }
   let results = review ? ([...rounds].reverse().find((r) => r.length) ?? []) : mergeResults(revision.remarks.length, rounds)
   if (!review && remark) {
     const left = definedIds(doc)
     const facts = { changed: doc !== original, failed: lastFailed, stillThere: removal.filter((id) => left.has(id)), cascaded, opened, skeleton: skelGone }
+    // Ни один круг не дал отчёта, а правки легли и прошли проверки, — итог по
+    // документу, а не placeholder «не отчитался» на уже изменённом документе.
+    // Ничего не изменилось — «не отчитался» честно и остаётся (mergeResults).
+    if (facts.changed && revision.remarks.length === 1 && !rounds.some((r) => r.length)) {
+      results = [{ n: 1, status: 'applied', note: `внесено ${edits} ${editWord(edits)} по замечанию; модель не дала отчёта — проверьте результат` }]
+    }
     results = results.map((r) => (r.n === 1 ? settleResult(r, facts) : r))
   }
   const done = { ...revision, model: model.label, scope: scopeLabel, results, ...(notice ? { notice } : {}) }

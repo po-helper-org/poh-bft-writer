@@ -154,6 +154,48 @@ test('проза оба круга — честная ошибка «не в ф�
   assert.equal(await readFile(join(fast.dir, 'golden.md'), 'utf8'), before)
 })
 
+// ── Правка без отчёта (заявка #32, 17:03: правка легла, отчёта не было — колонка сказала «не отчитался») ──
+
+test('правка без отчёта — второй круг требует отчёт; отчёт пришёл — applied со словом модели', { skip: !existsSync(GOLDEN) }, async () => {
+  const fast = await request()
+  const two = fakeLlm([
+    edit(RISK_ROW, `${RISK_ROW}\n${NEW_RISK}`),
+    '@@@ ОТЧЁТ\n[{"n":1,"status":"applied","note":"строка риска добавлена"}]',
+  ])
+  const ok = await reviseDeep({ model: dshModel(two, { provider: 'x', model: 'y' }), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([{ section: 'Риски', text: 'добавь риск фичефриза перед новым годом' }]), onProgress: async () => {} })
+  assert.equal(ok.stage, 'ready', ok.error)
+  assert.equal(ok.edits, 1)
+  assert.equal(two.calls.length, 2, 'без отчёта — второй круг')
+  assert.match(two.calls[1], /не было блока «@@@ ОТЧЁТ»/)
+  assert.equal(ok.results[0].status, 'applied')
+  assert.match(ok.results[0].note, /строка риска добавлена/)
+})
+
+test('правка без отчёта оба круга — итог по факту документа: applied с пометкой, а не «не отчитался»', { skip: !existsSync(GOLDEN) }, async () => {
+  const fast = await request()
+  const two = fakeLlm([
+    edit(RISK_ROW, `${RISK_ROW}\n${NEW_RISK}`),
+    edit('нет такого фрагмента', 'x'),
+  ])
+  const ok = await reviseDeep({ model: dshModel(two, { provider: 'x', model: 'y' }), skillsPath: SKILLS, fast, slug: 'golden', revision: newRevision([{ section: 'Риски', text: 'добавь риск фичефриза перед новым годом' }]), onProgress: async () => {} })
+  assert.equal(ok.stage, 'ready', ok.error)
+  assert.equal(ok.edits, 1)
+  assert.equal(ok.results[0].status, 'applied', 'документ изменён по замечанию — не placeholder')
+  assert.match(ok.results[0].note, /внесено 1 правка по замечанию; модель не дала отчёта — проверьте результат/)
+  assert.ok((await readFile(join(fast.dir, 'golden.md'), 'utf8')).includes(NEW_RISK))
+})
+
+test('отчёт с переводом строки и незэкейпленной кавычкой в note; маркер без Ё и строчной — объекты извлекаются', () => {
+  const answer = ['@@@ ОТЧЕТ', '[{"n":1,"status":"applied","note":"заменил на', '«фразу "точно" целиком»"},', '{"n":2,"status":"skipped","note":"не трогал"}]'].join('\n')
+  const { results } = parseEdits(answer)
+  assert.deepEqual(results, [
+    { n: 1, status: 'applied', note: 'заменил на\n«фразу ' },
+    { n: 2, status: 'skipped', note: 'не трогал' },
+  ])
+  const lower = parseEdits('@@@ отчет\n[{"n":1,"status":"already","note":"ок"}]')
+  assert.deepEqual(lower.results, [{ n: 1, status: 'already', note: 'ок' }])
+})
+
 test('колонка агента: перед </body>, адреса и ключ замечаний, конфиг не ломает скрипт', () => {
   const page = withAgent('<html><body><main>док</main></body></html>', { sessionId: 's</script><b>', store: 'bft-comments-zayavka-1', reviseUrl: 'customer-form.bftRevise', statusUrl: 'customer-form.bftReviseStatus', undoUrl: 'customer-form.bftReviseUndo', sectionUrl: 'customer-form.bftReviseSection', reviewUrl: 'customer-form.bftReview', settingsUrl: 'customer-form.admin?to=settings', deepAt: null })
   assert.ok(page.indexOf('id="bftAgentBtn"') < page.indexOf('</body>'))
