@@ -24,10 +24,12 @@ test('Confluence: запись отправки — адрес, название
   assert.deepEqual(await readConfluenceLink(dir), { url: 'https://wiki.example.org/pages/viewpage.action?pageId=42', title: '[БФТ] Пример', publishedAt: '2026-12-01T13:43:00.000Z' })
 })
 
-test('Confluence: запись агента (MCP) — без названия', async () => {
+test('Confluence: запись агента (MCP) — название, если записали (прикрепление страницы)', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'info-cf-'))
   await writeFile(join(dir, 'confluence.json'), JSON.stringify({ url: 'https://wiki.example.org/x', at: '2026-12-02T10:00:00.000Z', by: 'agent' }))
   assert.deepEqual(await readConfluenceLink(dir), { url: 'https://wiki.example.org/x', title: null, publishedAt: '2026-12-02T10:00:00.000Z' })
+  await writeFile(join(dir, 'confluence.json'), JSON.stringify({ url: 'https://wiki.example.org/y', at: '2026-12-03T10:00:00.000Z', by: 'портал', pageId: '7', title: '[БФТ] Прикреплённая' }))
+  assert.deepEqual(await readConfluenceLink(dir), { url: 'https://wiki.example.org/y', title: '[БФТ] Прикреплённая', publishedAt: '2026-12-03T10:00:00.000Z' })
   await writeFile(join(dir, 'confluence.json'), JSON.stringify({ url: 'javascript:alert(1)' }))
   assert.equal(await readConfluenceLink(dir), null, 'не http(s) — не ссылка')
 })

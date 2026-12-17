@@ -2,7 +2,7 @@
 // проверка настроек, активности исполнителя и маршруты портала. Без сети и без Temporal.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -204,6 +204,57 @@ test('маршрут настроек и проектов — только ад�
   assert.equal(ok.status, 200)
   assert.deepEqual(store.read().projects, [{ key: 'DEMO', name: 'DEMO' }])
   assert.deepEqual((await call(t.map.get('/api/customer-form.jiraProjects'), 'POST', '')).body.projects, [{ key: 'DEMO', name: 'Демо' }])
+})
+
+test('маршрут attach: эпик, созданный до сбоя прогона, — отгрузка без нового заведения; ссылка выравнивается на фактический эпик', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jira-att-'))
+  const store = new JiraSettingsStore(await mkdtemp(join(tmpdir(), 'jira-st-')))
+  store.write({ ...defaultSettings(), projects: [{ key: 'DEMO', name: 'Демо' }], vars: { ...DEFAULT_VARS, jiraBrowse: 'https://jira.example.test' } })
+  const t = routes({ dir, store, admin: true })
+  const attached = []
+  t.deps.attached = async (req, ship) => { attached.push({ req, ship }) }
+  t.deps.jiraBase = () => 'https://jira.example.test'
+  t.deps.who = () => 'po@example.test'
+  registerJiraShip(t.register, t.deps)
+  const att = t.map.get('/api/customer-form.jiraShipAttach')
+  // Прогон был: номер и workflowId записаны при старте (POST jiraShip).
+  await writeFile(join(dir, 'jira-ship.json'), JSON.stringify({ runs: 1, workflowId: 'bft-7-jira-1', project: { key: 'DEMO', name: 'Демо' } }), 'utf8')
+
+  // Прогон упал до создания эпика — прикреплять нечего.
+  t.deps.flow.progress = async () => ({ status: 'failed', error: 'нет прав на проект' })
+  let got = await call(att, 'POST', '', { session: 's1' })
+  assert.equal(got.status, 409)
+  assert.match(got.body.error, /эпик ещё не создан/)
+
+  // Упало после эпика: в ходе — ключ и ссылки созданного.
+  t.deps.flow.progress = async () => ({ status: 'failed', vars: { epicKey: 'DEMO-42' }, links: [{ key: 'DEMO-42', url: 'https://jira.example.test/browse/DEMO-42', label: 'Эпик' }], project: { key: 'DEMO', name: 'Демо' } })
+  got = await call(att, 'POST', '', { session: 's1' })
+  assert.equal(got.status, 200)
+  assert.equal(got.body.jira.key, 'DEMO-42')
+  assert.equal(got.body.jira.url, 'https://jira.example.test/browse/DEMO-42')
+  const st = await readShipState(dir)
+  assert.equal(st.epicKey, 'DEMO-42')
+  assert.equal(st.project.key, 'DEMO')
+  assert.ok(st.shippedAt)
+  assert.deepEqual(st.links.map((l) => l.key), ['DEMO-42'])
+  assert.equal(JSON.parse(await readFile(join(dir, 'jira-link.json'), 'utf8')).key, 'DEMO-42', 'эпик — в «Ссылке на JIRA»')
+  assert.equal(attached.length, 1)
+  assert.equal(attached[0].req.taskId, 7)
+  assert.equal(attached[0].ship.project, 'DEMO')
+  assert.equal(attached[0].ship.links[0].key, 'DEMO-42')
+
+  // Ссылка PO расходится с фактически созданным эпиком — linkShippedEpic выравнивает на отгруженный.
+  await writeFile(join(dir, 'jira-link.json'), JSON.stringify({ url: 'https://jira.example.test/browse/DEMO-9', key: 'DEMO-9', setAt: '2026-12-01T00:00:00Z', by: 'PO' }), 'utf8')
+  got = await call(att, 'POST', '', { session: 's1' })
+  assert.equal(got.status, 200)
+  assert.equal(got.body.jira.key, 'DEMO-42')
+  assert.equal(JSON.parse(await readFile(join(dir, 'jira-link.json'), 'utf8')).key, 'DEMO-42')
+
+  // Не администратору — отказ; новой заявки — 404.
+  const no = routes({ dir, store, admin: false })
+  registerJiraShip(no.register, no.deps)
+  assert.equal((await call(no.map.get('/api/customer-form.jiraShipAttach'), 'POST', '', { session: 's1' })).status, 403)
+  assert.equal((await call(att, 'POST', '', { session: 'nope' })).status, 404)
 })
 
 test('поля команды: {{@имя}} вливает объект, имена полей с подстановкой; объекты — строкой JSON, пустые — не передаются', () => {

@@ -4,6 +4,8 @@
  *  GET  customer-form.jiraShip?session=        — что настроено, проекты, документ Confluence, итог и ход
  *  POST customer-form.jiraShip {session, project, once?} — старт workflow JiraShip («Соединить»);
  *       `once` — «Опубликовать в JIRA» во «Информации»: эпик уже есть — ссылка на него, второго нет
+ *  POST customer-form.jiraShipAttach {session} — «Прикрепить к заявке» созданное после сбоя:
+ *       эпик (и что успело создаться) фиксируется как отгрузка, повтор не нужен
  *  GET  customer-form.jiraSettings             — настройки JIRA (администратору) + шаблон по умолчанию
  *  POST customer-form.jiraSettings {…}         — сохранить настройки целиком (администратору)
  *  POST customer-form.jiraProjects             — проекты, видные подключению (администратору; через Temporal)
@@ -23,6 +25,7 @@ import {
 type Register = (route: { path: string; methods: string[]; requestBody: 'buffered'; fetch(request: Request): Promise<Response> }) => () => void
 
 export const JIRA_SHIP_ROUTE = '/api/customer-form.jiraShip'
+export const JIRA_ATTACH_ROUTE = '/api/customer-form.jiraShipAttach'
 export const JIRA_SETTINGS_ROUTE = '/api/customer-form.jiraSettings'
 export const JIRA_PROJECTS_ROUTE = '/api/customer-form.jiraProjects'
 
@@ -54,6 +57,8 @@ export interface JiraRouteDeps {
   jiraBase?(): string | undefined
   /** Заведение началось — запись в хронику цикла. */
   started?(req: JiraShipRequest): Promise<void>
+  /** «Прикрепить к заявке» созданное после сбоя: комментарий в трекер и запись в хронику цикла. */
+  attached?(req: { taskId: number; slug: string; sessionId: string }, ship: { project: string; links: Array<{ key: string; url: string; label: string }>; at: string }): Promise<void>
   now?(): string
 }
 
@@ -176,6 +181,30 @@ export function registerJiraShip(register: Register, deps: JiraRouteDeps): Array
         } catch (e) {
           return json({ error: `Не удалось начать заведение: ${(e as Error).message.slice(0, 200)}` }, 503)
         }
+      },
+    }),
+    register({
+      path: JIRA_ATTACH_ROUTE, methods: ['POST'], requestBody: 'buffered',
+      fetch: async (request) => {
+        if (!deps.isAdmin(request)) return json({ error: 'Заводить эпик в JIRA может PO или администратор портала.' }, 403)
+        const body = (await request.json().catch(() => ({}))) as { session?: unknown }
+        const sessionId = typeof body.session === 'string' ? body.session : ''
+        const req = await deps.request(sessionId)
+        if (!req) return json({ error: 'Заявка не найдена' }, 404)
+        const state = await readShipState(req.dir)
+        const current = await progressOf(state)
+        const epicKey = epicKeyOf(state, current)
+        if (!epicKey) return json({ error: 'Прикреплять нечего: эпик ещё не создан.' }, 409)
+        const run = current as { links?: JiraShipState['links']; project?: JiraProject } | undefined
+        // Что создано к моменту сбоя: ссылки хода (с адресами задач), иначе состояние заявки.
+        const links = run?.links ?? state.links ?? []
+        const project = state.project ?? run?.project
+        const storyKey = links.find((l) => l.label === 'История')?.key
+        const at = now()
+        await updateShipState(req.dir, { shippedAt: at, ...(project ? { project } : {}), epicKey, ...(storyKey ? { storyKey } : {}), links })
+        const jira = await linkShippedEpic(req.dir, epicKey, links, deps.jiraBase?.(), deps.who?.(request))
+        await deps.attached?.({ taskId: req.taskId, slug: req.slug, sessionId }, { project: project?.key ?? epicKey.replace(/-\d+$/, ''), links, at }).catch(() => undefined)
+        return json({ jira })
       },
     }),
     register({

@@ -6,6 +6,8 @@
  *  GET  customer-form.confluenceSearch?session=&q= — поиск: название, ссылка, id страницы
  *  POST customer-form.confluencePublish {session, parent} — старт workflow
  *  GET  customer-form.confluenceProgress?session= — ход отправки (query `progress` workflow)
+ *  POST customer-form.confluenceAttach {session} — «Прикрепить к заявке» чужую страницу,
+ *       о которую споткнулась отправка: ссылка в заявку как у bft_record_publication
  *
  * Поиск и отправка — только PO и администратор (`isAdmin`, как «Отгрузить в прод → JIRA»), иначе 403;
  * родители и ход открыты всем, кто видит заявку: заказчику нужна ссылка на опубликованную страницу.
@@ -14,8 +16,8 @@
  * активностях workflow (ключ публикации). Ход отправки живёт в Temporal, номер прогона —
  * в confluence-publish.json заявки: перезагрузка страницы продолжает показывать тот же ход.
  */
-import { linkedConfluence } from './request-references.js'
-import { readdir, readFile } from 'node:fs/promises'
+import { linkedConfluence, recordConfluenceReference } from './request-references.js'
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from '@temporalio/client'
 import { dataConverterFromEnv } from './temporal-codec.js'
@@ -27,6 +29,7 @@ import {
 } from './confluence-publish.js'
 import { withPinned } from './confluence-pinned.js'
 import { jiraWorkflowId } from './jira-ship.js'
+import { readConfluenceLink } from './request-links.js'
 
 type Register = (route: { path: string; methods: string[]; requestBody: 'buffered'; fetch(request: Request): Promise<Response> }) => () => void
 
@@ -152,6 +155,8 @@ export interface PublishRouteDeps {
   who?(request: Request): string | undefined
   /** Отправка началась — запись в хронику цикла заявки. */
   started?(req: PublishRequest): Promise<void>
+  /** «Прикрепить к заявке» чужую страницу: комментарий в трекер и запись в хронику цикла. */
+  attached?(req: { taskId: number; slug: string; sessionId: string }, page: { url: string; title: string; at: string }): Promise<void>
   /** Рекомендуемые страницы из «Настройки → Интеграции → Confluence» — первыми в списке. */
   pinned?(): ParentRef[]
 }
@@ -258,13 +263,15 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
         if (hit && Date.now() - hit.at < 10 * 60_000) return pin(hit.body)
         const got = await suggestions(sessionId)
         if (!got) return json({ error: 'Заявка не найдена' }, 404)
+        // Ссылка заявки — и отправки портала, и записи агента/прикрепления (confluence.json).
+        const link = await readConfluenceLink(got.req.dir)
         const body = {
           exclude: got.state.pageId ? [got.state.pageId] : [],
           configured: deps.configured() && deps.flow.enabled,
           searchable: got.searchable,
           title: got.req.title,
           current: got.state.parent ?? null,
-          published: got.state.url && got.state.publishedAt ? { url: got.state.url, at: got.state.publishedAt } : null,
+          published: link ? { url: link.url, at: link.publishedAt } : null,
           suggestions: got.top,
         }
         if (got.searchable) cache.set(sessionId, { at: Date.now(), body })
@@ -310,7 +317,8 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
         const publish: PublishRequest = { taskId: req.taskId, slug: req.slug, sessionId, parent, run, ...(linked ? { boundUrl: linked } : {}), ...(by ? { by } : {}) }
         try {
           const workflowId = await deps.flow.start(publish)
-          await updatePublishState(req.dir, { runs: run, workflowId, ...(attempt ? { attempt } : {}) })
+          // Новая попытка: страница прошлого «столкновения» больше не кандидат на прикрепление.
+          await updatePublishState(req.dir, { runs: run, workflowId, duplicate: undefined, ...(attempt ? { attempt } : {}) })
           cache.delete(sessionId)
           await deps.started?.(publish).catch(() => undefined)
           return json({ workflowId })
@@ -326,12 +334,39 @@ export function registerConfluencePublish(register: Register, deps: PublishRoute
         const req = await deps.request(sessionId)
         if (!req) return json({ error: 'Заявка не найдена' }, 404)
         const state = await readPublishState(req.dir)
+        const progress = await progressOf(state)
+        const link = await readConfluenceLink(req.dir)
         return json({
           workflowId: state.workflowId ?? null,
-          published: state.url && state.publishedAt ? { url: state.url, at: state.publishedAt } : null,
+          published: link ? { url: link.url, at: link.publishedAt } : null,
           parent: state.parent ?? null,
-          progress: (await progressOf(state)) ?? null,
+          progress: progress ?? null,
+          // Отправка споткнулась о чужую страницу — её можно прикрепить к заявке (кнопка в окне).
+          ...(progress?.status === 'failed' && state.duplicate ? { duplicate: state.duplicate } : {}),
         })
+      },
+    }),
+    register({
+      path: '/api/customer-form.confluenceAttach', methods: ['POST'], requestBody: 'buffered',
+      fetch: async (request) => {
+        if (!deps.isAdmin(request)) return json({ error: FORBIDDEN }, 403)
+        const body = (await request.json().catch(() => ({}))) as { session?: unknown }
+        const sessionId = typeof body.session === 'string' ? body.session : ''
+        const req = await deps.request(sessionId)
+        if (!req) return json({ error: 'Заявка не найдена' }, 404)
+        const state = await readPublishState(req.dir)
+        const page = state.duplicate
+        if (!page) return json({ error: 'Нет страницы, которую можно прикрепить: отправка не спотыкалась о чужую страницу.' }, 409)
+        const at = new Date().toISOString()
+        // Тот же файл, что пишет MCP bft_record_publication и confluenceFinish: список БФТ и агенты видят ссылку.
+        await writeFile(join(req.dir, 'confluence.json'), JSON.stringify({ url: page.url, at, by: deps.who?.(request) ?? 'портал', pageId: page.pageId, title: page.title }), 'utf8')
+        // Привязка «Страница Confluence» читает ту же ссылку: поле покажет прикреплённую страницу,
+        // а повторная отправка пойдёт по ней (boundUrl) — без нового столкновения.
+        await recordConfluenceReference(req.dir, page.url).catch(() => undefined)
+        await updatePublishState(req.dir, { duplicate: undefined })
+        cache.delete(sessionId)
+        await deps.attached?.({ taskId: req.taskId, slug: req.slug, sessionId }, { url: page.url, title: page.title, at }).catch(() => undefined)
+        return json({ url: page.url, title: page.title })
       },
     }),
   ]

@@ -314,6 +314,8 @@ export interface PublishState {
   publishedAt?: string
   /** sha256 последних загруженных вложений по имени: то же содержимое второй раз не грузим. */
   attachments?: Record<string, string>
+  /** Чужая страница с тем же названием (отправка на ней споткнулась): её можно прикрепить к заявке. */
+  duplicate?: { pageId: string; url: string; title: string; space: string }
 }
 
 const STATE_FILE = 'confluence-publish.json'
@@ -483,7 +485,11 @@ export function publishActivities(deps: PublishDeps): PublishActivities {
           if (same) {
             const mine = render.labels.filter((l) => l !== 'bft')
             const own = mine.length > 0 && (await client.labels(same.id)).some((l) => mine.includes(l))
-            if (!own) return fail(`В пространстве ${parent.space.key} уже есть страница «${render.title}», созданная не порталом. Переименуйте её или выберите другое пространство.`, false)
+            if (!own) {
+              // Чужую страницу не перезаписываем, но запоминаем — её можно прикрепить к заявке вместо отправки.
+              await updatePublishState(dir, { duplicate: { pageId: same.id, url: same.url, title: same.title, space: parent.space.key } })
+              return fail(`В пространстве ${parent.space.key} уже есть страница «${render.title}», созданная не порталом. Переименуйте её, выберите другое пространство или прикрепите её к заявке.`, false)
+            }
             existing = same
           }
         }
@@ -494,6 +500,7 @@ export function publishActivities(deps: PublishDeps): PublishActivities {
         await updatePublishState(dir, {
           pageId: page.id, url: page.url, title: page.title, version: page.version,
           parent: { id: parent.id, title: parent.title, space: parent.space.key, url: parent.url },
+          duplicate: undefined,
         })
         return { pageId: page.id, url: page.url, version: page.version, mode: existing ? 'update' as const : 'create' as const, title: page.title }
       })

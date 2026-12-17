@@ -25,10 +25,10 @@ export async function readConfluenceLink(dir: string): Promise<ConfluenceLink | 
   const state = await json('confluence-publish.json').catch(() => ({} as Record<string, unknown>))
   const stateUrl = http(state.url)
   if (stateUrl && str(state.publishedAt)) return { url: stateUrl, title: str(state.title), publishedAt: str(state.publishedAt) }
-  // Запись агента (MCP) — без названия страницы.
+  // Запись агента (MCP) или прикрепление существующей страницы — название, если записали.
   const record = await json('confluence.json').catch(() => ({} as Record<string, unknown>))
   const recordUrl = http(record.url)
-  if (recordUrl) return { url: recordUrl, title: null, publishedAt: str(record.at) }
+  if (recordUrl) return { url: recordUrl, title: str(record.title), publishedAt: str(record.at) }
   return null
 }
 

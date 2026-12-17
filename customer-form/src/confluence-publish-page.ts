@@ -207,7 +207,24 @@ function renderProgress(r){
     var again=el("button","cs-cf-alt","Отправить ещё раз или в другое место"); again.type="button"; again.addEventListener("click", function(){ load(); }); foot.appendChild(again);
   } else if(p.status==="failed" || p.status==="unknown"){
     var err=el("div","cs-cf-err", p.error||"Отправка не удалась."); err.id="csCfErr"; body.appendChild(err);
-    var retry=el("button","cs-cf-main","Повторить"); retry.type="button"; retry.id="csCfRetry";
+    if(r.duplicate){
+      // Отправка споткнулась о страницу, созданную не порталом: прикрепить её к заявке ссылкой.
+      var att=el("button","cs-cf-main","Прикрепить к заявке"); att.type="button"; att.id="csCfAttach";
+      att.addEventListener("click", function(){
+        att.disabled=true;
+        cfFetch("customer-form.confluenceAttach", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", accept:"application/json"}, body:JSON.stringify({session:decodeURIComponent(S)})})
+          .then(function(){
+            body.textContent=""; foot.textContent=""; readBinding();
+            var ok=el("div","cs-cf-ok"); ok.id="csCfDone"; ok.appendChild(el("div",null,"Готово — страница прикреплена к заявке, ссылка сохранена."));
+            var a=el("a",null,r.duplicate.url); a.href=r.duplicate.url; a.target="_blank"; a.rel="noopener"; ok.appendChild(a);
+            body.appendChild(ok); label("✓ Отгрузить в прод");
+            var again=el("button","cs-cf-alt","Отправить ещё раз или в другое место"); again.type="button"; again.addEventListener("click", function(){ load(); }); foot.appendChild(again);
+          })
+          .catch(function(e){ att.disabled=false; err.textContent=e.message; });
+      });
+      foot.appendChild(att);
+    }
+    var retry=el("button", r.duplicate?"cs-cf-alt":"cs-cf-main","Повторить"); retry.type="button"; retry.id="csCfRetry";
     // «unknown» — портал не достучался до Temporal: отправка, возможно, идёт — повтор только следит.
     retry.addEventListener("click", function(){ if(p.status==="unknown") watch(); else { chosen=r.parent||p.parent||chosen; attempt=null; send(); } }); foot.appendChild(retry);
     var other=el("button","cs-cf-alt","Выбрать другую страницу"); other.type="button"; other.addEventListener("click", function(){ load(); }); foot.appendChild(other);
@@ -300,8 +317,19 @@ function renderJiraProgress(j){
     var again=el("button","cs-cf-alt","Завести в другой проект"); again.type="button"; again.addEventListener("click", function(){ project=null; jira(true); }); foot.appendChild(again);
   } else if(p.status==="failed" || p.status==="unknown"){
     var err=el("div","cs-cf-err", p.error||"Заведение не удалось."); err.id="csJiraErr"; body.appendChild(err);
-    if(p.links && p.links.length){ body.appendChild(el("p","cs-cf-note","Уже создано:")); body.appendChild(linkList(p.links)); }
-    var retry=el("button","cs-cf-main","Повторить"); retry.type="button"; retry.id="csJiraRetry"; retry.addEventListener("click", function(){ project=pr.id||pr.key; connect(); }); foot.appendChild(retry);
+    if(p.links && p.links.length){
+      body.appendChild(el("p","cs-cf-note","Уже создано:")); body.appendChild(linkList(p.links));
+      // Заведение упало, а эпик (и часть шагов) уже созданы — зафиксировать как отгрузку.
+      var jatt=el("button","cs-cf-main","Прикрепить к заявке"); jatt.type="button"; jatt.id="csJiraAttach";
+      jatt.addEventListener("click", function(){
+        jatt.disabled=true;
+        cfFetch("customer-form.jiraShipAttach", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", accept:"application/json"}, body:JSON.stringify({session:decodeURIComponent(S)})})
+          .then(function(){ label("✓ Отгрузить в прод"); jira(); })
+          .catch(function(e){ jatt.disabled=false; err.textContent=e.message; });
+      });
+      foot.appendChild(jatt);
+    }
+    var retry=el("button", p.links&&p.links.length?"cs-cf-alt":"cs-cf-main","Повторить"); retry.type="button"; retry.id="csJiraRetry"; retry.addEventListener("click", function(){ project=pr.id||pr.key; connect(); }); foot.appendChild(retry);
     var other=el("button","cs-cf-alt","Выбрать другой проект"); other.type="button"; other.addEventListener("click", function(){ jira(true); }); foot.appendChild(other);
   } else foot.appendChild(el("p","cs-cf-note","Можно закрыть панель или перезагрузить страницу — заведение продолжится, ход сохранится."));
 }

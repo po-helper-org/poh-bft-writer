@@ -307,7 +307,7 @@ test('отправка: создаёт подстраницу, повторна�
   assert.deepEqual(await a1.confluenceAncestors(['100', 'x', '9999', first.page.pageId]), [{ id: '100', space: 'DEMO' }, { id: first.page.pageId, space: 'DEMO', parent: { id: '100', title: 'Раздел БФТ' } }])
 })
 
-test('страницу удалили из состояния — находит свою по названию и метке; чужая с тем же названием — отказ', async () => {
+test('страницу удалили из состояния — находит свою по названию и метке; чужая с тем же названием — отказ и кандидат на прикрепление', async () => {
   const { dir, fake, publish } = await setup()
   const first = await publish(1)
   await writeFile(join(dir, 'confluence-publish.json'), JSON.stringify({ runs: 1 }), 'utf8')
@@ -317,7 +317,19 @@ test('страницу удалили из состояния — находит
 
   fake.pages.get(first.page.pageId).labels = []
   await writeFile(join(dir, 'confluence-publish.json'), JSON.stringify({ runs: 2 }), 'utf8')
-  await assert.rejects(publish(3), (e) => e.type === 'ConfluenceRejected' && /созданная не порталом/.test(e.message))
+  await assert.rejects(publish(3), (e) => e.type === 'ConfluenceRejected' && /созданная не порталом.*прикрепите её к заявке/s.test(e.message))
+  // Чужая страница запомнена — ход отправки предложит её прикрепить к заявке.
+  const st = await readPublishState(dir)
+  assert.equal(st.duplicate.pageId, first.page.pageId)
+  assert.equal(st.duplicate.space, 'DEMO')
+  assert.equal(st.duplicate.title, first.page.title)
+  assert.match(st.duplicate.url, /^https:\/\/wiki\.example\.test\//)
+
+  // Своя страница — duplicate не остаётся от прошлого столкновения.
+  fake.pages.get(first.page.pageId).labels = ['bft', 'bft-zayavka-7']
+  const third = await publish(4)
+  assert.equal(third.page.mode, 'update')
+  assert.equal((await readPublishState(dir)).duplicate, undefined)
 })
 
 test('отказы Confluence: нет родителя — без повтора; нет ключа — без повтора; 5xx — с повтором', async () => {

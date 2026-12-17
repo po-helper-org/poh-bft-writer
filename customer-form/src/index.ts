@@ -1768,6 +1768,15 @@ export function apply(ctx: HarnessContext): void {
           if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: at },
             { eventId: `confluence:started:${req.run}`, at, actor: { kind: 'po', ...(req.by ? { name: req.by } : {}) }, kind: 'note', summary: `Отправка в Confluence подстраницей «${req.parent.title}» (Temporal: bft-${req.taskId}-confluence-${req.run})` })
         },
+        // «Прикрепить к заявке»: страница создана не порталом, но её название совпало — тот же итог,
+        // что у confluenceAnnounce (комментарий + `published` в хронике → «Оценка»), только содержимое не писали.
+        attached: async (req, page) => {
+          const ticket = await backlog.find(req.sessionId).catch(() => undefined)
+          const safe = page.url.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
+          if (ticket) await backlog.comment(ticket, `<p><strong>📘 БФТ опубликован в Confluence</strong> (страница прикреплена к заявке): <a href="${safe}">${safe}</a> (портал)</p>`)
+          if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: page.at },
+            { eventId: publishedEventId('confluence', page.at), at: page.at, actor: { kind: 'po' }, kind: 'published', summary: 'Опубликовано в Confluence', data: { target: 'confluence', url: page.url, attached: true } })
+        },
       })
       return () => offs.forEach((off) => off())
     }, 'customer-form: отправка в Confluence')
@@ -1793,6 +1802,16 @@ export function apply(ctx: HarnessContext): void {
           const at = new Date().toISOString()
           if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: at },
             { eventId: `jira:started:${req.run}`, at, actor: { kind: 'po', ...(req.by ? { name: req.by } : {}) }, kind: 'note', summary: `Заведение в JIRA, проект ${req.project.key} (Temporal: ${jiraWorkflowId(req.taskId, req.run)})` })
+        },
+        // «Прикрепить к заявке»: заведение споткнулось, но эпик (и часть шагов) уже созданы — тот же
+        // итог, что у jiraAnnounce (комментарий + `published` в хронике → «Оценка»), без нового прогона.
+        attached: async (req, ship) => {
+          const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
+          const list = ship.links.map((l) => (l.url ? `${esc(l.label)} <a href="${esc(l.url)}">${esc(l.key)}</a>` : `${esc(l.label)} ${esc(l.key)}`)).join(', ')
+          const ticket = await backlog.find(req.sessionId).catch(() => undefined)
+          if (ticket) await backlog.comment(ticket, `<p><strong>🚀 Отгружено в JIRA</strong>, проект ${esc(ship.project)}: ${list || 'задачи созданы'}; созданное прикреплено к заявке (портал)</p>`)
+          if (lifecycle.enabled) await lifecycle.record({ taskId: req.taskId, slug: req.slug, sessionId: req.sessionId, createdAt: ship.at },
+            { eventId: publishedEventId('jira', ship.at), at: ship.at, actor: { kind: 'po' }, kind: 'published', summary: `Отгружено в JIRA (${ship.project}${ship.links.length ? `: ${ship.links.map((l) => `${l.label} ${l.key}`).join(', ')}` : ''})`, data: { target: 'jira', url: ship.links[0]?.url ?? '', project: ship.project, links: ship.links, attached: true } })
         },
       })
       return () => offs.forEach((off) => off())
