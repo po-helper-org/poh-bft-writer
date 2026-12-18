@@ -602,6 +602,8 @@ export interface DeepInput {
   context: string
   /** Карта находок разведки (sources.md) — для проверок портала и метрик. */
   sourcesMd?: string
+  /** Принятый черновик «Исходной редакции БФТ» (пин в fast) — для проверок портала: его корпоративные ссылки легальны (CT002). */
+  draft?: string
   /** Карта контекста (Кортекс) — только для метрик (источник токенов). */
   contextMd?: string
   /** Сколько шла разведка по источникам — в метрики. */
@@ -665,7 +667,7 @@ export async function deepJudge(input: DeepJudgeInput, files = deepFiles(input.f
   const intake = await readIntake(input.fast)
   const anchor = await anchorOf(input.fast, input.slug)
   const primary = await readFile(input.fast.primary, 'utf8').then((t) => JSON.parse(t) as unknown, () => undefined)
-  const ctx = checkContext({ fastMd, sourcesMd: input.sourcesMd ?? '', anchor, golden: goldenCanon(golden), ...(input.po?.length ? { po: input.po } : {}), ...(intake ? { intake } : {}), ...(primary ? { primary } : {}) })
+  const ctx = checkContext({ fastMd, sourcesMd: input.sourcesMd ?? '', anchor, golden: goldenCanon(golden), ...(input.draft ? { draft: input.draft } : {}), ...(input.po?.length ? { po: input.po } : {}), ...(intake ? { intake } : {}), ...(primary ? { primary } : {}) })
   return {
     files,
     fastMd,

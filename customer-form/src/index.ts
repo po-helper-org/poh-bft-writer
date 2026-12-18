@@ -610,7 +610,7 @@ export function apply(ctx: HarnessContext): void {
         context ? `Карта контекста (память организации — указатель, не фактбаза):\n${context}` : '',
         sources ? `Корпоративные источники (Jira/Confluence — указатель со ссылками, не фактбаза):\n${sourcesForModel(sources)}` : '',
       ].filter(Boolean).join('\n\n'),
-      sourcesMd: sources, contextMd: context, ...(reconMs !== undefined ? { reconMs } : {}), po: poWords(revisionList),
+      sourcesMd: sources, contextMd: context, ...(draft ? { draft } : {}), ...(reconMs !== undefined ? { reconMs } : {}), po: poWords(revisionList),
     }
     return { input, sources, sourcesPath, context, reconMs }
   }

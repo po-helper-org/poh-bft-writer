@@ -111,6 +111,8 @@ export interface CheckContext {
   anchor?: string
   fastMd: string
   sourcesMd: string
+  /** Принятый черновик «Исходной редакции БФТ» (пин в fast): материал заявки — его корпоративные ссылки легальны (CT002). */
+  draft?: string
   /** Замечания PO (ИИ-агент правок, ADR-0021): источник риска и статуса «Зависимостей» наравне со словами заказчика. */
   po?: string[]
 }
@@ -188,7 +190,7 @@ export function parseSources(sourcesMd: string): SourceFinding[] {
   return out
 }
 
-export function checkContext(input: { fastMd: string; sourcesMd?: string; intake?: Intake; anchor?: string; primary?: unknown; golden?: string; po?: string[] }): CheckContext {
+export function checkContext(input: { fastMd: string; sourcesMd?: string; intake?: Intake; anchor?: string; primary?: unknown; golden?: string; draft?: string; po?: string[] }): CheckContext {
   const sourcesMd = input.sourcesMd ?? ''
   return {
     skeleton: parseSkeleton(input.fastMd),
@@ -197,6 +199,7 @@ export function checkContext(input: { fastMd: string; sourcesMd?: string; intake
     ...(input.primary && typeof input.primary === 'object' ? { primary: input.primary as PrimaryLike } : {}),
     ...(input.golden ? { golden: input.golden } : {}),
     ...(input.anchor ? { anchor: input.anchor } : {}),
+    ...(input.draft ? { draft: input.draft } : {}),
     ...(input.po?.length ? { po: input.po } : {}),
     fastMd: input.fastMd,
     sourcesMd,
@@ -2329,19 +2332,28 @@ const jiraTypeRule: Rule = {
   },
 }
 
-/** C5 CT002: ссылка на Jira/Confluence, которой нет среди «Ссылок для БФТ» карты находок (и в шапке fast). */
+/** C5 CT002: ссылка на Jira/Confluence, которой нет среди «Ссылок для БФТ» карты находок (в шапке fast, ссылках intake или принятой «Исходной редакции БФТ»). */
 const sourceLinkRule: Rule = {
   code: 'CT002', level: 'ERROR',
   run(doc, ctx) {
     const urls = new Set(ctx.findings.map((f) => f.url))
     const ids = new Set(ctx.findings.map((f) => f.id).filter(Boolean))
-    const allowed = `${ctx.fastMd}\n${(ctx.intake?.links ?? []).join('\n')}`
+    const allowed = [ctx.fastMd, (ctx.intake?.links ?? []).join('\n'), ctx.draft].filter(Boolean).join('\n')
+    // Ключ Jira, названный в материалах заявки текстом («Jira UMC-211» в принятой «Исходной
+    // редакции БФТ»), — не выдумка: ссылку по /browse/<ключ> модель собирает на хосте карты.
+    const hosts = new Set([...ctx.findings.filter((f) => f.kind === 'jira').map((f) => f.url), ...[...allowed.matchAll(/https?:\/\/[^\s)]+\/browse\/[A-Z][A-Z0-9_]+-\d+/g)].map((m) => m[0])]
+      .map((u) => /^https?:\/\/([^/]+)/.exec(u)?.[1]).filter(Boolean) as string[])
+    const knownKey = (url: string) => {
+      const key = JIRA_KEY_OF(url)
+      const host = /^https?:\/\/([^/]+)/.exec(url)?.[1]
+      return !!key && !!host && hosts.has(host) && new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9])`).test(allowed)
+    }
     const out: Omit<CheckFinding, 'code' | 'level'>[] = []
     for (const section of canonSections(doc)) {
       for (let i = section.start; i < section.end; i++) {
         for (const m of (doc.lines[i] ?? '').matchAll(MD_LINK)) {
           const url = m[2]!
-          if (!CORP_URL.test(url) || urls.has(url) || ids.has(linkId(url) ?? '\0') || allowed.includes(url)) continue
+          if (!CORP_URL.test(url) || urls.has(url) || ids.has(linkId(url) ?? '\0') || allowed.includes(url) || knownKey(url)) continue
           out.push({ message: `ссылка ${url} не из карты находок — ставь только «Ссылку для БФТ» находки дословно`, ...at(i, section.title) })
         }
       }

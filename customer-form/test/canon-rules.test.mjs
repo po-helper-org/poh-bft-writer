@@ -268,6 +268,16 @@ test('проверки портала: SK001, CT001, CT002, CV001 — ERROR; CV0
   assert.ok(errors.some((e) => e.code === 'CV001' && e.message.includes('уведомление')))
 })
 
+test('CT002: корпоративная ссылка из принятого черновика «Исходной редакции БФТ» — легальна, не ERROR', () => {
+  const doc = CANON.replace('| Сроки брони | не обсуждалось |', '| Внешнее | [Jira ZZZ-1](https://jira.test/browse/ZZZ-1) | R2 | Jira |\n| Сроки брони | не обсуждалось |')
+  assert.ok(check(doc, ctxOf()).errors.some((e) => e.code === 'CT002' && e.message.includes('ZZZ-1')), 'без черновика — не из карты находок')
+  const draft = '## Якоря истины\n\nИ3. Границы каталога сверены с Jira ZZZ-1: сгрузка метаданных.\n'
+  assert.ok(!check(doc, ctxOf({ draft })).errors.some((e) => e.code === 'CT002' && e.message.includes('ZZZ-1')), 'ключ из черновика, ссылка по /browse/<ключ> хоста карты — легальна')
+  const alien = CANON.replace('| Сроки брони | не обсуждалось |', '| Внешнее | [Jira ZZZ-1](https://jira.other/browse/ZZZ-1) | R2 | Jira |\n| Сроки брони | не обсуждалось |')
+  assert.ok(check(alien, ctxOf({ draft })).errors.some((e) => e.code === 'CT002' && e.message.includes('ZZZ-1')), 'чужой домен — по-прежнему ERROR')
+  assert.ok(check(doc, ctxOf({ draft })).errors.some((e) => e.code === 'CT002' && e.message.includes('pageId=99')), 'ключа pageId=99 в материалах нет — ERROR')
+})
+
 test('CT003: открытая «Ошибка» той же функции не в «Рисках» — ERROR с готовой строкой (мягкая на последней попытке); DUP001 — только отчёт', () => {
   const bug = SOURCES.replace('Тип: Задача', 'Тип: Ошибка (дефект)')
   const doc = CANON.replace('| Пересечение с [Jira LIB-7](https://jira.test/browse/LIB-7) |', '| Пересечение |')
