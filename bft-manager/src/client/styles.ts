@@ -201,6 +201,7 @@ a.bm-hbtn { text-decoration: none; }
   font: inherit; font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-3); text-decoration: none; }
 button.bm-chip { cursor: pointer; }
+.bm-chip--wide { max-width: 100%; }
 .bm-chip--bft { color: var(--dsw-alias-brand-primary); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent); }
 button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand-primary) 20%, transparent); }
 .bm-chip--missing { color: var(--dsw-alias-state-warn-primary); background: none; box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--dsw-alias-state-warn-primary) 60%, transparent); }
@@ -229,7 +230,7 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-detail .bm-dbody { flex: 1; min-height: 0; overflow: auto; }
 .bm-dbody--doc { position: relative; }
 .bm-info-downloads { display:flex; flex-wrap:wrap; gap:6px 14px; }
-/* «Заявка»: бриф слева, управление справа. */
+/* Вкладка «БФТ»: документ (или путь в диалог DeepSeek) слева, панель справа. */
 .bm-split { display: flex; gap: 12px; padding: 0 16px 16px; box-sizing: border-box; overflow: hidden !important; }
 .bm-split-main { flex: 1; min-width: 0; display: flex; border-radius: 16px; overflow: hidden; background: #fff; box-shadow: 0 0 0 1px var(--dsw-alias-border-l1); }
 .bm-split-side { flex: 0 0 380px; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
@@ -247,14 +248,14 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-info--col .bm-row-main, .bm-info--col .bm-tl-body { overflow-wrap: anywhere; word-break: normal; }
 .bm-info--col .bm-info-side { position: static; }
 .bm-info--col .bm-kv { grid-template-columns: 110px minmax(0, 1fr); }
-.bm-brief { flex: 1; overflow-y: auto; padding: 24px 40px; color: #161618; }
-.bm-brief h1 { margin: 4px 0 16px; font-size: 28px; }
-.bm-kicker { font-size: 13px; color: #7a7a82; }
-/* «БФТ»: пустое состояние и работа агента. */
-.bm-bftempty { max-width: 960px; margin: 0 auto; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+/* «БФТ» без сгенерированного документа — путь в диалог DeepSeek; черновик заявки смотрят на месте. */
+.bm-bftempty { max-width: 560px; margin: auto; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+.bm-bftempty h2 { margin: 0; font-size: 24px; }
+.bm-bftempty p:not(.bm-err) { margin: 0; color: var(--dsw-alias-label-secondary); line-height: 1.5; }
+.bm-nobft-links { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 10px; }
 .bm-draft-preview { display:flex; flex-direction:column; width:100%; height:100%; min-height:0; }
 .bm-draft-preview iframe { flex:1; min-height:0; }
-.bm-bftempty h2 { margin: 0; font-size: 24px; }
+.bm-preview-bar { display: flex; flex: none; align-items: center; gap: 10px; margin: 0; padding: 8px 12px; font-size: 13px; color: var(--dsw-alias-label-secondary); }
 .bm-err { color: var(--dsw-alias-state-error-primary); font-size: 13px; margin: 0; }
 @media (max-width: 860px) { .bm-split { flex-direction: column; overflow-y: auto !important; } .bm-split-side { flex: none; } .bm-split-main { min-height: 70vh; } }
 .bm-running { display: flex; flex: 1; min-width: 0; height: 100%; gap: 12px; padding: 0 16px 16px; box-sizing: border-box; }
@@ -311,8 +312,6 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-panel { padding: 12px 16px 14px; border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
 .bm-panel-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .bm-panel-title .bm-muted { font-weight: 400; }
-.bm-p { margin: 0; }
-.bm-prose { font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bm-kv { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; min-height: 28px; }
 .bm-kv-k { color: var(--dsw-alias-label-caption); }
 .bm-kv-v { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -405,21 +404,15 @@ button.bm-chip--bft:hover { background: color-mix(in srgb, var(--dsw-alias-brand
 .bm-side-nav { display:flex;gap:3px;padding:3px;border-radius:9px;background:var(--dsw-alias-bg-layer-1); }
 .bm-side-nav button { flex:1;padding:8px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer; }
 .bm-side-nav button[aria-pressed=true] { background:var(--dsw-alias-bg-layer-3);color:inherit; }
-.bm-split-side .bm-side-chat { display:flex;flex:1;min-height:0;flex-direction:column;gap:6px; }
-.bm-side-chat[hidden] { display:none; }
-.bm-agent-slot,.bm-thread { flex:1;min-height:0;overflow:auto; }
-.bm-agent-slot { display:flex; }
-.bm-thread { display:flex;flex-direction:column;gap:10px;padding:8px 4px; }
-.bm-message,.bm-resource { border-radius:12px;padding:10px 12px;background:var(--dsw-alias-bg-layer-1);color:inherit;font:inherit;overflow-wrap:anywhere; }
-.bm-message { white-space:pre-wrap;align-self:flex-start;max-width:92%; }
-.bm-message--user { align-self:flex-end;background:#264a72;color:#fff; }
+.bm-split-side .bm-side-agent { display:flex;flex:1;min-height:0;flex-direction:column;gap:6px; }
+.bm-side-agent[hidden] { display:none; }
+.bm-agent-slot { flex:1;min-height:0;overflow:auto;display:flex; }
+.bm-resource { border-radius:12px;padding:10px 12px;background:var(--dsw-alias-bg-layer-1);color:inherit;font:inherit;overflow-wrap:anywhere; }
 .bm-resource-list,.bm-side-info { display:flex;flex-direction:column;gap:10px; }
 .bm-resource { display:block;text-decoration:none;border:1px solid var(--dsw-alias-border-l1);text-align:left;cursor:pointer; }
 .bm-resource small { display:block;margin-top:4px;color:var(--dsw-alias-label-secondary); }
 .bm-side-info .bm-info--col { display:flex;flex-direction:column;padding:0; }
-.bm-compose { display:flex;align-items:flex-end;gap:6px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:8px; }
-.bm-compose textarea { flex:1;min-width:0;background:transparent;color:inherit;resize:vertical;border:0;font:inherit; }
-@media(max-width:860px){.bm-side-chat{height:65vh;min-height:320px!important}.bm-split-side{overflow:visible}}
+@media(max-width:860px){.bm-split-side{overflow:visible}}
 
 .bm-detail-drawer[hidden] { display:none; }
 .bm-detail-drawer { overflow:hidden;border-left:1px solid var(--dsw-alias-border-l1);padding-left:12px; }

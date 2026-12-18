@@ -585,6 +585,19 @@ export function openTarget(card: Pick<Card, 'id' | 'url' | 'links'>, sessions: R
   return { kind: 'none' }
 }
 
+/**
+ * Куда ведёт вкладка «БФТ», пока полная БФТ не сгенерирована: в обычный диалог DeepSeek.
+ * У заявки есть сессия портала — в неё (src-… из воронки DSH заводит под тем же id: dialog.ts);
+ * заявку в диалоге не описывали (задача из трекера) или её ведёт внешний агент через MCP — новая сессия.
+ */
+export type DialogTarget = { kind: 'session'; sessionId: string; href: string } | { kind: 'new'; href: string }
+export const NEW_SESSION_PATH = '/'
+export function dialogTarget(sessionId: string | undefined): DialogTarget {
+  return sessionId && !sessionId.startsWith('mcp-')
+    ? { kind: 'session', sessionId, href: `./?session=${encodeURIComponent(sessionId)}` }
+    : { kind: 'new', href: NEW_SESSION_PATH }
+}
+
 /** Ответ портала customer-form.bftList → taskId → сессия. */
 export function sessionsOf(list: unknown): Map<number, string> {
   const items = (list as { items?: Array<{ taskId?: unknown; sessionId?: unknown }> } | null)?.items ?? []
@@ -738,9 +751,10 @@ export function cardView(kind: BoardKind, card: Card, portal: Pick<PortalItem, '
 
 export type Tab = 'requests' | 'board' | 'classify' | 'quarter'
 
-/** Раздел детальной страницы: вкладки «Заявка · БФТ · BPX · Планирование» и полная карта Blueprint. */
-export type Section = 'request' | 'bft' | 'bpx' | 'plan' | 'blueprint'
-export const SECTIONS: readonly Section[] = ['request', 'bft', 'bpx', 'plan', 'blueprint']
+/** Раздел детальной страницы: вкладки «БФТ · BPX · Планирование» и полная карта Blueprint.
+ *  Вкладки «Заявка» нет: её сайдбар — «Информация» во вкладке «БФТ», бриф и чат заявки — в диалоге DeepSeek. */
+export type Section = 'bft' | 'bpx' | 'plan' | 'blueprint'
+export const SECTIONS: readonly Section[] = ['bft', 'bpx', 'plan', 'blueprint']
 
 /** Адрес страницы: раздел и, если открыта карточка, номер задачи и вкладка. */
 export interface Route { tab: Tab; taskId?: number; section?: Section }
@@ -749,7 +763,8 @@ export interface Route { tab: Tab; taskId?: number; section?: Section }
  * #bft, #bft/classify → «Классификация» (ADR-0033; старый #bft/requests без номера — туда же:
  * «Сбор идей» убран, заявки живут в «Inbox» и в «Проработке БФТ»); #bft/board → доска БФТ;
  * #bft/quarter → квартальный план; #bft/requests/12, #bft/board/40 → детальная страница задачи,
- * #bft/board/40/bpx — её вкладка (…/blueprint — полная карта Blueprint). Иначе страница закрыта.
+ * #bft/board/40/bpx — её вкладка (…/blueprint — полная карта Blueprint; старый …/request — тоже БФТ:
+ * вкладка «Заявка» убрана). Иначе страница закрыта.
  */
 export function parseRoute(hash: string): Route | null {
   if (/^#bft(?:\/classify|\/requests)?\/?$/.test(hash)) return { tab: 'classify' }
@@ -758,6 +773,7 @@ export function parseRoute(hash: string): Route | null {
   if (!m) return null
   const tab: Tab = m[1] === 'board' ? 'board' : 'requests'
   if (!m[2]) return { tab: m[1] === 'board' ? 'board' : 'classify' }
+  if (m[3] === 'request') return { tab, taskId: Number(m[2]), section: 'bft' }
   const section = SECTIONS.find((x) => x === m[3])
   if (m[3] && !section) return null
   return section ? { tab, taskId: Number(m[2]), section } : { tab, taskId: Number(m[2]) }
@@ -779,9 +795,6 @@ export const FUNNELS: readonly { tab: Tab; label: string }[] = [
   { tab: 'quarter', label: 'Квартальный план' },
 ]
 export const funnelLabel = (tab: Tab): string => FUNNELS.find((f) => f.tab === tab)?.label ?? 'Управление БФТ'
-
-/** Вкладка детальной страницы по умолчанию: у БФТ — документ, у запроса — сама заявка. */
-export const defaultSection = (kind: BoardKind): Section => (kind === 'bft' ? 'bft' : 'request')
 
 /** Задача по номеру: сначала на доске раздела, затем на соседней (ссылка могла устареть). */
 export function findCard(data: Pick<Overview, 'requests' | 'bft'>, tab: Tab, id: number): { kind: BoardKind; card: Card } | undefined {

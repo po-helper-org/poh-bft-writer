@@ -58,5 +58,7 @@ test('во вкладке БФТ доступна редакция до согл
   assert.deepEqual(docs.target, target)
   assert.equal(bftChipOf(undefined, docs).text, 'БФТ · черновик')
   assert.equal(new URL(portalPath(docs.target.url), 'https://portal.example/bft/#bft/requests/29/bft').href, 'https://portal.example/bft' + target.url)
-  assert.match(detail, /<iframe[^>]+src=\{portalPath\(docs\.target\.url\)\}/)
+  // Полной БФТ нет — вкладка ведёт в диалог DeepSeek, а черновик открывается с той же плашки на месте.
+  assert.match(detail, /src=\{portalPath\(docs\.target\.url\)\}/)
+  assert.match(detail, /onPreview\('target'\)[^\n]*Целевой БФТ · черновик/)
 })

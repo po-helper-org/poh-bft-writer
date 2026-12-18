@@ -1,22 +1,23 @@
 /**
- * Карточка заявки: бриф или полный БФТ, статус и две панели по запросу.
- * Чат брифа связан с сессией DSH, чат полного документа — с агентом точечных правок.
- * «Информация» объединяет внешние связи, заказчика и участников.
+ * Карточка заявки: полный БФТ, статус и панель по запросу.
+ * С БФТ панель — ИИ-агент правок документа; пока БФТ не сгенерирована — путь в обычный диалог
+ * DeepSeek (сессия заявки или новая). «Информация» объединяет внешние связи, заказчика, участников
+ * и документы заявки.
  */
-import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import {
-  linkedBftNote, openTarget, plainText, portalPath, shortWhen, REQUEST_REFRESH_MS, ROLES, STATUS_NEEDS_ASSIGNEE,
-  type BoardKind, type Section, type Card, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite,
+  dialogTarget, linkedBftNote, openTarget, portalPath, shortWhen, REQUEST_REFRESH_MS, ROLES, STATUS_NEEDS_ASSIGNEE,
+  type BoardKind, type DocTone, type Section, type Card, type Overview, type PortalItem, type RequestDocs, type RoleKey, type SessionInfoLite,
 } from '../model.js'
+import { dialogHref, type GetChatSessions } from '../dialog.js'
 import { DocumentAgent } from './DocumentAgent.js'
 import { DeleteButton } from './DeleteButton.js'
 import { RequestLinks } from './RequestLinks.js'
-import { SessionChat, type GetChatSessions } from './SessionChat.js'
 import { AgentButton, BlueprintPage, BpxEmpty, IconButton, IconSend, Spark } from './chrome.js'
 import { IconBack, IconExternal } from './icons.js'
 import { moveChoices, type FunnelCard } from '../funnel.js'
 import { CardMenu, PersonPicker, StatusTag } from './parts.js'
-import { loadDeepStatus, loadRequestDocs, loadRequestInfo, portalAdmin, portalHref, startDeep, type BuildStatus } from './portalApi.js'
+import { goPortal, loadDeepStatus, loadRequestDocs, loadRequestInfo, portalAdmin, portalHref, startDeep, type BuildStatus } from './portalApi.js'
 
 /**
  * Сведения заявки из портала: «Информация» (sessionInfo), связанные документы и хроника.
@@ -154,7 +155,7 @@ function PrepareBrief({ taskId, revision, onReady }: { taskId: number; revision?
     {error && <p className="bm-err" role="alert">{error}</p>}</div>
 }
 
-function ApproveBrief({ sessionId, onApproved }: { sessionId: string; onApproved(): void }) {
+function ApproveBrief({ sessionId, onApproved, className = 'bm-chip bm-chip--wide' }: { sessionId: string; onApproved(): void; className?: string }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   async function approve() {
@@ -171,16 +172,17 @@ function ApproveBrief({ sessionId, onApproved }: { sessionId: string; onApproved
       setError(e instanceof Error ? e.message : 'Не удалось согласовать требования')
     } finally { setBusy(false) }
   }
-  return <div><button className="bm-chip" type="button" disabled={busy} onClick={approve}>{busy ? 'Запускаем сборку…' : 'Согласовать и собрать полный БФТ'}</button>
+  return <div><button className={className} type="button" disabled={busy} onClick={approve}>{busy ? 'Запускаем сборку…' : 'Согласовать и собрать полный БФТ'}</button>
     {error && <p role="alert">{error}</p>}</div>
 }
 
 const SECTION_TABS: readonly { value: Section; label: string }[] = [
-  { value: 'request', label: 'Заявка' },
   { value: 'bft', label: 'БФТ' },
   { value: 'bpx', label: 'BPX' },
   { value: 'plan', label: 'Планирование' },
 ]
+
+const downloadLabel = (format: string): string => format === 'docx' ? 'Word (.docx)' : format === 'md' ? 'Markdown (.md)' : format.toUpperCase()
 
 export function Detail({ getSessions, kind, card, funnelCard, onStage, data, portal, portalLoaded, sessions, section, onSection, onBack, onDeleted, onOpenTask, onMove, onRole }: {
   getSessions: GetChatSessions
@@ -218,32 +220,48 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
   const fast = portal?.artifacts.find((a) => a.kind === 'fast')
   const deep = portal?.artifacts.find((a) => a.kind === 'deep' && a.downloads?.length)
   const deepStage = docs?.deep.stage ?? (deep ? 'ready' : 'none')
-  const downloads = section === 'request' ? fast?.downloads ?? [] :
-    docs ? docs.deep.downloads.map(d => ({ ...d, url: portalPath(d.url) })) : deep?.downloads ?? []
+  const fastUrl = fast ? portalPath(fast.url) : docs?.fast.url ? portalPath(docs.fast.url) : undefined
+  const fastDownloads = fast?.downloads ?? []
+  const deepDownloads = docs ? docs.deep.downloads.map(d => ({ ...d, url: portalPath(d.url) })) : deep?.downloads ?? []
   const approvedAt = docs?.fast.at ?? detail.info?.bftFast?.approvedAt
   const statuses = moveChoices(funnelCard)
   const title = card.title.replace(/^Проработка БФТ:\s*/, '')
-  const chatHref = target.kind === 'chat' ? portalHref(target.href) : undefined
   const bridge = useEmbedBridge()
   const generation = useGeneration(section === 'bft' ? sessionId : undefined)
   const polledStage = generation.status?.stage
   const stage = polledStage && polledStage !== 'none' ? polledStage : deepStage
   const running = generation.starting || stage === 'building' || stage === 'rebuilding'
   const docUrl = deep?.url ?? (stage === 'ready' && sessionId ? portalPath(docs?.deep.url ?? `api/customer-form.bftFast?session=${encodeURIComponent(sessionId)}`) : undefined)
-  const showDoc = section === 'bft' && stage === 'ready' && !!docUrl && !running
+  // Полная БФТ собрана — вкладка показывает документ; нет — ведёт в обычный диалог DeepSeek.
+  const hasDocument = stage === 'ready' && !!docUrl && !running
+  const showDoc = section === 'bft' && hasDocument
+  const generationError = generation.error || generation.status?.error
   const [agentHidden, setAgentHidden] = useState(true)
   const writeFull = () => { setAgentHidden(false); void generation.write() }
   const formTotals = bridge.state.questions ?? (docs?.form ? { answered: docs.form.answered, total: docs.form.total } : null)
   const openQuestions = formTotals ? formTotals.total - formTotals.answered : 0
 
-  const [side, setSide] = useState<'chat' | 'info' | null>(null)
-  const [briefFrame, setBriefFrame] = useState<HTMLIFrameElement | null>(null)
-  const openChat = useCallback(() => setSide('chat'), [])
+  const dialog = dialogTarget(sessionId)
+  const [dialogBusy, setDialogBusy] = useState(false)
+  const [dialogError, setDialogError] = useState('')
+  const toDialog = async () => {
+    setDialogBusy(true)
+    setDialogError('')
+    try { goPortal(await dialogHref(getSessions, sessionId)) }
+    catch (e) { setDialogError(e instanceof Error ? e.message : String(e)) }
+    finally { setDialogBusy(false) }
+  }
+  // Документ заявки (первичные требования, черновик) открыли посмотреть — на месте, до возврата.
+  const [preview, setPreview] = useState<'fast' | 'target' | null>(null)
+  useEffect(() => { setPreview(null) }, [section])
+
+  const [side, setSide] = useState<'agent' | 'info' | null>(null)
   const agent = () => {
-    if (section === 'bft' && running) { setSide(null); setAgentHidden(!agentHidden) }
-    else if (section === 'request' || section === 'bft') setSide(current => current === 'chat' ? null : 'chat')
-    else if (sessionId) { setSide('chat'); onSection('request') }
-    else onSection('bft')
+    // Из BPX и «Планирования» — к документу: с БФТ открываем агента правок, без неё — в диалог.
+    if (section !== 'bft') { onSection('bft'); if (hasDocument) setSide('agent'); else if (!running) void toDialog(); return }
+    if (running) { setSide(null); setAgentHidden(!agentHidden) }
+    else if (showDoc) setSide(current => current === 'agent' ? null : 'agent')
+    else void toDialog()
   }
 
   return (
@@ -259,7 +277,7 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
         )}
         <span className="bm-spacer" />
         {section === 'bft' && sessionId && !running && !showDoc && docs?.fast.tone === 'wait' &&
-          <ApproveBrief sessionId={sessionId} onApproved={() => setBriefVersion(v => v + 1)} />}
+          <ApproveBrief className="bm-hbtn" sessionId={sessionId} onApproved={() => setBriefVersion(v => v + 1)} />}
         {section === 'bft' && sessionId && !running && !showDoc && docs?.target && docs.fast.tone === 'idle' &&
           <PrepareBrief key={requestId} taskId={requestId} revision={docs.target.revision} onReady={() => setBriefVersion(v => v + 1)} />}
         {section === 'bft' && docs?.fast.tone === 'ok' && sessionId && !running && !showDoc &&
@@ -280,7 +298,7 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
             <IconButton label="Скачать Blueprint — появится, когда Blueprint соберут" disabled><span aria-hidden>⤓</span></IconButton>
           </>
         ) : null}
-        {(section === 'request' || section === 'bft') && <>
+        {section === 'bft' && <>
           <CardMenu statuses={statuses} current={funnelCard.status} onSelect={onStage} anchor={toggle => (
             <button type="button" className="bm-hbtn bm-stage" aria-label={`Изменить статус: ${funnelCard.status}`} onClick={toggle}>
               <StatusTag status={funnelCard.status} /><span aria-hidden>▾</span>
@@ -290,58 +308,35 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden><circle cx="12" cy="12" r="9" /><path d="M12 11v6m0-10v2" /></svg>
           </IconButton>
         </>}
-        <AgentButton onClick={agent} active={section === 'bft' && running ? !agentHidden : (section === 'request' || showDoc) && side === 'chat'} title={running && section === 'bft' ? 'Ход генерации БФТ' : showDoc ? 'ИИ-агент правок документа' : chatHref ? 'ИИ-агент — в чате заявки' : 'ИИ-агент'} />
+        <AgentButton onClick={agent} active={section === 'bft' && running ? !agentHidden : showDoc && side === 'agent'}
+          title={section === 'bft' && running ? 'Ход генерации БФТ' : hasDocument ? 'ИИ-агент правок документа' : dialog.kind === 'session' ? 'Диалог DeepSeek по заявке' : 'Диалог DeepSeek — новая сессия'} />
       </header>
 
-      {section === 'request' || section === 'bft' ? (
+      {section === 'bft' ? (
         <div className="bm-dbody bm-split" role="tabpanel">
-          <div className={'bm-split-main' + (section === 'bft' ? ' bm-preview' : '')}>
-            {section === 'request' && (fast
-              ? <iframe key={briefVersion} ref={setBriefFrame} data-bft-brief className="bm-docframe" src={withEmbed(fast.url)} title={`Бриф заявки #${card.id}`} />
-              : (
-                <div className="bm-brief">
-                  <div className="bm-kicker">#{card.id} · {funnelCard.status}</div>
-                  <h1>{title}</h1>
-                  {plainText(card.description) ? <div className="bm-prose">{plainText(card.description)}</div> : <p className="bm-muted bm-p">{sessionId ? 'Бриф появится, когда модель соберёт первичные требования из диалога с заказчиком.' : 'Задачу завели не через диалог заказчика — брифа в портале у неё нет.'}</p>}
-                </div>
-              ))}
-            {section === 'bft' && (showDoc && docUrl
-            ? (
-              <iframe ref={bridge.ref} className="bm-docframe" src={withEmbed(docUrl) + '&agentDock=1'} title={`${deep?.label ?? 'Полный БФТ'} — заявка #${card.id}`} />
-            )
-            : running && sessionId
-              ? <BftRunning status={generation.starting ? undefined : generation.status} starting={generation.starting} hidden={agentHidden} disconnected={generation.disconnected} />
-              : docs?.fast.tone === 'wait' && docs.fast.url
-                ? <iframe className="bm-docframe" src={withEmbed(portalPath(docs.fast.url))} title={`Первичные требования для согласования · №${requestId}`} />
-              : docs?.target
-                ? <div className="bm-draft-preview">
-                  {(generation.error || generation.status?.error) && <p className="bm-err" role="alert">{generation.error || generation.status?.error}</p>}
-                  <iframe className="bm-docframe" src={portalPath(docs.target.url)} title={`Целевой БФТ · черновик — заявка #${requestId}`} />
-                </div>
-                : !portalLoaded || (sessionId && !docs && !deep && (detail.loading || !generation.status))
-                  ? <p className="bm-muted" role="status">Проверяем доступность БФТ…</p>
-                  : <div className="bm-bftempty">
-                    {docs?.fast.tone === 'progress' ? <h2>Готовим первичные требования…</h2> : docs?.fast.tone === 'ok' ? <>
-                      <h2>{stage === 'failed' ? 'Сборка полного БФТ прервалась' : 'Первичные требования согласованы'}</h2>
-                      {(generation.error || generation.status?.error) && <p className="bm-err" role="alert">{generation.error || generation.status?.error}</p>}
-                    </> : <>
-                      <h2>Первичные требования</h2>
-                      <p>Портал подготовит требования по материалам заявки. После проверки можно запустить сборку полного БФТ.</p>
-                      {sessionId ? <PrepareBrief key={requestId} taskId={requestId} onReady={() => setBriefVersion(v => v + 1)} />
-                        : <p className="bm-muted">У заявки нет связанной сессии портала.</p>}
-                    </>}
-                  </div>)}
+          <div className="bm-split-main bm-preview">
+            {showDoc && docUrl
+              ? <iframe ref={bridge.ref} className="bm-docframe" src={withEmbed(docUrl) + '&agentDock=1'} title={`${deep?.label ?? 'Полный БФТ'} — заявка #${card.id}`} />
+              : running && sessionId
+                ? <BftRunning status={generation.starting ? undefined : generation.status} starting={generation.starting} hidden={agentHidden} disconnected={generation.disconnected} />
+                : preview === 'fast' && fastUrl
+                  ? <DocPreview key={briefVersion} title="Первичные требования" src={withEmbed(fastUrl)} onBack={() => setPreview(null)} />
+                  : preview === 'target' && docs?.target
+                    ? <DocPreview key={briefVersion} title="Целевой БФТ · черновик" src={portalPath(docs.target.url)} onBack={() => setPreview(null)} />
+                    : !portalLoaded || (sessionId && !docs && !deep && (detail.loading || !generation.status))
+                      ? <p className="bm-muted" role="status">Проверяем доступность БФТ…</p>
+                      : <NoBft sessionId={sessionId} stage={stage} fastTone={docs?.fast.tone} fastUrl={fastUrl} targetUrl={docs?.target?.url} error={generationError}
+                        onDialog={() => void toDialog()} dialogBusy={dialogBusy} dialogError={dialogError} onPreview={setPreview}>
+                        {sessionId && !fastUrl && docs?.fast.tone !== 'progress' && !(docs?.target && docs.fast.tone === 'idle') &&
+                          <PrepareBrief key={requestId} taskId={requestId} onReady={() => setBriefVersion(v => v + 1)} />}
+                      </NoBft>}
           </div>
-          <aside className="bm-split-side bm-detail-drawer" aria-label={side === 'info' ? 'Информация о заявке' : 'Чат заявки'} hidden={!side}>
+          <aside className="bm-split-side bm-detail-drawer" aria-label={side === 'info' ? 'Информация о заявке' : 'ИИ-агент правок документа'}
+            hidden={!side || (side === 'agent' && !showDoc)}>
             {side === 'info' && <header className="bm-drawer-head"><strong>Информация</strong>
               <button type="button" className="bm-chip" aria-label="Закрыть панель" onClick={() => setSide(null)}>×</button>
             </header>}
-            <div className="bm-side-chat" hidden={side !== 'chat'}>
-              {showDoc ? <DocumentAgent frame={bridge.frame} /> : sessionId ? <>
-                {section === 'request' && deepStage === 'ready' && <button type="button" className="bm-resource" onClick={() => onSection('bft')}>Перейти к правкам полного БФТ →</button>}
-                <SessionChat frame={briefFrame} onCompose={openChat} key={sessionId} sessionId={sessionId} getSessions={getSessions} onFinished={() => setBriefVersion(v => v + 1)} />
-              </> : <p className="bm-muted">К этой задаче не привязана сессия DSH.</p>}
-            </div>
+            {showDoc ? <div className="bm-side-agent" hidden={side !== 'agent'}><DocumentAgent frame={bridge.frame} /></div> : null}
             {side === 'info' && <div className="bm-request-info">
               {funnelCard.status === 'CANCELED' && funnelCard.funnelMark?.reason && <div className="bm-ref-row">
                 <span className="bm-ref-label">Причина отмены</span><span className="bm-cancel-reason">{funnelCard.funnelMark.reason}</span>
@@ -361,13 +356,14 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
               {docs?.target && <a className="bm-resource" href={portalPath(docs.target.url)} target="_blank" rel="noreferrer">Открыть целевой БФТ · черновик</a>}
               {approvedAt && <div className="bm-ref-row"><span className="bm-ref-label">Первичные требования согласованы</span><time dateTime={approvedAt}>{shortWhen(approvedAt)}</time></div>}
               {sessionId && docs?.fast.tone === 'wait' && <ApproveBrief key={sessionId} sessionId={sessionId} onApproved={() => setBriefVersion(v => v + 1)} />}
-              {fast && sessionId && <button type="button" className="bm-chip" onClick={() => {
-                onSection(deepStage === 'ready' ? 'bft' : 'request')
-                openChat()
-              }}>Добавить требования</button>}
-              {downloads.length > 0 && <div className="bm-ref-row">
-                <span className="bm-ref-label">{section === 'request' ? 'Скачать первичные требования' : 'Скачать полный БФТ'}</span>
-                <div className="bm-info-downloads">{downloads.map(d => <a key={d.format} href={d.url} download>{d.format === 'docx' ? 'Word (.docx)' : d.format === 'md' ? 'Markdown (.md)' : d.format.toUpperCase()}</a>)}</div>
+              {fast && sessionId && <button type="button" className="bm-chip" onClick={() => { if (showDoc) setSide('agent'); else void toDialog() }}>Добавить требования</button>}
+              {fastDownloads.length > 0 && <div className="bm-ref-row">
+                <span className="bm-ref-label">Скачать первичные требования</span>
+                <div className="bm-info-downloads">{fastDownloads.map(d => <a key={d.format} href={d.url} download>{downloadLabel(d.format)}</a>)}</div>
+              </div>}
+              {deepDownloads.length > 0 && <div className="bm-ref-row">
+                <span className="bm-ref-label">Скачать полный БФТ</span>
+                <div className="bm-info-downloads">{deepDownloads.map(d => <a key={d.format} href={d.url} download>{downloadLabel(d.format)}</a>)}</div>
               </div>}
               <details><summary>Участники и связи</summary>
                 {ROLES.map(r => {
@@ -396,6 +392,60 @@ export function Detail({ getSessions, kind, card, funnelCard, onStage, data, por
             : <div className="bm-empty"><b>Планирования нет</b><span>Задачу завели не через диалог заказчика — заметки и доски декомпозиции у неё нет.</span></div>}
         </div>
       ) : null}
+    </div>
+  )
+}
+
+/**
+ * Вкладка «БФТ», пока полной БФТ нет: бриф заявки не дублируем — ведём в обычный диалог DeepSeek
+ * (сессия заявки или новая), документы заявки — посмотреть на месте, не уходя с доски.
+ */
+function NoBft({ sessionId, stage, fastTone, fastUrl, targetUrl, error, onDialog, dialogBusy, dialogError, onPreview, children }: {
+  sessionId: string | undefined
+  stage: string
+  fastTone: DocTone | undefined
+  fastUrl: string | undefined
+  targetUrl: string | undefined
+  error: string | undefined
+  onDialog(): void
+  dialogBusy: boolean
+  dialogError: string
+  onPreview(target: 'fast' | 'target'): void
+  children?: ReactNode
+}): ReactElement {
+  const dialog = dialogTarget(sessionId)
+  const heading = stage === 'failed' ? 'Сборка полного БФТ прервалась' : fastTone === 'ok' ? 'Первичные требования согласованы'
+    : fastTone === 'progress' ? 'Готовим первичные требования…' : 'БФТ ещё не сгенерирована'
+  const note = !sessionId ? 'Заявку ещё не описывали в диалоге с DeepSeek — начните с новой сессии.'
+    : stage === 'failed' ? 'Запустите сборку снова — кнопка в шапке — или разберите замечания в диалоге с DeepSeek.'
+    : fastTone === 'wait' ? 'Первичные требования на согласовании: согласуйте их кнопкой в шапке или обсудите в диалоге с DeepSeek.'
+    : fastTone === 'ok' ? 'Полный БФТ соберётся по кнопке в шапке.'
+    : fastTone === 'progress' ? 'Портал готовит первичные требования из диалога с заказчиком.'
+    : 'Заявку описывают в диалоге с DeepSeek — первичные требования готовятся и согласовываются там.'
+  return (
+    <div className="bm-bftempty">
+      <h2>{heading}</h2>
+      {error && <p className="bm-err" role="alert">{error}</p>}
+      <p>{note}</p>
+      <button type="button" className="bm-bigbtn bm-bigbtn--accent" onClick={onDialog} disabled={dialogBusy}>
+        {dialogBusy ? 'Открываю…' : dialog.kind === 'session' ? 'Открыть диалог DeepSeek' : 'Новая сессия DeepSeek'}
+      </button>
+      {dialogError && <p className="bm-err" role="alert">{dialogError}</p>}
+      {fastUrl || targetUrl || children ? <div className="bm-nobft-links">
+        {fastUrl && <button type="button" className="bm-linkbtn" onClick={() => onPreview('fast')}>Первичные требования</button>}
+        {targetUrl && <button type="button" className="bm-linkbtn" onClick={() => onPreview('target')}>Целевой БФТ · черновик</button>}
+        {children}
+      </div> : null}
+    </div>
+  )
+}
+
+/** Документ заявки во вкладке «БФТ» до генерации — посмотреть на месте, не уходя с доски. */
+function DocPreview({ title, src, onBack }: { title: string; src: string; onBack(): void }): ReactElement {
+  return (
+    <div className="bm-draft-preview">
+      <p className="bm-preview-bar"><button type="button" className="bm-chip" onClick={onBack}>← Закрыть просмотр</button><span>{title}</span></p>
+      <iframe className="bm-docframe" src={src} title={title} />
     </div>
   )
 }

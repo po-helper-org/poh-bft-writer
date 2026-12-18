@@ -16,11 +16,11 @@ import { createRequirementCache, RequirementsSidebar } from './RequirementsSideb
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { Button, Menu, Modal, SegmentedControl, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ACCESS_PATH, ASSISTANT_PATH, boardRefreshMs, defaultSection, findCard, funnelLabel, menuAlign, openTarget, parseRoute, portalItemOf, routeHash, STATUS_NEEDS_ASSIGNEE,
+  ACCESS_PATH, ASSISTANT_PATH, boardRefreshMs, findCard, funnelLabel, menuAlign, openTarget, parseRoute, portalItemOf, routeHash, STATUS_NEEDS_ASSIGNEE,
   type Board, type BoardKind, type Card, type MoveRequest, type MoveResult, type Overview, type Person, type PortalItem, type RoleRequest, type Route, type Tab,
 } from '../model.js'
 import { Classify } from './Classify.js'
-import type { GetChatSessions } from './SessionChat.js'
+import type { GetChatSessions } from '../dialog.js'
 import { Detail } from './Detail.js'
 import { IconBoard, IconChat, IconLink, IconMenu } from './icons.js'
 import { AgentButton, FunnelDrawer, QuarterPlan } from './chrome.js'
@@ -210,7 +210,7 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
 
   const classify = tab === 'classify'
   const counts: Partial<Record<Tab, number>> = funnel ? { board: funnel.total } : {}
-  // Заявка, у которой уже есть проработка БФТ, открывается её карточкой: заявка — вкладка внутри.
+  // Заявка, у которой уже есть проработка БФТ, открывается её карточкой: заявка — в её «Информации».
   const openRequest = (id: number) => {
     const bft = data?.requests.columns.flatMap((c) => c.cards).find((c) => c.id === id)?.links[0]
     openCard(bft ? 'bft' : 'requests', bft?.id ?? id)
@@ -258,7 +258,7 @@ function BftPage({ call, route, go, getSessions }: { getSessions: GetChatSession
             portal={portalItemOf(found.card, portal)}
             portalLoaded={portalLoaded}
             sessions={sessions}
-            section={route.section ?? defaultSection(found.kind)}
+            section={route.section ?? 'bft'}
             onSection={(section) => go({ tab, taskId: found.card.id, section }, true)}
             onDeleted={() => { go({ tab: 'board' }, true); void refresh() }}
             onBack={back}
