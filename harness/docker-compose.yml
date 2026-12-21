@@ -37,6 +37,12 @@ x-box: &box
     postgres: {condition: service_healthy}
   mem_limit: 256m
 
+x-logging: &default-logging   # ротация логов Docker: json-file без лимита растёт без предела
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "2"
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -54,6 +60,7 @@ services:
       interval: 5s
       retries: 20
     mem_limit: 256m
+    logging: *default-logging
 
   temporal:   # ADR-0022: жизненный цикл БФТ — один workflow на заявку; БД temporal* в общем postgres
     image: temporalio/auto-setup:1.27.2
@@ -72,6 +79,7 @@ services:
       retries: 30
       start_period: 30s
     mem_limit: 640m
+    logging: *default-logging
 
   box-worker:
     profiles: [legacy]   # минимальный контур (ADR-0012): вне запуска по умолчанию
@@ -83,6 +91,7 @@ services:
       retries: 30
       start_period: 15s
     mem_limit: 256m
+    logging: *default-logging
 
   box-mcp:
     profiles: [legacy]   # минимальный контур (ADR-0012): вне запуска по умолчанию
@@ -98,6 +107,7 @@ services:
       interval: 10s
       retries: 10
     mem_limit: 256m
+    logging: *default-logging
 
   harness-web:
     profiles: [legacy]   # минимальный контур (ADR-0012): вне запуска по умолчанию
@@ -131,6 +141,7 @@ services:
       retries: 30
       start_period: 20s
     mem_limit: 1536m
+    logging: *default-logging
 
   temporal-ui:   # хроника циклов БФТ для администратора (ADR-0022); на сервере — /bft-temporal/ за Authentik
     image: temporalio/ui:2.57.0
@@ -147,6 +158,7 @@ services:
       retries: 30
       start_period: 15s
     mem_limit: 128m
+    logging: *default-logging
 
   bft-flow:   # ADR-0022: воркер цикла БФТ — код workflow, очередь bft-flow; namespace bft создаёт сам
     build:
@@ -160,6 +172,7 @@ services:
     depends_on:
       temporal: { condition: service_healthy }
     mem_limit: 384m
+    logging: *default-logging
 
   confluence-publisher:   # ADR-0028: отправка БФТ в Confluence — активности ConfluencePublish (очередь bft-confluence)
     image: poh-harness-web:local
@@ -191,6 +204,7 @@ services:
     depends_on:
       temporal: { condition: service_healthy }
     mem_limit: 768m   # pandoc + weasyprint + plantuml (java) на время одной отправки
+    logging: *default-logging
 
   customer-web:   # ADR-0007: портал заказчика — dsh-экземпляр только с customer-form
     image: poh-harness-web:local
@@ -271,6 +285,7 @@ services:
       retries: 30
       start_period: 15s
     mem_limit: 1g
+    logging: *default-logging
 
   cortex:   # ADR-0011: Кортекс — память организации (poh-cortex) только на чтение: кто, процессы, зоны влияния, IT-ландшафт
     build:
@@ -281,6 +296,7 @@ services:
       # Память организации — клон своего poh-cortex; не задана — демо-память образа.
       - ${CORTEX_VAULT:-./cortex/no-vault}:/vault:ro
     mem_limit: 256m
+    logging: *default-logging
 
   context-ingest:   # ADR-0007 rev8: MarkItDown + GigaAM v3 (CPU), без ключей и без доступа к трекеру
     build:
@@ -290,12 +306,14 @@ services:
     environment:
       INGEST_ASR_THREADS: ${INGEST_ASR_THREADS:-4}
     mem_limit: 2g
+    logging: *default-logging
 
   tracker-init:   # правим владельца тома файлов под uid 1000 (vikunja в образе без каталога)
     image: alpine:3.20
     restart: "no"
     command: ["sh", "-c", "chown -R 1000:0 /data && echo ok"]
     volumes: [trackerfiles:/data]
+    logging: *default-logging
 
   tracker:   # Т10, ADR-0004: Vikunja — задачи 4 типов, сотрудники, вебхук в Коробку
     image: vikunja/vikunja:2.7.1
@@ -329,6 +347,7 @@ services:
       retries: 30
       start_period: 15s
     mem_limit: 384m
+    logging: *default-logging
 
   matrix-init:   # Т11: генерация homeserver.yaml на чистом томе + закрытие федерации
     profiles: [legacy]   # минимальный контур (ADR-0012): вне запуска по умолчанию
@@ -352,6 +371,7 @@ services:
           echo "конфиг уже есть"
         fi
     volumes: [matrixdata:/data]
+    logging: *default-logging
 
   matrix:   # homeserver Synapse: комнаты #bft-<slug>, клиентский API :8008 в LAN
     profiles: [legacy]   # минимальный контур (ADR-0012): вне запуска по умолчанию
@@ -368,6 +388,7 @@ services:
       retries: 30
       start_period: 20s
     mem_limit: 512m
+    logging: *default-logging
 
   element:   # веб-клиент заказчика из коробки; свой клиент совместим (US-36/37)
     profiles: [legacy]   # минимальный контур (ADR-0012): вне запуска по умолчанию
@@ -378,6 +399,7 @@ services:
     ports:
       - "${ELEMENT_BIND:-0.0.0.0}:8090:80"
     mem_limit: 64m
+    logging: *default-logging
 
   llm-demo:
     <<: *box
@@ -385,6 +407,7 @@ services:
     command: ["python", "-m", "bftbox.demo_llm"]
     depends_on: {}
     mem_limit: 64m
+    logging: *default-logging
 
 volumes:
   pgdata:
