@@ -18,7 +18,7 @@ FROM node:24-bookworm-slim AS npm11
 # RUN-шагов; /etc/resolv.conf там read-only. Быстрые таймауты glibc (timeout:1 attempts:1)
 # переводят резолв на живые корп-DNS 188.93.x за ~2 с вместо 10+ — pnpm/npm/apt переживают.
 # Только сборочные стадии: в runtime-образ ENV не попадает.
-ENV RES_OPTIONS=timeout:1 attempts:1
+ENV RES_OPTIONS="timeout:1 attempts:1"
 RUN node -e "const [a,b,c]=process.versions.node.split('.').map(Number), v=a*1e6+b*1e3+c; const ok=(a===24&&v>=24022003)||(a===26&&v>=26013001)||a>26; if(!ok){ console.error('node '+process.versions.node+' не проходит engines @deepseek-ai/dsh 0.3 (^24.22.3 || >=26.13.1)'); process.exit(1) }" \
  && npm install -g npm@11.20.0 --no-audit --no-fund
 
