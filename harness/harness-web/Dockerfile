@@ -8,15 +8,19 @@
 # Пакеты с lock-файлом в git ставятся `npm ci` (ровно зафиксированные версии); `npm install`
 # — только там, где lock-файла нет: доска «Планирования», speech-ru и профиль из шаблона.
 
-# npm 11: npm 10 из node:22 без lock-файла падает на разборе peer-набора свежих зависимостей
-# («edgesOut» в arborist) — нужен стадиям, где lock-файла нет.
-FROM node:22-bookworm-slim AS npm11
+# node:24 — минимум ядра dsh 0.3 (engines: ^24.22.3 || >=26.13.1); на node:22 профиль
+# 0.3 ставится только с предупреждением EBADENGINE. Тег двигается вперёд (24.x).
+# npm 11 закреплён явно (тот же, что в lock-файлах customer-form/bft-manager/data-sources:
+# npm ci сверяет lockfileVersion и peer-набор); без lock-файла npm 10 из старой базы
+# падал на разборе peer-набора («edgesOut» в arborist).
+FROM node:24-bookworm-slim AS npm11
 # Мёртвые NS (10.96.60.x от прошлого VPN-туннеля) BuildKit ставит первыми в resolv.conf
 # RUN-шагов; /etc/resolv.conf там read-only. Быстрые таймауты glibc (timeout:1 attempts:1)
 # переводят резолв на живые корп-DNS 188.93.x за ~2 с вместо 10+ — pnpm/npm/apt переживают.
 # Только сборочные стадии: в runtime-образ ENV не попадает.
 ENV RES_OPTIONS=timeout:1 attempts:1
-RUN npm install -g npm@11.20.0 --no-audit --no-fund
+RUN node -e "const [a,b,c]=process.versions.node.split('.').map(Number), v=a*1e6+b*1e3+c; const ok=(a===24&&v>=24022003)||(a===26&&v>=26013001)||a>26; if(!ok){ console.error('node '+process.versions.node+' не проходит engines @deepseek-ai/dsh 0.3 (^24.22.3 || >=26.13.1)'); process.exit(1) }" \
+ && npm install -g npm@11.20.0 --no-audit --no-fund
 
 FROM npm11 AS plugins
 WORKDIR /src
@@ -58,7 +62,10 @@ WORKDIR /mermaid
 RUN npm pack mermaid@10.9.1 --silent && tar -xzf mermaid-10.9.1.tgz package/dist/mermaid.min.js
 
 FROM npm11 AS profile
-ARG DSH_VERSION=0.2.2-rc.1
+# 0.2.2-rc.1 → 0.3.0-rc.4 (21.12.2026): ядро 0.3 перевозит аутентификацию в
+# dsh-host-authentication-token (патч ниже — на обработчике authorize службы connection),
+# убирает пакет dsh-client-ui-settings-plugins, требует cordis ~4.2 и Node 24.22.3+.
+ARG DSH_VERSION=0.3.0-rc.4
 WORKDIR /seed
 COPY harness/profile/package.json.in ./package.json.in
 COPY --from=plugins /src/plugin ./plugin
@@ -86,7 +93,7 @@ RUN sed "s/__DSH_VERSION__/${DSH_VERSION}/g" package.json.in > package.json \
  && rm -rf plugin customer-form speech-ru bft-manager data-sources node_modules/poh-bft-plugin/node_modules node_modules/customer-form/node_modules node_modules/speech-ru/node_modules node_modules/bft-manager/node_modules node_modules/data-sources/node_modules \
  && npm cache clean --force
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production DSH_HOME=/data
 # socat: dsh сознательно отказывается биндить 0.0.0.0 (RCE-безопасность CLI),
 # поэтому он слушает loopback-КОНТЕЙНЕРА, а наружу (внутрь compose-сети)
@@ -104,12 +111,17 @@ COPY --from=plugins /src/customer-form/node_modules/playwright-core /opt/bft-ren
 COPY --from=diagram-library /mermaid/package/dist/mermaid.min.js /opt/bft-render/mermaid.min.js
 # dsh-CLI из профиля: один пин на весь набор @deepseek-ai/dsh-* (ADR-0002).
 COPY --from=profile /seed/node_modules ./node_modules
-# Открытый доступ (без кода/токена, rev5): isAuthenticated всегда true.
-# Контур безопасности — публикация портов только на 127.0.0.1/LAN хоста.
-# Ядро 0.2: сигнатура isAuthenticated(request, secure = false) — шаблон ловит любую.
-RUN grep -qE 'isAuthenticated\(request[^)]*\) \{' /app/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js \
- && sed -i -E 's/(isAuthenticated\(request[^)]*\) \{)/\1 return true;/' /app/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js \
- && grep -qE 'isAuthenticated\(request[^)]*\) \{ return true;' /app/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js \
+# Открытый доступ (без кода/токена, rev5): любой сетевой запрос допускается как общий
+# owner-Peer службы connection (browserPeer) — ровно то, что в ядре 0.2 давал
+# isAuthenticated → true. Контур безопасности — публикация портов только на 127.0.0.1/LAN хоста.
+# Ядро 0.3: решение принимает обработчик `webserver/authorize` службы connection через
+# реестр провайдеров connection.authentication (по умолчанию — dsh-host-authentication-token;
+# без решения авторизации маршрут отвечает 503). Точки входа две — authorize и admit();
+# каждая обязана встретиться ровно один раз, иначе сборка падает (ядро снова переехало).
+RUN grep -c 'this\.authentication\.authenticate(facts)' /app/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js | grep -qx 1 \
+ && grep -c 'this\.authentication\.authenticate(request)' /app/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js | grep -qx 1 \
+ && sed -i -E 's/this\.authentication\.authenticate\((facts|request)\)/({ peer: this.browserPeer })/g' /app/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js \
+ && grep -c '({ peer: this.browserPeer })' /app/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js | grep -qx 2 \
  && echo "no-auth: patched"
 COPY --from=profile /seed/package.json ./profile.json
 COPY --from=profile /seed/customer.json ./customer-profile.json

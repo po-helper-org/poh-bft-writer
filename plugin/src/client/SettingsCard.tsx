@@ -1,10 +1,12 @@
 /**
- * Страница раздела «Требования» в «Настройках → Плагины» харнесса: сторона разметки.
+ * Страница раздела «Требования» в «Настройках» харнесса: сторона разметки.
  *
- * Ядро 0.2: страница — вкладка в слоте `settings.plugins.tab`; карточки в общем списке
- * плагинов (слот `settings.plugin.item` ядра 0.1.2) больше нет.
+ * Ядро 0.3: страница — раздел «Настроек» в слоте `settings.section` (и строка на странице
+ * «Плагины»). В ядре 0.2 это была вкладка `settings.plugins.tab` — слот убран вместе с
+ * разделом «Настройки → Плагины»; карточки в общем списке плагинов (слот
+ * `settings.plugin.item` ядра 0.1.2) тоже ушли.
  */
-// Type-only: даёт слияние SlotMap с записью 'settings.plugins.tab'.
+// Type-only: даёт слияние SlotMap с записью 'settings.section'.
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { BftLocaleKey } from './locales.js'
@@ -12,7 +14,7 @@ import { panelClassNames as css } from './Panel.styles.js'
 import type { BftFieldState, BftSettingsCardFace, BftSettingsField } from './settings-card.js'
 
 export type BftSettingsCardProps =
-  PropsRuntime<'settings.plugins.tab'> &
+  PropsRuntime<'settings.section'> &
   PropsLocale<'bft.requirements'> &
   InjectFace<BftSettingsCardFace>
 
@@ -148,7 +150,7 @@ function SettingsBody(props: Pick<BftSettingsCardProps, 't' | 'useBftSettingsCar
 }
 
 /**
- * Вкладка «Требования» в «Настройках → Плагины». Пока хост не отдаёт запись
+ * Раздел «Требования» в «Настройках». Пока хост не отдаёт запись
  * `bft-requirements`, регистрации нет вовсе (см. whileServed в client/index.tsx).
  */
 export function SettingsPage(props: BftSettingsCardProps) {

@@ -20,7 +20,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 // Type-only: даёт декларацию `ctx.locale` в `Context`.
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-// Type-only: даёт декларацию `ctx.configForms` в `Context`, слот 'settings.plugins.tab' и тип
+// Type-only: даёт декларацию `ctx.configForms` в `Context`, слот 'settings.section' и тип
 // ConfigForm. Служба не в export const inject ниже — раздел без настроек работает на
 // умолчаниях (см. apply).
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -468,16 +468,18 @@ export function apply(ctx: ClientContext): void {
     }, 'poh-bft-plugin: настройки раздела')
   }
 
-  // Ядро 0.2: форма записи `bft-requirements` (`configForms.get`) и вкладка «Требования» в
-  // «Настройках → Плагины» (слот `settings.plugins.tab`) — пока хост отдаёт эту запись.
+  // Форма записи `bft-requirements` (`configForms.get`) и страница «Требования» как раздел
+  // «Настроек» (слот `settings.section`) — пока хост отдаёт эту запись. Ядро 0.2 вешало
+  // страницу вкладкой в «Настройки → Плагины» (`settings.plugins.tab`); ядро 0.3 этот слот
+  // и раздел убрало: страницы плагинов — разделы «Настроек» и строки на странице «Плагины».
   ctx.inject(['configForms'], (scoped: ClientContext) => {
     const scope = scoped.configForms.get<BftSettings>(BFT_ENTRY_ID)
     attachSettings(scoped, scope)
     const card = new SettingsCardController(scope)
     const t = scoped.locale.bind(NS)
-    scoped.effect(() => scoped.configForms.whileServed([BFT_ENTRY_ID], () => scoped.slots.inject('settings.plugins.tab', () => scoped.slots.register(
+    scoped.effect(() => scoped.configForms.whileServed([BFT_ENTRY_ID], () => scoped.slots.inject('settings.section', () => scoped.slots.register(
       {
-        name: 'settings.plugins.tab',
+        name: 'settings.section',
         id: BFT_ENTRY_ID,
         order: 50,
         label: () => t('settingsTitle'),

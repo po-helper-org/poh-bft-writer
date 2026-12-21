@@ -163,7 +163,10 @@ export function apply(ctx: SpeechContext, raw: Config = {}): void {
       id: config.providerId,
       name: cloud ? 'Русская речь (gpt-4o-mini-transcribe, резерв GigaAM)' : 'Русская речь (GigaAM, локально)',
       location: cloud ? 'cloud' : 'host-local',
-      languages: ['ru'],
+      // Ядро 0.3: реестр требует в списке `auto` — его провайдер получает вместо любой
+      // подсказки, которой в списке нет. Для русского распознавателя `auto` = «без
+      // подсказки»; язык запроса в облако всё равно зафиксирован (ru).
+      languages: ['ru', 'auto'],
     },
     transcribe: (input, signal) => recognize(config, input.audio, signal, (line) => console.log(`[speech-ru] ${line}`), sources),
   }), 'speech-ru: распознавание русской речи')

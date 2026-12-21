@@ -133,6 +133,8 @@
   disabled: true
 - id: preset-cordis
   disabled: true
+- id: preset-chat
+  disabled: true
 # Глобальные инструменты тоже выключены (вне пресетов их не должно быть).
 - id: tool-bash
   disabled: true
@@ -150,8 +152,8 @@
   disabled: true
 - id: tool-subagent-control
   disabled: true
-- id: tool-subagent-list-agents
-  disabled: true
+# tool-subagent-list-agents (ядро 0.2) в 0.3 такого ряда нет — патч по нему лишь писал бы
+# «entry not found»; list_agents уходит вместе с tool-subagent-control.
 - id: tool-workflow
   disabled: true
 - id: workflow-ptc
@@ -159,6 +161,46 @@
 - id: tool-todo
   disabled: true
 - id: tool-goal
+  disabled: true
+# Ядро 0.3 привезло узлы хост-плоскости, которых в 0.2 не было. Вход без кода делает
+# каждый запрос owner'ом, поэтому всё, чем владелец меняет контур или пишет чужие данные,
+# заказчику выключается — по тем же причинам, что и узлы выше:
+#  - mcp-manager (реестр MCP-серверов, правится из «Настроек»): посетитель зарегистрировал бы
+#    stdio-сервер — команду в контейнере (ZAI_API_KEY, пароль трекера) — или ходил бы
+#    MCP-клиентом в корпоративную сеть. mcp-account требует обе службы mcpManager и
+#    connectorAccounts — три узла выключаются вместе; портал MCP не пользуется (шлюз
+#    источников у data-sources свой, ADR-0015).
+#  - remote-connection: QR-логин и пейринг браузеров — с открытым доступом не нужны.
+#  - deepseek-chat-import: импорт чатов из загруженного архива в сессии — запись чужих данных.
+#  - *-recommendations (хост и клиентские половины): карточки «создать / включить /
+#    установить плагин» после ответа — включение меняет весь профиль насовсем.
+#  - ui-agent-team: раздел «Общие задачи» в панели сессии — семья субагентов (ui-jobs,
+#    ui-subagent выключены ниже); сама служба agent-team остаётся — её читает хост.
+#  - tool-agent-team, tool-session-control: инструменты межагентного обмена на
+#    хост-плоскости — вне пресетов их не должно быть, как tool-subagent* выше.
+- id: mcp-manager
+  disabled: true
+- id: mcp-account
+  disabled: true
+- id: ui-connector-account
+  disabled: true
+- id: remote-connection
+  disabled: true
+- id: deepseek-chat-import
+  disabled: true
+- id: creation-recommendations
+  disabled: true
+- id: client-ui-creation-recommendations
+  disabled: true
+- id: plugin-recommendations
+  disabled: true
+- id: client-ui-plugin-recommendations
+  disabled: true
+- id: ui-agent-team
+  disabled: true
+- id: tool-agent-team
+  disabled: true
+- id: tool-session-control
   disabled: true
 
 # Интерфейс кодера заказчику не нужен: выбор пресета, режима доступа и модели,
