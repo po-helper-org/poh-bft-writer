@@ -11,6 +11,11 @@
 # npm 11: npm 10 из node:22 без lock-файла падает на разборе peer-набора свежих зависимостей
 # («edgesOut» в arborist) — нужен стадиям, где lock-файла нет.
 FROM node:22-bookworm-slim AS npm11
+# Мёртвые NS (10.96.60.x от прошлого VPN-туннеля) BuildKit ставит первыми в resolv.conf
+# RUN-шагов; /etc/resolv.conf там read-only. Быстрые таймауты glibc (timeout:1 attempts:1)
+# переводят резолв на живые корп-DNS 188.93.x за ~2 с вместо 10+ — pnpm/npm/apt переживают.
+# Только сборочные стадии: в runtime-образ ENV не попадает.
+ENV RES_OPTIONS=timeout:1 attempts:1
 RUN npm install -g npm@11.20.0 --no-audit --no-fund
 
 FROM npm11 AS plugins
@@ -92,7 +97,7 @@ ENV NODE_ENV=production DSH_HOME=/data
 # pandoc + weasyprint: выгрузка документа БФТ в .docx и .pdf (ADR-0012);
 # fonts-dejavu — кириллица в PDF. plantuml (Debian, с JRE) — схема сценария приёмки
 # картинкой в .pdf/.docx; рендер локальный, текст требований наружу не уходит.
-RUN apt-get update && apt-get install -y --no-install-recommends socat python3 pandoc weasyprint chromium-headless-shell fonts-dejavu-core plantuml \
+RUN RES_OPTIONS="timeout:1 attempts:1" apt-get update && apt-get install -y --no-install-recommends socat python3 pandoc weasyprint chromium-headless-shell fonts-dejavu-core plantuml \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=plugins /src/customer-form/node_modules/playwright-core /opt/bft-render/node_modules/playwright-core
